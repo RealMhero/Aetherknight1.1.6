@@ -1,0 +1,369 @@
+import type { CharacterClass } from '../game/mapData.ts';
+import type {
+  ArmorSetTier,
+  EquippedGearMap,
+  GearPieceSlot,
+  MonsterKind,
+  UpgradeVisualTier,
+} from '../game/progression.ts';
+
+export type ChatChannel = 'all' | 'system' | 'world' | 'guild' | 'party';
+
+export const VALID_CHAT_CHANNELS: ReadonlySet<ChatChannel> = new Set([
+  'all',
+  'system',
+  'world',
+  'guild',
+  'party',
+]);
+
+export interface ChatMessage {
+  id: string;
+  channel: ChatChannel;
+  senderId: string;
+  senderName: string;
+  senderLevel: number;
+  isGm?: boolean;
+  mapId?: string;
+  text: string;
+  createdAt: number;
+}
+
+export type GuildRole = 'leader' | 'vice_leader' | 'member';
+
+export interface GuildMemberInfo {
+  id: string;
+  name: string;
+  level: number;
+  characterClass?: CharacterClass;
+  role: GuildRole;
+  online: boolean;
+  contributedPoints?: number;
+}
+
+export interface GuildState {
+  id: string;
+  name: string;
+  leaderId: string;
+  leaderName: string;
+  createdAt: number;
+  level?: number;
+  points?: number;
+  totalPoints?: number;
+  members: GuildMemberInfo[];
+  role?: GuildRole;
+}
+
+export interface PartyMemberInfo {
+  id: string;
+  name: string;
+  level: number;
+  characterClass?: CharacterClass;
+  hp: number;
+  maxHp: number;
+  mapId: string;
+  isLeader: boolean;
+  online: boolean;
+}
+
+export interface PartyState {
+  id: string;
+  leaderId: string;
+  members: PartyMemberInfo[];
+}
+
+export interface RemotePlayerSummary {
+  id: string;
+  name: string;
+  level: number;
+  characterClass?: CharacterClass;
+  mapId: string;
+  hp: number;
+  maxHp: number;
+  isGm?: boolean;
+  guildId?: string;
+  guildName?: string;
+  guildRole?: GuildRole;
+  partyId?: string;
+  inPvp?: boolean;
+  isSimulated?: boolean;
+}
+
+export interface FriendEntry {
+  id: string;
+  name: string;
+  level: number;
+  characterClass?: CharacterClass;
+  addedAt: number;
+  online: boolean;
+  mapId?: string;
+  lastSeenAt?: number;
+}
+
+export interface DirectChatMessage {
+  id: string;
+  friendId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  createdAt: number;
+  isSelf: boolean;
+}
+
+export interface PendingInvite {
+  id: string;
+  kind: 'party' | 'guild' | 'pvp';
+  fromId: string;
+  fromName: string;
+  fromLevel: number;
+  guildId?: string;
+  guildName?: string;
+  createdAt: number;
+}
+
+export interface PvpState {
+  active: boolean;
+  matchId: string | null;
+  opponentId: string | null;
+  opponentName: string;
+  opponentLevel: number;
+  opponentClass?: CharacterClass;
+  opponentHp: number;
+  opponentMaxHp: number;
+  remainingSec: number;
+  prepRemainingSec?: number;
+  startedAt: number;
+  isSimulated?: boolean;
+  winnerId?: string | null;
+  healLocked?: boolean;
+}
+
+export interface NetworkPlayerState {
+  id: string;
+  name: string;
+  level: number;
+  isGm?: boolean;
+  mapId: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  vx: number;
+  vy?: number;
+  vz: number;
+  hp: number;
+  maxHp: number;
+  characterClass?: CharacterClass;
+  weaponMode: 'sword' | 'bow' | 'orb';
+  armorEquipped: boolean;
+  equippedSet: ArmorSetTier;
+  equippedGear: EquippedGearMap;
+  weaponUpgradeTier?: UpgradeVisualTier;
+  armorButterflyTier?: UpgradeVisualTier;
+  isTransformed: boolean;
+  isSliding: boolean;
+  isDead: boolean;
+  actionName?: string;
+  actionSeq?: number;
+  guildId?: string;
+  guildName?: string;
+  guildRole?: GuildRole;
+  partyId?: string;
+  inPvp?: boolean;
+}
+
+export type NetworkMonsterAIState = 'patrol' | 'chase' | 'windup' | 'attack' | 'hitstun' | 'dead';
+
+export interface NetworkMonsterState {
+  id: string;
+  kind: MonsterKind;
+  name: string;
+  level: number;
+  isBoss: boolean;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  state: NetworkMonsterAIState;
+  targetPlayerId: string | null;
+  bossSlamMode: boolean;
+}
+
+export type WorldDropKind =
+  | 'gold'
+  | 'hp_potion'
+  | 'exp_potion'
+  | 'mana_shard'
+  | 'ancient_key'
+  | 'magic_scroll'
+  | 'beast_trophy'
+  | 'boss_core'
+  | 'gear_piece'
+  | 'upgrade_stone_normal'
+  | 'upgrade_stone_high'
+  | 'upgrade_stone_super';
+
+export interface NetworkWorldDrop {
+  id: string;
+  mapId: string;
+  kind: WorldDropKind;
+  amount: number;
+  gearTier?: ArmorSetTier;
+  gearPiece?: GearPieceSlot;
+  upgradePlus?: number;
+  x: number;
+  y: number;
+  z: number;
+  createdAt: number;
+  ownerHintId?: string;
+}
+
+export type ClientToServerMessage =
+  | { type: 'join_world'; player: NetworkPlayerState }
+  | { type: 'switch_map'; mapId: string; x: number; y: number; z: number; yaw: number }
+  | { type: 'player_state'; player: NetworkPlayerState }
+  | {
+      type: 'player_action';
+      action: string;
+      comboStep?: number;
+      skillSlot?: number;
+      skillId?: string;
+      aimYaw?: number;
+      targetX?: number;
+      targetY?: number;
+      targetZ?: number;
+      isSlideCombo?: boolean;
+      toSeraphic?: boolean;
+    }
+  | {
+      type: 'crystal_hit';
+      mapId: string;
+      crystalIdx: number;
+      dirX: number;
+      dirZ: number;
+      tintHex?: number;
+    }
+  | {
+      type: 'monster_hit';
+      mapId: string;
+      monsterId: string;
+      damage: number;
+      isCrit: boolean;
+      knockX: number;
+      knockZ: number;
+    }
+  | { type: 'pickup_drop'; mapId: string; dropId: string }
+  | { type: 'chat_send'; channel: ChatChannel; text: string; isGm?: boolean }
+  | { type: 'party_invite'; targetId: string }
+  | { type: 'party_invite_response'; inviteId: string; fromId: string; accept: boolean }
+  | { type: 'party_leave' }
+  | { type: 'party_kick'; targetId: string }
+  | { type: 'party_disband' }
+  | { type: 'guild_create'; guildName: string; guildId?: string }
+  | { type: 'guild_sync_self'; guild: GuildState | null }
+  | { type: 'guild_invite'; targetId: string }
+  | { type: 'guild_invite_response'; inviteId: string; fromId: string; guildId: string; accept: boolean }
+  | { type: 'guild_kick'; targetId: string; targetName?: string }
+  | { type: 'guild_set_role'; targetId: string; targetName?: string; role: 'vice_leader' | 'member' }
+  | { type: 'guild_level_up' }
+  | { type: 'guild_leave' }
+  | { type: 'guild_disband' }
+  | { type: 'friend_chat_send'; targetId: string; text: string }
+  | { type: 'pvp_challenge'; targetId: string }
+  | { type: 'pvp_challenge_response'; inviteId: string; fromId: string; accept: boolean }
+  | { type: 'pvp_hit'; matchId: string; targetId: string; damage: number; isCrit: boolean }
+  | { type: 'pvp_forfeit'; matchId: string }
+  | { type: 'ping'; t: number };
+
+export type ServerToClientMessage =
+  | {
+      type: 'world_init';
+      selfId: string;
+      mapId: string;
+      serverTime: number;
+      onlineTotal: number;
+      players: NetworkPlayerState[];
+      onlinePlayers: RemotePlayerSummary[];
+      monsters: NetworkMonsterState[];
+      drops: NetworkWorldDrop[];
+      bossNextSpawnSec: number;
+      chatHistory: ChatMessage[];
+    }
+  | {
+      type: 'world_tick';
+      mapId: string;
+      serverTime: number;
+      onlineTotal: number;
+      players: NetworkPlayerState[];
+      onlinePlayers: RemotePlayerSummary[];
+      monsters: NetworkMonsterState[];
+      bossNextSpawnSec: number;
+    }
+  | { type: 'player_left'; playerId: string }
+  | {
+      type: 'player_event';
+      playerId: string;
+      action: string;
+      comboStep?: number;
+      skillSlot?: number;
+      skillId?: string;
+      aimYaw?: number;
+      targetX?: number;
+      targetY?: number;
+      targetZ?: number;
+      isSlideCombo?: boolean;
+      toSeraphic?: boolean;
+    }
+  | {
+      type: 'crystal_hit';
+      mapId: string;
+      playerId: string;
+      crystalIdx: number;
+      dirX: number;
+      dirZ: number;
+      tintHex: number;
+    }
+  | {
+      type: 'monster_hit_ack';
+      mapId: string;
+      monsterId: string;
+      attackerId: string;
+      damage: number;
+      isCrit: boolean;
+      hp: number;
+      maxHp: number;
+      killed: boolean;
+      xpReward?: number;
+    }
+  | {
+      type: 'monster_attack';
+      mapId: string;
+      monsterId: string;
+      targetPlayerId: string;
+      x: number;
+      y: number;
+      z: number;
+      atk: number;
+      level: number;
+      attackMult: number;
+      isBossSlam: boolean;
+      isRanged?: boolean;
+      vfxColorHex?: number;
+    }
+  | { type: 'monster_respawn'; mapId: string; monster: NetworkMonsterState }
+  | { type: 'drop_spawn'; mapId: string; drop: NetworkWorldDrop }
+  | { type: 'drop_removed'; mapId: string; dropId: string; claimedById?: string }
+  | { type: 'chat_message'; message: ChatMessage }
+  | { type: 'party_invite_received'; invite: PendingInvite }
+  | { type: 'party_sync'; party: PartyState | null }
+  | { type: 'guild_invite_received'; invite: PendingInvite }
+  | { type: 'guild_sync'; guild: GuildState | null }
+  | { type: 'guild_create_result'; ok: boolean; guildName: string; guild?: GuildState; message: string }
+  | { type: 'friend_chat_receive'; message: DirectChatMessage }
+  | { type: 'pvp_challenge_received'; invite: PendingInvite }
+  | { type: 'pvp_sync'; pvp: PvpState; damageTaken?: number; isCrit?: boolean; attackerId?: string }
+  | { type: 'pvp_end'; matchId: string; winnerId: string | null; winnerName: string | null; reason: 'ko' | 'timeout' | 'forfeit' | 'disconnect'; summaryText: string }
+  | { type: 'social_notice'; ok: boolean; text: string }
+  | { type: 'pong'; t: number; serverTime: number };
