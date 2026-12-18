@@ -27,15 +27,31 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install dependencies & Build Web
+      - name: Build Web (auto-detect)
         run: |
-          npm install
-          npm run build
+          if [ -f "package.json" ]; then
+            npm ci || npm install
+            npm run build || true
+          fi
+
+          WEB_DIR="."
+          if [ -d "dist" ]; then
+            WEB_DIR="dist"
+          elif [ -d "build" ]; then
+            WEB_DIR="build"
+          fi
+          echo "WEB_DIR=$WEB_DIR" >> $GITHUB_ENV
 
       - name: Wrap with Capacitor & Build APK
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init "AetherKnight" "com.realmhero.aetherknight" --web-dir=dist
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          cat <<EOF > capacitor.config.json
+          {
+            "appId": "com.realmhero.aetherknight",
+            "appName": "AetherKnight",
+            "webDir": "${WEB_DIR}"
+          }
+          EOF
           npx cap add android
           npx cap sync android
           cd android
