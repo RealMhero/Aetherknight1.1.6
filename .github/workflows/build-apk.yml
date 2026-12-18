@@ -26,37 +26,55 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          build-tools-version: '34.0.0'
+          accept-android-sdk-licenses: true
 
-      - name: Build Web (auto-detect)
+      - name: Prepare Web Assets
         run: |
-          if [ -f "package.json" ]; then
-            npm ci || npm install
-            npm run build || true
-          fi
-
           WEB_DIR="."
-          if [ -d "dist" ]; then
+          if [ -f "package.json" ]; then
+            npm install --no-audit --no-fund
+            if node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
+              npm run build
+            fi
+          fi
+          if [ -d "dist" ] && [ -f "dist/index.html" ]; then
             WEB_DIR="dist"
-          elif [ -d "build" ]; then
+          elif [ -d "build" ] && [ -f "build/index.html" ]; then
             WEB_DIR="build"
           fi
-          echo "WEB_DIR=$WEB_DIR" >> $GITHUB_ENV
+          mkdir -p www_pack
+          if [ "$WEB_DIR" = "." ]; then
+            rsync -a --exclude='.git' --exclude='.github' --exclude='node_modules' --exclude='android' --exclude='www_pack' ./ www_pack/
+          else
+            rsync -a "$WEB_DIR/" www_pack/
+          fi
 
       - name: Wrap with Capacitor & Build APK
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
-          cat <<EOF > capacitor.config.json
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat <<'EOF' > capacitor.config.json
           {
             "appId": "com.realmhero.aetherknight",
             "appName": "AetherKnight",
-            "webDir": "${WEB_DIR}"
+            "webDir": "www_pack"
           }
           EOF
           npx cap add android
           npx cap sync android
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            xml = xml.replace(/android:screenOrientation="[^"]*"/g, "");
+            xml = xml.replace("<activity", "<activity android:screenOrientation=\"sensorLandscape\"");
+            fs.writeFileSync(p, xml);
+          '
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
