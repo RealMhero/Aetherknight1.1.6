@@ -31,7 +31,7 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
   ({ messages, wsConnected, onlineCount, onSendChat, onSelectSender }) => {
     const [activeTab, setActiveTab] = useState<ChatChannel>('all');
     const [draft, setDraft] = useState('');
-    const [minimized, setMinimized] = useState(false);
+    const [minimized, setMinimized] = useState(true);
     const listRef = useRef<HTMLDivElement | null>(null);
 
     const filteredMessages = useMemo(() => {
@@ -60,18 +60,18 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
     if (minimized) {
       return (
         <div
-          className="pointer-events-auto flex items-center gap-1.5 self-end"
+          className="pointer-events-auto flex items-center justify-center"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <button
             type="button"
             onClick={() => setMinimized(false)}
-            className="knight-hud-ribbon flex items-center gap-1.5 rounded-t-md border border-[#b48947]/85 px-3 py-1 text-[11px] font-extrabold text-amber-100 shadow-lg hover:brightness-110"
+            className="flex items-center gap-[calc(5*var(--hud-u))] rounded-[calc(6*var(--hud-u))] border border-[#b48947]/85 bg-stone-950/75 px-[calc(10*var(--hud-u))] py-[calc(3*var(--hud-u))] text-[calc(10*var(--hud-u))] font-extrabold leading-tight text-amber-100 shadow-lg hover:brightness-110"
             aria-label="เปิดช่องแชท"
           >
-            <MessageSquare className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+            <MessageSquare className="h-[calc(11*var(--hud-u))] w-[calc(11*var(--hud-u))] text-amber-300" aria-hidden="true" />
             <span>ช่องแชท</span>
-            <span className="font-display rounded bg-amber-400/20 px-1 text-[9.5px] text-amber-200 tabular-nums">
+            <span className="font-display rounded bg-amber-400/20 px-[calc(4*var(--hud-u))] text-[calc(8.5*var(--hud-u))] text-amber-200 tabular-nums">
               {onlineCount}
             </span>
           </button>
@@ -81,7 +81,7 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
 
     return (
       <div
-        className="pointer-events-auto relative hidden w-full min-w-0 max-w-[clamp(250px,46vw,580px)] flex-col self-end min-[480px]:flex landscape:w-[clamp(250px,45vw,560px)]"
+        className="pointer-events-auto relative flex w-[calc(340*var(--hud-u))] max-w-[92vw] flex-col"
         onPointerDown={(e) => e.stopPropagation()}
         onKeyDown={(e) => e.stopPropagation()}
         onKeyUp={(e) => e.stopPropagation()}

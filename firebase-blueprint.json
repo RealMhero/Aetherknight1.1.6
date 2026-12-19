@@ -67,13 +67,13 @@
           "type": "string",
           "description": "Exact character display name shown in game.",
           "minLength": 2,
-          "maxLength": 24
+          "maxLength": 48
         },
         "normalizedName": {
           "type": "string",
           "description": "Normalized lowercase character name used for uniqueness.",
           "minLength": 2,
-          "maxLength": 24
+          "maxLength": 48
         },
         "createdAt": {
           "type": "string",
@@ -132,6 +132,80 @@
       },
       "required": ["ownerUid", "guildId", "guildName", "normalizedName", "createdAt", "updatedAt"]
     },
+    "Guild": {
+      "title": "Guild",
+      "description": "Persistent player guild record storing name, leader, level, points, member UIDs, and member roster.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique guild identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the guild.",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "normalizedName": {
+          "type": "string",
+          "description": "Lowercase normalized guild name.",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "leaderUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the guild leader.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leaderName": {
+          "type": "string",
+          "description": "Character display name of the guild leader.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "level": {
+          "type": "integer",
+          "description": "Current guild level (1 to 20)."
+        },
+        "points": {
+          "type": "integer",
+          "description": "Available guild upgrade points."
+        },
+        "totalPoints": {
+          "type": "integer",
+          "description": "Lifetime accumulated guild points."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Firebase Auth UIDs of all current guild members (1 to 50)."
+        },
+        "pendingInviteUids": {
+          "type": "array",
+          "description": "Firebase Auth UIDs of players invited to join this guild."
+        },
+        "members": {
+          "type": "array",
+          "description": "Guild member roster entries including name, level, class, role, and contributed points."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the guild was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the guild was last updated."
+        }
+      },
+      "required": ["id", "name", "normalizedName", "leaderUid", "leaderName", "level", "points", "totalPoints", "memberUids", "members", "createdAt", "updatedAt"]
+    },
     "CharacterSlotSave": {
       "title": "CharacterSlotSave",
       "description": "Per-slot RPG character progression, class, locked name, inventory, equipment, skill hotbars, and map coordinates.",
@@ -152,7 +226,7 @@
         "characterClass": {
           "type": "string",
           "description": "Playable class for this slot.",
-          "enum": ["knight", "elf", "mage"]
+          "enum": ["knight", "elf", "mage", "assassin"]
         },
         "displayName": {
           "type": "string",
@@ -162,11 +236,24 @@
         },
         "characterNameLocked": {
           "type": "boolean",
-          "description": "Whether character name is finalized for this slot."
+          "description": "Whether character name is registered on the server and editable by the account owner."
+        },
+        "guildId": {
+          "type": "string",
+          "description": "Current guild ID joined by this character slot (empty string if none)."
+        },
+        "guildName": {
+          "type": "string",
+          "description": "Current guild name joined by this character slot."
+        },
+        "guildRole": {
+          "type": "string",
+          "description": "Character role inside the guild.",
+          "enum": ["none", "leader", "vice_leader", "member"]
         },
         "level": {
           "type": "integer",
-          "description": "Character level (1 to 60)."
+          "description": "Character level (1 to 70)."
         },
         "exp": {
           "type": "integer",
@@ -211,6 +298,10 @@
         "transformScrolls": {
           "type": "integer",
           "description": "Seraph transformation scroll quantity."
+        },
+        "dungeonTickets": {
+          "type": "integer",
+          "description": "Demon Dungeon entry ticket (LV30+) quantity."
         },
         "manaShards": {
           "type": "integer",
@@ -318,7 +409,7 @@
         "weaponMode": {
           "type": "string",
           "description": "Active weapon stance matching class.",
-          "enum": ["sword", "bow", "orb"]
+          "enum": ["sword", "bow", "orb", "dagger"]
         },
         "isTransformed": {
           "type": "boolean",
@@ -380,6 +471,17 @@
         "playerHp": {
           "type": "integer",
           "description": "Saved current hit points."
+        },
+        "saveRevision": {
+          "type": "integer",
+          "description": "Monotonically increasing anti-rollback save revision counter."
+        },
+        "lastTradeId": {
+          "type": "string",
+          "description": "Most recent completed player-to-player trade ID applied to this character slot.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": {
           "type": "string",
@@ -460,7 +562,7 @@
         },
         "characterClass": {
           "type": "string",
-          "enum": ["knight", "elf", "mage"]
+          "enum": ["knight", "elf", "mage", "assassin"]
         },
         "displayName": {
           "type": "string",
@@ -468,6 +570,9 @@
           "maxLength": 48
         },
         "level": {
+          "type": "integer"
+        },
+        "dungeonTickets": {
           "type": "integer"
         },
         "allocatedStats": {
@@ -492,6 +597,25 @@
         },
         "transformQuestKills": {
           "type": "integer"
+        },
+        "guildId": {
+          "type": "string"
+        },
+        "guildName": {
+          "type": "string"
+        },
+        "guildRole": {
+          "type": "string",
+          "enum": ["none", "leader", "vice_leader", "member"]
+        },
+        "saveRevision": {
+          "type": "integer"
+        },
+        "lastTradeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "updatedAt": {
           "type": "string",
@@ -518,7 +642,7 @@
         },
         "biome": {
           "type": "string",
-          "enum": ["village", "heaven_forest", "demon_cave", "ghost_wasteland", "pharaoh_temple"]
+          "enum": ["village", "heaven_forest", "demon_cave", "ghost_wasteland", "pharaoh_temple", "demon_dungeon"]
         },
         "version": {
           "type": "integer"
@@ -595,6 +719,84 @@
         "updatedAt"
       ]
     },
+    "TradeReceipt": {
+      "title": "TradeReceipt",
+      "description": "Immutable player-to-player trade execution audit receipt readable only by the two participating accounts.",
+      "type": "object",
+      "properties": {
+        "tradeId": {
+          "type": "string",
+          "description": "Server-generated unique trade session execution ID.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partyAUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the initiating participant.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partyAName": {
+          "type": "string",
+          "description": "Character display name of party A.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "partyAGold": {
+          "type": "integer",
+          "description": "Gold transferred from party A to party B."
+        },
+        "partyAItems": {
+          "type": "array",
+          "description": "Bounded summary list of items transferred from party A to party B."
+        },
+        "partyBUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the receiving participant.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "partyBName": {
+          "type": "string",
+          "description": "Character display name of party B.",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "partyBGold": {
+          "type": "integer",
+          "description": "Gold transferred from party B to party A."
+        },
+        "partyBItems": {
+          "type": "array",
+          "description": "Bounded summary list of items transferred from party B to party A."
+        },
+        "completedAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the server atomically committed the trade."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the audit receipt was written."
+        }
+      },
+      "required": [
+        "tradeId",
+        "partyAUid",
+        "partyAName",
+        "partyAGold",
+        "partyAItems",
+        "partyBUid",
+        "partyBName",
+        "partyBGold",
+        "partyBItems",
+        "completedAt",
+        "createdAt"
+      ]
+    },
     "ConnectionProbe": {
       "title": "ConnectionProbe",
       "description": "Read-only startup connection check document at test/connection.",
@@ -622,6 +824,14 @@
     "/guildNames/{nameKey}": {
       "schema": { "$ref": "#/entities/GuildNameLock" },
       "description": "Server-wide guild name uniqueness locks preventing duplicate guild names across players."
+    },
+    "/guilds/{guildId}": {
+      "schema": { "$ref": "#/entities/Guild" },
+      "description": "Persistent shared guild documents storing guild level, points, leader, and member roster."
+    },
+    "/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeReceipt" },
+      "description": "Immutable player-to-player trade receipts scoped strictly to the two trading UIDs."
     },
     "/playerSaves/{userId}": {
       "schema": { "$ref": "#/entities/LegacyPlayerSave" },

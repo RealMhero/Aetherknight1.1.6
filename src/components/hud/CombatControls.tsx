@@ -34,6 +34,8 @@ interface CombatControlsProps {
   transformUnlocked?: boolean;
   transformScrolls?: number;
   transformRemainingSec?: number;
+  transformCooldownSec?: number;
+  transformMaxCooldownSec?: number;
   isSliding: boolean;
   isAirborne: boolean;
   isPlunging: boolean;
@@ -94,6 +96,8 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
   transformUnlocked = false,
   transformScrolls = 0,
   transformRemainingSec = 0,
+  transformCooldownSec = 0,
+  transformMaxCooldownSec = 45,
   isSliding,
   isAirborne,
   isPlunging,
@@ -139,6 +143,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
 
   const isBow = characterClass === 'elf' || weaponMode === 'bow';
   const isOrb = characterClass === 'mage' || weaponMode === 'orb';
+  const isAssassin = characterClass === 'assassin' || weaponMode === 'dagger';
   const isRanged = isBow || isOrb;
   const activeForm: 'normal' | 'seraph' = isTransformed ? 'seraph' : 'normal';
   const defaultSkills = getSkillsForClassAndForm(characterClass, activeForm);
@@ -156,22 +161,45 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
   const elixirHotActive = !pvpActive && divineElixirHotRemaining > 0.05;
   const canDrinkElixir = !pvpActive && divineElixirs > 0 && playerHp < playerMaxHp && !elixirCdActive;
 
-  const canActivateTransform = isTransformed || (transformUnlocked && transformScrolls > 0);
+  const transformCdActive = !isTransformed && transformCooldownSec > 0.05;
+  const transformCdRatio = Math.min(
+    1,
+    Math.max(0, transformCooldownSec / Math.max(1, transformMaxCooldownSec)),
+  );
+  const canActivateTransform =
+    isTransformed || (transformUnlocked && transformScrolls > 0 && !transformCdActive);
+
+  const vfxOption =
+    VFX_QUALITY_OPTIONS.find((opt) => opt.id === vfxQuality) ?? VFX_QUALITY_OPTIONS[2];
+  const cycleVfxQuality = () => {
+    if (!onVfxQualityChange) return;
+    const idx = VFX_QUALITY_OPTIONS.findIndex((opt) => opt.id === vfxQuality);
+    const next = VFX_QUALITY_OPTIONS[(idx + 1) % VFX_QUALITY_OPTIONS.length];
+    onVfxQualityChange(next.id);
+  };
 
   return (
-    <div className="pointer-events-none flex min-w-0 flex-1 items-end justify-end gap-1 portrait:gap-1 landscape:gap-[clamp(3px,0.7vw,12px)]">
-      {/* Screen-Centered Chat Stack + Tight Compact Ornate Skill Hotbar (4458.png) */}
-      <div className="pointer-events-none fixed left-1/2 z-20 flex w-fit max-w-[98vw] -translate-x-1/2 flex-col items-center gap-1 portrait:bottom-[calc(max(0.45rem,env(safe-area-inset-bottom))+clamp(108px,26vw,132px))] landscape:bottom-[max(0.45rem,env(safe-area-inset-bottom))]">
+    <div className="pointer-events-none flex min-w-0 flex-1 items-end justify-end gap-[calc(6*var(--hud-u))]">
+      {/* Screen-Centered Chat Stack + Tight Compact Ornate Skill Hotbar (locked bottom-center on all devices) */}
+      <div className="pointer-events-none fixed bottom-[max(calc(7*var(--hud-u)),env(safe-area-inset-bottom))] left-1/2 z-20 flex w-fit max-w-[98vw] -translate-x-1/2 flex-col items-center gap-[calc(4*var(--hud-u))]">
         {chatSlot && <div className="flex w-full justify-center">{chatSlot}</div>}
 
         {/* Tightly Fitted, Center-Aligned Ornate Skill Hotbar with 4458 Frame */}
         <div
-          className={`pointer-events-auto relative flex w-fit max-w-[96vw] items-center justify-center gap-[2px] px-[clamp(24px,min(3.3vw,7.2dvh),42px)] py-[clamp(6px,min(0.85vw,1.85dvh),11px)] landscape:gap-[clamp(2px,0.22vw,4px)] ${
+          className={`pointer-events-auto relative flex w-fit items-center justify-center gap-[calc(2*var(--hud-u))] px-[calc(29*var(--hud-u))] py-[calc(7*var(--hud-u))] ${
             isDivine
-              ? 'drop-shadow-[0_0_16px_rgba(56,189,248,0.62)]'
+              ? isAssassin
+                ? 'drop-shadow-[0_0_16px_rgba(244,63,94,0.72)]'
+                : 'drop-shadow-[0_0_16px_rgba(56,189,248,0.62)]'
               : 'drop-shadow-[0_8px_20px_rgba(0,0,0,0.9)]'
           }`}
-          aria-label={isTransformed ? 'แถบสกิลแปลงร่าง 4 ช่อง' : 'แถบสกิลหลัก'}
+          aria-label={
+            isTransformed
+              ? isAssassin
+                ? 'แถบสกิลร่างเงาหมาป่า 4 ช่อง'
+                : 'แถบสกิลแปลงร่าง 4 ช่อง'
+              : 'แถบสกิลหลัก'
+          }
         >
           {/* Proportional 3-Slice + Center Emblem 4458 Background */}
           <div
@@ -208,11 +236,18 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
             let cd = 0;
             let maxCd = 1;
             if (sk) {
-              if (isSeraphSkill && sk.legacySlot) {
-                cd = skillCooldowns[sk.legacySlot - 1] ?? 0;
-                maxCd = Math.max(0.1, skillMaxCooldowns[sk.legacySlot - 1] ?? sk.cooldown);
+              const idCd = skillCooldownsById[sk.id] ?? 0;
+              if (isSeraphSkill && sk.posePreset === 'legacy' && sk.legacySlot) {
+                const slotCd = skillCooldowns[sk.legacySlot - 1] ?? 0;
+                if (idCd > slotCd) {
+                  cd = idCd;
+                  maxCd = Math.max(0.1, sk.cooldown);
+                } else {
+                  cd = slotCd;
+                  maxCd = Math.max(0.1, skillMaxCooldowns[sk.legacySlot - 1] ?? sk.cooldown);
+                }
               } else {
-                cd = skillCooldownsById[sk.id] ?? 0;
+                cd = idCd;
                 maxCd = Math.max(0.1, sk.cooldown);
               }
             }
@@ -295,11 +330,13 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                     : `ช่องสกิลว่าง [${slotNum}]`
                 }
                 aria-label={sk ? `สกิล ${slotNum}: ${sk.nameTh}` : `ช่องสกิลว่าง ${slotNum}`}
-                className={`tactile-hud-btn relative z-10 aspect-[142/137] h-[clamp(23px,min(3.1vw,6.8dvh),40px)] w-[clamp(24px,min(3.2vw,7.0dvh),42px)] shrink-0 focus-visible:outline-2 focus-visible:outline-amber-300 ${
+                className={`tactile-hud-btn relative z-10 aspect-[142/137] h-[calc(27*var(--hud-u))] w-[calc(28*var(--hud-u))] shrink-0 focus-visible:outline-2 focus-visible:outline-amber-300 ${
                   !sk
                     ? 'opacity-80'
                     : isLearned && isDivine
-                      ? 'drop-shadow-[0_0_8px_rgba(56,189,248,0.65)]'
+                      ? isAssassin
+                        ? 'drop-shadow-[0_0_8px_rgba(244,63,94,0.75)]'
+                        : 'drop-shadow-[0_0_8px_rgba(56,189,248,0.65)]'
                       : ''
                 }`}
                 style={{ transform: isPressed ? 'scale(0.89)' : 'scale(1)' }}
@@ -323,8 +360,8 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   ) : null}
 
                   {sk && !isLearned && (
-                    <span className="absolute right-0.5 top-0.5 z-10 inline-flex items-center gap-[1px] rounded border border-amber-400/50 bg-stone-950/90 px-1 py-[1px] text-[8px] font-black leading-none text-amber-200 shadow-sm">
-                      <Lock className="h-2.5 w-2.5 text-amber-300" aria-hidden="true" />
+                    <span className="absolute right-[calc(1*var(--hud-u))] top-[calc(1*var(--hud-u))] z-10 inline-flex items-center gap-[calc(1*var(--hud-u))] rounded border border-amber-400/50 bg-stone-950/90 px-[calc(2.5*var(--hud-u))] py-[calc(0.5*var(--hud-u))] text-[calc(7.2*var(--hud-u))] font-black leading-none text-amber-200 shadow-sm">
+                      <Lock className="h-[calc(8.5*var(--hud-u))] w-[calc(8.5*var(--hud-u))] text-amber-300" aria-hidden="true" />
                       <span>{sk.level}</span>
                     </span>
                   )}
@@ -336,7 +373,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                         className="absolute inset-0 origin-bottom bg-black/72"
                         style={{ transform: `scaleY(${cdRatio})` }}
                       />
-                      <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-xs font-extrabold tabular-nums text-sky-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
+                      <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[calc(10*var(--hud-u))] font-extrabold tabular-nums text-sky-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
                         {cd.toFixed(1)}
                       </span>
                     </>
@@ -346,11 +383,15 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                 {/* Bottom-Center Rotated Diamond Slot Index Badge */}
                 <span
                   aria-hidden="true"
-                  className={`pointer-events-none absolute -bottom-[4px] left-1/2 z-20 flex h-[11px] w-[11px] -translate-x-1/2 rotate-45 items-center justify-center rounded-[2px] sm:-bottom-[5px] sm:h-[13px] sm:w-[13px] ${
-                    isDivine ? 'knight-slot-diamond-divine' : 'knight-slot-diamond'
+                  className={`pointer-events-none absolute -bottom-[calc(4*var(--hud-u))] left-1/2 z-20 flex h-[calc(11*var(--hud-u))] w-[calc(11*var(--hud-u))] -translate-x-1/2 rotate-45 items-center justify-center rounded-[calc(2*var(--hud-u))] ${
+                    isDivine
+                      ? isAssassin
+                        ? 'border border-rose-300 bg-rose-950 shadow-[0_0_6px_rgba(244,63,94,0.85)]'
+                        : 'knight-slot-diamond-divine'
+                      : 'knight-slot-diamond'
                   }`}
                 >
-                  <span className="font-display -rotate-45 text-[8.5px] font-black leading-none text-amber-100">
+                  <span className="font-display -rotate-45 text-[calc(7.8*var(--hud-u))] font-black leading-none text-amber-100">
                     {slotNum}
                   </span>
                 </span>
@@ -360,9 +401,9 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
         </div>
       </div>
 
-      {/* Potions Column neatly beside the Skill Hotbar */}
+      {/* Utility & Potions Column neatly beside the Action Buttons */}
       {(onUseHpPotion || onUseDivineElixir) && (
-        <div className="flex shrink-0 flex-col items-center gap-1 pb-1 sm:gap-1.5">
+        <div className="flex shrink-0 flex-col items-center gap-[calc(5*var(--hud-u))] pb-[calc(4*var(--hud-u))]">
           {onUseDivineElixir && (
             <button
               type="button"
@@ -391,7 +432,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   ? 'สถานะ PVP: ห้ามใช้ยาฟื้นฟูพลังชีวิตทุกชนิด'
                   : `ฟื้นฟูเซราฟิมสวรรค์ [G] · ฟื้น HP 50% นาน 3 วิ (คูลดาวน์ 10 วิ · คงเหลือ ${divineElixirs})`
               }
-              className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[clamp(25px,7vw,36px)] landscape:w-[clamp(24px,min(3.8vw,7dvh),44px)] shrink-0 rounded-full p-1 focus-visible:outline-2 focus-visible:outline-sky-300 ${
+              className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[calc(28*var(--hud-u))] shrink-0 rounded-full p-[calc(2.5*var(--hud-u))] focus-visible:outline-2 focus-visible:outline-sky-300 ${
                 pvpActive
                   ? 'cursor-not-allowed opacity-55 grayscale border-rose-500/70'
                   : elixirHotActive
@@ -433,11 +474,11 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
               </span>
               <span
                 aria-hidden="true"
-                className="font-display pointer-events-none absolute -top-1 right-0 rounded border border-sky-300/85 bg-stone-950/95 px-1 text-[7px] font-extrabold leading-tight text-sky-200"
+                className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] right-0 rounded border border-sky-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7*var(--hud-u))] font-extrabold leading-tight text-sky-200"
               >
                 G
               </span>
-              <span className="font-display pointer-events-none absolute -bottom-1 right-0 rounded border border-amber-300/85 bg-stone-950/95 px-1 text-[8px] font-extrabold leading-tight tabular-nums text-amber-100">
+              <span className="font-display pointer-events-none absolute -bottom-[calc(3*var(--hud-u))] right-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-100">
                 {divineElixirs}
               </span>
             </button>
@@ -471,7 +512,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   ? 'สถานะ PVP: ห้ามใช้ยาฟื้นฟูพลังชีวิตทุกชนิด'
                   : `ยาฟื้นพลัง HP [H] · ฟื้น 20% นาน 5 วิ (คูลดาวน์ 5 วิ · คงเหลือ ${hpPotions})`
               }
-              className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[clamp(25px,7vw,36px)] landscape:w-[clamp(24px,min(3.8vw,7dvh),44px)] shrink-0 rounded-full p-1 focus-visible:outline-2 focus-visible:outline-rose-300 ${
+              className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[calc(28*var(--hud-u))] shrink-0 rounded-full p-[calc(2.5*var(--hud-u))] focus-visible:outline-2 focus-visible:outline-rose-300 ${
                 pvpActive
                   ? 'cursor-not-allowed opacity-55 grayscale border-rose-500/70'
                   : hpHotActive
@@ -513,11 +554,11 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
               </span>
               <span
                 aria-hidden="true"
-                className="font-display pointer-events-none absolute -top-1 right-0 rounded border border-emerald-300/80 bg-stone-950/95 px-1 text-[7px] font-extrabold leading-tight text-emerald-200"
+                className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] right-0 rounded border border-emerald-300/80 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7*var(--hud-u))] font-extrabold leading-tight text-emerald-200"
               >
                 H
               </span>
-              <span className="font-display pointer-events-none absolute -bottom-1 right-0 rounded border border-amber-300/85 bg-stone-950/95 px-1 text-[8px] font-extrabold leading-tight tabular-nums text-amber-100">
+              <span className="font-display pointer-events-none absolute -bottom-[calc(3*var(--hud-u))] right-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-100">
                 {hpPotions}
               </span>
             </button>
@@ -525,76 +566,79 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
         </div>
       )}
 
-      {/* Right Wing: Curved Radial Action Cluster matching 4390.png */}
-      <div className="relative flex shrink-0 items-end gap-0.5 pb-0.5 landscape:gap-[clamp(2px,0.5vw,8px)]">
-        {/* Lower-Left Satellite: Slide (C) */}
-        <div className="relative flex flex-col items-center pb-0.5">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setSlidePressed(true);
-              onSlide();
-            }}
-            onPointerUp={() => setSlidePressed(false)}
-            onPointerLeave={() => setSlidePressed(false)}
-            onPointerCancel={() => setSlidePressed(false)}
-            aria-label="สไลด์ (C)"
-            className={`tactile-hud-btn pointer-events-auto relative aspect-[223/207] w-[clamp(38px,11vw,50px)] landscape:w-[clamp(38px,min(5.6vw,11dvh),74px)] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
-              isSliding
-                ? 'brightness-125 drop-shadow-[0_0_14px_rgba(52,211,153,0.9)]'
-                : 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
-            }`}
-            style={{ transform: slidePressed ? 'scale(0.89)' : 'scale(1)' }}
-          >
-            <img
-              src="/ui/hud_4390/btn_slide.png"
-              alt="สไลด์"
-              draggable={false}
-              className="pointer-events-none block h-full w-full select-none object-contain"
-            />
-            <span
-              aria-hidden="true"
-              className="font-display pointer-events-none absolute right-1 top-0.5 rounded border border-amber-300/80 bg-stone-950/95 px-1 text-[7.5px] font-extrabold text-amber-200"
+      {/* Right Wing: 2x2 Stepped Action Medallion Cluster (locked proportions) */}
+      <div className="relative flex shrink-0 items-end gap-[calc(6*var(--hud-u))] pb-[calc(2*var(--hud-u))]">
+        {/* Left Column: Jump stacked cleanly above Slide */}
+        <div className="flex shrink-0 flex-col items-center gap-[calc(6*var(--hud-u))] pb-[calc(2*var(--hud-u))]">
+          {/* Upper-Left Satellite: Jump (offset slightly inward along arc) */}
+          <div className="relative flex translate-x-[calc(8*var(--hud-u))] flex-col items-center">
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setJumpPressed(true);
+                onJump();
+              }}
+              onPointerUp={() => setJumpPressed(false)}
+              onPointerLeave={() => setJumpPressed(false)}
+              onPointerCancel={() => setJumpPressed(false)}
+              aria-label="กระโดด"
+              className={`tactile-hud-btn pointer-events-auto relative aspect-[221/218] w-[calc(57*var(--hud-u))] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-sky-300 ${
+                isAirborne || isPlunging
+                  ? 'brightness-125 drop-shadow-[0_0_14px_rgba(103,232,249,0.9)]'
+                  : 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
+              }`}
+              style={{ transform: jumpPressed ? 'scale(0.89)' : 'scale(1)' }}
             >
-              C
-            </span>
-          </button>
+              <img
+                src="/ui/hud_4390/btn_jump.png"
+                alt="กระโดด"
+                draggable={false}
+                className="pointer-events-none block h-full w-full select-none object-contain"
+              />
+            </button>
+          </div>
+
+          {/* Lower-Left Satellite: Slide (C) */}
+          <div className="relative flex flex-col items-center">
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setSlidePressed(true);
+                onSlide();
+              }}
+              onPointerUp={() => setSlidePressed(false)}
+              onPointerLeave={() => setSlidePressed(false)}
+              onPointerCancel={() => setSlidePressed(false)}
+              aria-label="สไลด์ (C)"
+              className={`tactile-hud-btn pointer-events-auto relative aspect-[223/207] w-[calc(57*var(--hud-u))] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
+                isSliding
+                  ? 'brightness-125 drop-shadow-[0_0_14px_rgba(52,211,153,0.9)]'
+                  : 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
+              }`}
+              style={{ transform: slidePressed ? 'scale(0.89)' : 'scale(1)' }}
+            >
+              <img
+                src="/ui/hud_4390/btn_slide.png"
+                alt="สไลด์"
+                draggable={false}
+                className="pointer-events-none block h-full w-full select-none object-contain"
+              />
+              <span
+                aria-hidden="true"
+                className="font-display pointer-events-none absolute right-[calc(4*var(--hud-u))] top-[calc(2*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold text-amber-200"
+              >
+                C
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Diagonal Upper Satellite: Jump */}
-        <div className="relative -mr-1.5 -translate-y-4 flex flex-col items-center landscape:-translate-y-[clamp(14px,4.5dvh,32px)]">
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setJumpPressed(true);
-              onJump();
-            }}
-            onPointerUp={() => setJumpPressed(false)}
-            onPointerLeave={() => setJumpPressed(false)}
-            onPointerCancel={() => setJumpPressed(false)}
-            aria-label="กระโดด"
-            className={`tactile-hud-btn pointer-events-auto relative aspect-[221/218] w-[clamp(38px,11vw,50px)] landscape:w-[clamp(38px,min(5.6vw,11dvh),74px)] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-sky-300 ${
-              isAirborne || isPlunging
-                ? 'brightness-125 drop-shadow-[0_0_14px_rgba(103,232,249,0.9)]'
-                : 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
-            }`}
-            style={{ transform: jumpPressed ? 'scale(0.89)' : 'scale(1)' }}
-          >
-            <img
-              src="/ui/hud_4390/btn_jump.png"
-              alt="กระโดด"
-              draggable={false}
-              className="pointer-events-none block h-full w-full select-none object-contain"
-            />
-          </button>
-        </div>
-
-        {/* Far-Right Column: Transform Medallion stacked above Large Attack Medallion */}
-        <div className="flex shrink-0 flex-col items-center gap-0.5">
+        {/* Far-Right Column: Transform Medallion stacked directly above Large Attack Medallion */}
+        <div className="flex shrink-0 flex-col items-center gap-[calc(6*var(--hud-u))]">
           <div className="relative flex flex-col items-center">
             <button
               type="button"
@@ -613,47 +657,77 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   ? 'โหมดแปลงร่างถูกล็อค · ทำเควสหัวหน้าหมู่บ้านที่ Lv.30'
                   : isTransformed
                     ? `คืนร่างปกติ (R) · เหลือ ${formatCountdown(Math.ceil(transformRemainingSec))}`
-                    : `แปลงร่างเทวปีก (R) · ใบคัมภีร์ ${transformScrolls} ใบ`
+                    : transformCdActive
+                      ? `สกิลแปลงร่างกำลังคูลดาวน์ (เหลือ ${Math.ceil(transformCooldownSec)} วิ)`
+                      : isAssassin
+                        ? `แปลงร่างเงาหมาป่าทมิฬ (R) · ใบคัมภีร์ ${transformScrolls} ใบ`
+                        : `แปลงร่างเทวปีก (R) · ใบคัมภีร์ ${transformScrolls} ใบ`
               }
               title={
                 !transformUnlocked && !isTransformed
                   ? 'โหมดแปลงร่างถูกล็อค (ต้อง Lv.30 และทำเควสหัวหน้าหมู่บ้าน)'
                   : isTransformed
                     ? `คืนร่าง (R) · เหลือ ${formatCountdown(Math.ceil(transformRemainingSec))}`
-                    : `แปลงร่างเทวปีก (R) · ใช้ใบคัมภีร์ 1 ใบ (มี ${transformScrolls} ใบ)`
+                    : transformCdActive
+                      ? `คูลดาวน์แปลงร่าง: เหลือ ${Math.ceil(transformCooldownSec)} วินาที`
+                      : isAssassin
+                        ? `แปลงร่างเงาหมาป่าทมิฬ (R) · ใช้ใบคัมภีร์ 1 ใบ (มี ${transformScrolls} ใบ)`
+                        : `แปลงร่างเทวปีก (R) · ใช้ใบคัมภีร์ 1 ใบ (มี ${transformScrolls} ใบ)`
               }
-              className={`tactile-hud-btn pointer-events-auto relative aspect-[221/206] w-[clamp(40px,11.6vw,52px)] landscape:w-[clamp(40px,min(6.0vw,11.6dvh),78px)] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-sky-300 ${
+              className={`tactile-hud-btn pointer-events-auto relative aspect-[221/206] w-[calc(59*var(--hud-u))] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-sky-300 ${
                 isDivine
-                  ? 'brightness-120 drop-shadow-[0_0_16px_rgba(56,189,248,0.9)]'
+                  ? isAssassin
+                    ? 'brightness-120 drop-shadow-[0_0_16px_rgba(244,63,94,0.92)]'
+                    : 'brightness-120 drop-shadow-[0_0_16px_rgba(56,189,248,0.9)]'
                   : !transformUnlocked
                     ? 'opacity-60 grayscale-[75%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]'
-                    : canActivateTransform
-                      ? 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
-                      : 'opacity-65 grayscale-[45%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]'
+                    : transformCdActive
+                      ? 'brightness-75 grayscale-[55%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]'
+                      : canActivateTransform
+                        ? 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
+                        : 'opacity-65 grayscale-[45%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]'
               }`}
               style={{ transform: transformPressed ? 'scale(0.9)' : 'scale(1)' }}
             >
-              <img
-                src="/ui/hud_4390/btn_transform.png"
-                alt="แปลงร่าง"
-                draggable={false}
-                className="pointer-events-none block h-full w-full select-none object-contain"
-              />
+              <span className="pointer-events-none relative block h-full w-full overflow-hidden rounded-full">
+                <img
+                  src="/ui/hud_4390/btn_transform.png"
+                  alt="แปลงร่าง"
+                  draggable={false}
+                  className={`block h-full w-full select-none object-contain ${
+                    transformCdActive ? 'brightness-45 saturate-50' : ''
+                  }`}
+                />
+                {transformCdActive && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-0 origin-bottom bg-black/70"
+                      style={{ transform: `scaleY(${transformCdRatio})` }}
+                    />
+                    <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[clamp(10px,1.3vw,13px)] font-extrabold tabular-nums text-amber-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
+                      {Math.ceil(transformCooldownSec)}s
+                    </span>
+                  </>
+                )}
+              </span>
               {!transformUnlocked && !isTransformed && (
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 flex items-center justify-center"
                 >
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full border border-amber-300/80 bg-stone-950/90 shadow-md">
-                    <Lock className="h-3.5 w-3.5 text-amber-300" />
+                  <span className="flex h-[calc(22*var(--hud-u))] w-[calc(22*var(--hud-u))] items-center justify-center rounded-full border border-amber-300/80 bg-stone-950/90 shadow-md">
+                    <Lock className="h-[calc(13*var(--hud-u))] w-[calc(13*var(--hud-u))] text-amber-300" />
                   </span>
                 </span>
               )}
               <span
                 aria-hidden="true"
-                className={`font-display pointer-events-none absolute right-1 top-0.5 rounded border px-1 text-[7.5px] font-extrabold leading-tight ${
+                className={`font-display pointer-events-none absolute right-[calc(4*var(--hud-u))] top-[calc(2*var(--hud-u))] rounded border px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight ${
                   isDivine
-                    ? 'border-sky-200 bg-sky-950/95 text-sky-200'
+                    ? isAssassin
+                      ? 'border-rose-300 bg-rose-950/95 text-rose-200'
+                      : 'border-sky-200 bg-sky-950/95 text-sky-200'
                     : 'border-amber-300/80 bg-stone-950/95 text-amber-200'
                 }`}
               >
@@ -662,7 +736,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
               {!isTransformed ? (
                 <span
                   aria-hidden="true"
-                  className={`font-display pointer-events-none absolute left-1 top-0.5 rounded border px-1 text-[7.5px] font-extrabold leading-tight tabular-nums ${
+                  className={`font-display pointer-events-none absolute left-[calc(4*var(--hud-u))] top-[calc(2*var(--hud-u))] rounded border px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums ${
                     !transformUnlocked
                       ? 'border-stone-500/80 bg-stone-950/95 text-stone-300'
                       : transformScrolls > 0
@@ -675,7 +749,11 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
               ) : transformRemainingSec > 0 ? (
                 <span
                   aria-hidden="true"
-                  className="font-display pointer-events-none absolute left-1/2 top-0 -translate-x-1/2 whitespace-nowrap rounded border border-sky-300/90 bg-sky-950/95 px-1.5 text-[7.5px] font-extrabold text-sky-100 tabular-nums"
+                  className={`font-display pointer-events-none absolute left-1/2 top-0 -translate-x-1/2 whitespace-nowrap rounded border px-[calc(5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold tabular-nums ${
+                    isAssassin
+                      ? 'border-rose-300/90 bg-rose-950/95 text-rose-100'
+                      : 'border-sky-300/90 bg-sky-950/95 text-sky-100'
+                  }`}
                 >
                   {formatCountdown(Math.ceil(transformRemainingSec))}
                 </span>
@@ -700,11 +778,15 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   ? 'โจมตีระยะไกล (ยิงเวทจากคฑา)'
                   : isBow
                     ? 'โจมตีระยะไกล (ยิงธนู)'
-                    : armorEquipped || isDivine
-                      ? 'โจมตี (ฟันดาบคู่)'
-                      : 'โจมตี'
+                    : isAssassin
+                      ? isTransformed
+                        ? 'โจมตี (กรงเล็บเงาหมาป่า)'
+                        : 'โจมตี (กริชคู่)'
+                      : armorEquipped || isDivine
+                        ? 'โจมตี (ฟันดาบคู่)'
+                        : 'โจมตี'
               }
-              className={`tactile-hud-btn pointer-events-auto relative aspect-[308/310] w-[clamp(54px,15.5vw,70px)] landscape:w-[clamp(54px,min(8.2vw,15.8dvh),106px)] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
+              className={`tactile-hud-btn pointer-events-auto relative aspect-[308/310] w-[calc(77*var(--hud-u))] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
                 isSliding
                   ? 'brightness-125 drop-shadow-[0_0_16px_rgba(52,211,153,0.9)]'
                   : autoAttackActive
@@ -712,7 +794,9 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                     : isPlunging
                       ? 'drop-shadow-[0_0_14px_rgba(103,232,249,0.8)]'
                       : isDivine
-                        ? 'drop-shadow-[0_0_16px_rgba(56,189,248,0.85)]'
+                        ? isAssassin
+                          ? 'drop-shadow-[0_0_16px_rgba(244,63,94,0.88)]'
+                          : 'drop-shadow-[0_0_16px_rgba(56,189,248,0.85)]'
                         : 'drop-shadow-[0_5px_14px_rgba(0,0,0,0.9)] hover:brightness-110'
               }`}
               style={{ transform: attackPressed ? 'scale(0.90)' : 'scale(1)' }}
@@ -748,10 +832,12 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   {[1, 2, 3].map((step) => (
                     <span
                       key={step}
-                      className={`h-1.5 w-1.5 rotate-45 transition-colors duration-150 ${
+                      className={`h-[calc(5.5*var(--hud-u))] w-[calc(5.5*var(--hud-u))] rotate-45 transition-colors duration-150 ${
                         comboStep === step
                           ? isDivine
-                            ? 'bg-sky-300 shadow-[0_0_6px_rgba(125,211,252,0.95)]'
+                            ? isAssassin
+                              ? 'bg-rose-400 shadow-[0_0_6px_rgba(251,113,133,0.95)]'
+                              : 'bg-sky-300 shadow-[0_0_6px_rgba(125,211,252,0.95)]'
                             : 'bg-amber-300 shadow-[0_0_6px_rgba(252,211,77,0.95)]'
                           : 'bg-amber-200/25'
                       }`}

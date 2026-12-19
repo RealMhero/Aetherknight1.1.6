@@ -17,7 +17,7 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
 import { get, getDatabase, ref } from 'firebase/database';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -25,9 +25,25 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 const databaseURL = (firebaseConfig as { databaseURL?: string }).databaseURL || '';
 export const USE_REALTIME_DATABASE = Boolean(databaseURL && !firebaseConfig.firestoreDatabaseId);
-export const db = firebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+
+function createFirestoreInstance(): Firestore {
+  const dbId = firebaseConfig.firestoreDatabaseId;
+  try {
+    // Force long polling so writes skip WebChannel streaming probes that can
+    // hang inside restricted iframes, mobile WebViews, or proxied networks.
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      dbId || undefined,
+    );
+  } catch {
+    return dbId ? getFirestore(app, dbId) : getFirestore(app);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const rtdb = databaseURL ? getDatabase(app, databaseURL) : null;
 
 function createAuthInstance(): Auth {
@@ -130,6 +146,34 @@ export function isFirebasePermissionError(error: unknown): boolean {
   return msg.includes('permission denied') || msg.includes('permission_denied') || msg.includes('insufficient permissions');
 }
 
+export function isTransientFirestoreError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code).toLowerCase()
+      : '';
+  if (
+    code.includes('unavailable') ||
+    code.includes('deadline-exceeded') ||
+    code.includes('cancelled') ||
+    code.includes('aborted') ||
+    code.includes('network')
+  ) {
+    return true;
+  }
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase();
+  return (
+    msg.includes('unavailable') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('deadline') ||
+    msg.includes('client is offline') ||
+    msg.includes('offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('transport errored')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -193,7 +237,14 @@ export function formatFirestoreSaveError(error: unknown, fallback: string): stri
       ? 'ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)'
       : 'ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)';
   }
-  if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
+  if (
+    lower.includes('offline') ||
+    lower.includes('unavailable') ||
+    lower.includes('network') ||
+    lower.includes('timed out') ||
+    lower.includes('timeout') ||
+    lower.includes('deadline')
+  ) {
     return 'ไม่สามารถเชื่อมต่อ Firebase ได้ชั่วคราว กรุณาลองซิงค์อีกครั้ง';
   }
   return inner || fallback;
@@ -231,9 +282,9 @@ export async function testConnection(force = false): Promise<boolean> {
   connectionProbePromise = (async () => {
     try {
       if (USE_REALTIME_DATABASE && rtdb) {
-        await withProbeTimeout(get(ref(rtdb, 'worldMaps/village_stamina_v1')), 3000);
+        await withProbeTimeout(get(ref(rtdb, 'worldMaps/village_stamina_v1')), 5000);
       } else {
-        await withProbeTimeout(getDocFromServer(doc(db, 'test', 'connection')), 3000);
+        await withProbeTimeout(getDocFromServer(doc(db, 'test', 'connection')), 5000);
       }
       connectionReachable = true;
       return true;

@@ -356,10 +356,13 @@ export function buildLightningRibbon(
   };
 }
 
-export function updateLightningRibbon(slot: LightningRibbonSlot, time: number): void {
+export function updateLightningRibbon(
+  slot: LightningRibbonSlot,
+  time: number,
+  yStart = 0.14,
+  yEnd = 1.02,
+): void {
   const { segCount, positions, phaseOffset, speed, radius, width } = slot;
-  const yStart = 0.14;
-  const yEnd = 1.02;
   const travelWave = Math.sin(time * speed + phaseOffset);
   const surgeCenter = 0.5 + 0.44 * travelWave;
 
@@ -826,3 +829,91 @@ export function updateBodyElectricRibbon(
   (slot.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
 }
 
+export function createWolfShadowCylinderMaterial(isInner = false): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uIntensity: { value: 1 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: isInner ? THREE.AdditiveBlending : THREE.NormalBlending,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vec3 n = normalMatrix * normal;
+        vNormalV = dot(n, n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+        vViewDir = dot(mvPos.xyz, mvPos.xyz) > 1e-6 ? normalize(-mvPos.xyz) : vec3(0.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewDir;
+      void main() {
+        if (uOpacity <= 0.002) discard;
+        vec3 nv = dot(vNormalV, vNormalV) > 1e-6 ? normalize(vNormalV) : vec3(0.0, 1.0, 0.0);
+        vec3 vd = dot(vViewDir, vViewDir) > 1e-6 ? normalize(vViewDir) : vec3(0.0, 0.0, 1.0);
+        float ndotv = clamp(abs(dot(nv, vd)), 0.0, 1.0);
+        float fresnel = pow(max(1.0 - ndotv, 1e-4), 1.45);
+        float rise = smoothstep(0.0, 0.22, vUv.y) * smoothstep(1.0, 0.28, vUv.y);
+        float w1 = 0.5 + 0.5 * sin(vUv.x * 18.8495 - uTime * 3.8 + vUv.y * 9.0);
+        float w2 = 0.5 + 0.5 * sin(vUv.x * 31.4159 + uTime * 5.2 - vUv.y * 14.0);
+        float wisps = mix(0.32, 1.0, w1 * 0.58 + w2 * 0.42);
+        vec3 darkCol = vec3(0.06, 0.01, 0.03);
+        vec3 crimsonCol = vec3(0.86, 0.12, 0.16) * uIntensity;
+        vec3 col = mix(darkCol, crimsonCol, clamp(${isInner ? '0.68' : '0.32'} + fresnel * 0.42 + w2 * 0.18, 0.0, 1.0));
+        float alpha = clamp((fresnel * 0.72 + 0.26) * rise * wisps * uOpacity * ${isInner ? '0.52' : '0.64'}, 0.0, 0.88);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.0)), alpha);
+      }
+    `,
+  });
+}
+
+export function createWolfShadowPlumeMaterial(isCrimson = false): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uIntensity: { value: 1 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: isCrimson ? THREE.AdditiveBlending : THREE.NormalBlending,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform float uIntensity;
+      varying vec2 vUv;
+      void main() {
+        if (uOpacity <= 0.002) discard;
+        float xFade = smoothstep(0.0, 0.42, vUv.x) * smoothstep(1.0, 0.58, vUv.x);
+        float yFade = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.22, vUv.y);
+        float swirl = 0.5 + 0.5 * sin(vUv.y * 12.0 - uTime * 5.0 + vUv.x * 8.0);
+        vec3 baseCol = ${isCrimson ? 'vec3(0.82, 0.10, 0.14)' : 'vec3(0.07, 0.015, 0.035)'} * uIntensity;
+        vec3 rimCol = vec3(1.12, 0.22, 0.20) * uIntensity;
+        vec3 col = mix(baseCol, rimCol, swirl * ${isCrimson ? '0.68' : '0.28'});
+        float alpha = clamp(xFade * yFade * mix(0.45, 1.0, swirl) * uOpacity * ${isCrimson ? '0.58' : '0.72'}, 0.0, 0.85);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.0)), alpha);
+      }
+    `,
+  });
+}

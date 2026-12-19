@@ -3,7 +3,12 @@ import { CheckCircle2, Coins, GripVertical, Lock, RotateCcw, Sparkles, Swords } 
 import type { CharacterClass } from '../../game/mapData';
 import type { SkillHotbarsConfig } from '../../game/settings';
 import { getSkillById, getSkillsForClassAndForm, type SkillMetadata } from '../../game/skillConfig';
-import { ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL } from '../../config/assetManifest';
+import {
+  ASSASSIN_CLASS_LOGO_URL,
+  ELF_CLASS_LOGO_URL,
+  KNIGHT_CLASS_LOGO_URL,
+  MAGE_CLASS_LOGO_URL,
+} from '../../config/assetManifest';
 import { SkillIconBadge } from './BagItemIcon';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
@@ -81,17 +86,21 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
     };
 
     const classLabel =
-      characterClass === 'mage'
-        ? 'จอมเวทอสุนีบาต (Arcane Mage)'
-        : characterClass === 'elf'
-          ? 'เอลฟ์นักธนู (Elf Archer)'
-          : 'อัศวินหลวงดาบคู่ (Royal Knight)';
+      characterClass === 'assassin'
+        ? 'แอสซาซินกริชคู่ (Shadow Assassin)'
+        : characterClass === 'mage'
+          ? 'จอมเวทอสุนีบาต (Arcane Mage)'
+          : characterClass === 'elf'
+            ? 'เอลฟ์นักธนู (Elf Archer)'
+            : 'อัศวินหลวงดาบคู่ (Royal Knight)';
     const classLogoUrl =
-      characterClass === 'mage'
-        ? MAGE_CLASS_LOGO_URL
-        : characterClass === 'elf'
-          ? ELF_CLASS_LOGO_URL
-          : KNIGHT_CLASS_LOGO_URL;
+      characterClass === 'assassin'
+        ? ASSASSIN_CLASS_LOGO_URL
+        : characterClass === 'mage'
+          ? MAGE_CLASS_LOGO_URL
+          : characterClass === 'elf'
+            ? ELF_CLASS_LOGO_URL
+            : KNIGHT_CLASS_LOGO_URL;
 
     return (
       <div
@@ -105,20 +114,20 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
         aria-labelledby="skill-master-heading"
       >
         <div
-          className="w-[min(95vw,780px)] max-h-[92dvh]"
+          className="w-[min(96vw,960px)] max-h-[94dvh]"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <OrnateModalFrame
             title="อาจารย์ผู้ฝึกสอนสกิล (Skill Master)"
             headingId="skill-master-heading"
             onClose={onClose}
-            bodyClassName="max-h-[74dvh] overflow-y-auto"
+            bodyClassName="max-h-[78dvh] overflow-y-auto"
           >
-            <div className="space-y-3 px-1.5 py-1.5 text-xs text-amber-100">
-              {/* Header Status Banner with Official Class Logo */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-gradient-to-r from-stone-950 via-stone-900/95 to-amber-950/55 px-3 py-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-amber-400/55 bg-stone-950 p-1">
+            <div className="space-y-2 px-1 py-1 text-[11px] text-amber-100">
+              {/* Compact Header Status Banner with Official Class Logo */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-gradient-to-r from-stone-950 via-stone-900/95 to-amber-950/55 px-2.5 py-1.5">
+                <div className="flex items-center gap-2">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-amber-400/55 bg-stone-950 p-0.5">
                     <img
                       src={classLogoUrl}
                       alt={classLabel}
@@ -128,41 +137,41 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                     />
                   </div>
                   <div>
-                    <div className="font-display text-sm font-black text-amber-200">
+                    <div className="font-display text-xs font-black text-amber-200 leading-tight">
                       วิถีแห่ง {classLabel}
                     </div>
-                    <div className="text-[11px] text-amber-100/80">
-                      ระดับตัวละคร: <strong className="text-sky-300">Lv.{playerLevel}</strong> · สกิลหลักที่เรียนแล้ว{' '}
+                    <div className="text-[10px] text-amber-100/80 leading-tight">
+                      ระดับ: <strong className="text-sky-300">Lv.{playerLevel}</strong> · เรียนแล้ว{' '}
                       <strong className="text-emerald-300">
                         {learnedSkills.filter((id) => normalSkills.some((s) => s.id === id)).length}/{normalSkills.length}
                       </strong>{' '}
-                      · สกิลแปลงร่าง {seraphSkills.length} สกิล
+                      · แปลงร่าง {seraphSkills.length}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 rounded-lg border border-amber-400/45 bg-stone-950/90 px-3 py-1.5 text-xs font-extrabold text-amber-300 tabular-nums">
-                  <Coins className="h-4 w-4 text-amber-400" aria-hidden="true" />
+                <div className="flex items-center gap-1 rounded-md border border-amber-400/45 bg-stone-950/90 px-2.5 py-1 text-[11px] font-extrabold text-amber-300 tabular-nums">
+                  <Coins className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                   <span>{playerGold.toLocaleString()} G</span>
                 </div>
               </div>
 
               {/* Main Skills vs Transformation Skills Tabs */}
-              <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-amber-500/25 bg-stone-950/80 p-1 sm:grid-cols-2">
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-amber-500/25 bg-stone-950/80 p-1">
                 <button
                   type="button"
                   onClick={() => {
                     setFormTab('normal');
                     setPendingSkillId(null);
                   }}
-                  className={`knight-btn knight-ornate-btn inline-flex min-w-fit items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-4 py-2 text-[11px] font-extrabold transition-all ${
+                  className={`knight-btn knight-ornate-btn inline-flex !min-h-[2.1rem] min-w-fit items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-[10.5px] font-extrabold transition-all ${
                     formTab === 'normal'
                       ? 'knight-ornate-btn-active text-amber-50'
                       : 'text-amber-200/80 hover:text-amber-100'
                   }`}
                 >
-                  <Swords className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-                  <span>สกิลหลัก (Main Skills · 9)</span>
+                  <Swords className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                  <span>สกิลหลัก (9)</span>
                 </button>
                 <button
                   type="button"
@@ -170,14 +179,14 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                     setFormTab('seraph');
                     setPendingSkillId(null);
                   }}
-                  className={`knight-btn knight-ornate-btn inline-flex min-w-fit items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-4 py-2 text-[11px] font-extrabold transition-all ${
+                  className={`knight-btn knight-ornate-btn inline-flex !min-h-[2.1rem] min-w-fit items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 text-[10.5px] font-extrabold transition-all ${
                     formTab === 'seraph'
                       ? 'knight-ornate-btn-active text-sky-100'
                       : 'text-amber-200/80 hover:text-sky-100'
                   }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-                  <span>สกิลแปลงร่าง (Seraph · 4)</span>
+                  <Sparkles className="h-3 w-3 text-sky-300" aria-hidden="true" />
+                  <span>{characterClass === 'assassin' ? 'ร่างหมาป่า (4)' : 'แปลงร่าง (4)'}</span>
                 </button>
               </div>
 
@@ -197,12 +206,12 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
 
               {/* Interactive Hotbar Dock (Drag-and-drop & Tap-to-assign) */}
               {onAssignHotbarSlot && (
-                <div className="rounded-lg border border-amber-400/40 bg-stone-950/90 p-2.5">
-                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-[11px] font-extrabold text-amber-200">
-                      จัดแถบสกิลใช้งาน ({formTab === 'normal' ? 'สกิลหลัก 1–9' : 'สกิลแปลงร่าง 1–4'})
-                      <span className="ml-1.5 text-[10px] font-medium text-amber-200/75">
-                        {pendingSkillId ? 'แตะช่องที่ต้องการวางสกิล' : 'ลากวาง หรือกด "วางลงแถบ" แล้วแตะช่อง'}
+                <div className="rounded-lg border border-amber-400/40 bg-stone-950/90 px-2.5 py-1.5">
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[10.5px] font-extrabold text-amber-200">
+                      แถบสกิล ({formTab === 'normal' ? '1–9' : '1–4'})
+                      <span className="ml-1.5 text-[9.5px] font-medium text-amber-200/75">
+                        {pendingSkillId ? 'แตะช่องที่ต้องการวางสกิล' : 'ลากวาง หรือกด "วางลงแถบ"'}
                       </span>
                     </div>
                     {onResetSkillHotbars && (
@@ -213,15 +222,15 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                           setPendingSkillId(null);
                           setFeedback({ ok: true, text: 'รีเซ็ตแถบสกิลเป็นค่าเริ่มต้นแล้ว' });
                         }}
-                        className="knight-btn knight-ornate-btn inline-flex min-w-fit items-center gap-1.5 whitespace-nowrap rounded px-3.5 py-1.5 text-[10.5px] font-extrabold text-amber-100"
+                        className="knight-btn knight-ornate-btn inline-flex !min-h-[1.7rem] min-w-fit items-center gap-1 whitespace-nowrap rounded px-2.5 py-0.5 text-[10px] font-extrabold text-amber-100"
                       >
-                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                        <span>รีเซ็ตค่าเริ่มต้น</span>
+                        <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>รีเซ็ต</span>
                       </button>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 pb-1">
                     {activeBarSlots.map((slotSkillId, idx) => {
                       const slotSkill = getSkillById(slotSkillId);
                       const isTargetHighlight = Boolean(pendingSkillId);
@@ -266,7 +275,7 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                             }
                           }}
                           title={slotSkill ? `[${idx + 1}] ${slotSkill.nameTh}` : `ช่องสกิลว่าง [${idx + 1}]`}
-                          className={`knight-ornate-slot relative flex h-11 w-11 items-center justify-center rounded-[5px] p-[2px] ${
+                          className={`knight-ornate-slot relative flex h-9 w-9 items-center justify-center rounded-[5px] p-[2px] ${
                             isTargetHighlight ? 'knight-ornate-slot-active ring-2 ring-amber-300' : ''
                           }`}
                         >
@@ -287,8 +296,8 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                 </div>
               )}
 
-              {/* Skill Cards Grid */}
-              <div className="grid gap-2 sm:grid-cols-2">
+              {/* Skill Cards Grid (wide landscape 2-3 column layout) */}
+              <div className="grid grid-cols-1 gap-1.5 min-[540px]:grid-cols-2 lg:grid-cols-3">
                 {visibleSkills.map((sk) => {
                   const isSeraph = sk.form === 'seraph';
                   const isLearned = isSeraph || learnedSkills.includes(sk.id);
@@ -323,38 +332,38 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                         e.dataTransfer.setData('text/plain', JSON.stringify(payload));
                         e.dataTransfer.effectAllowed = 'move';
                       }}
-                      className={`flex flex-col justify-between gap-2 rounded-xl border p-2.5 transition-colors ${borderAccent}`}
+                      className={`flex flex-col justify-between gap-1.5 rounded-lg border p-2 transition-colors ${borderAccent}`}
                     >
-                      <div className="flex items-start gap-2.5">
-                        <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-amber-400/45 bg-stone-950">
+                      <div className="flex items-start gap-2">
+                        <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md border border-amber-400/45 bg-stone-950">
                           <SkillIconBadge icon={sk.icon} alt={sk.nameTh} className="h-full w-full" />
-                          <span className="font-display absolute bottom-0 right-0 rounded-tl bg-stone-950/90 px-1 text-[9px] font-black text-amber-200">
+                          <span className="font-display absolute bottom-0 right-0 rounded-tl bg-stone-950/90 px-1 text-[8px] font-black text-amber-200">
                             [{slotKey}]
                           </span>
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded border border-sky-400/45 bg-sky-950/80 px-1.5 py-0.5 text-[9.5px] font-extrabold text-sky-200 tabular-nums">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="rounded border border-sky-400/45 bg-sky-950/80 px-1 py-0 text-[9px] font-extrabold text-sky-200 tabular-nums">
                               {isSeraph ? 'แปลงร่าง' : `Lv.${sk.level}`}
                             </span>
-                            <span className="truncate font-display text-xs font-extrabold text-amber-100">
+                            <span className="truncate font-display text-[11px] font-extrabold text-amber-100">
                               {sk.nameTh}
                             </span>
                             {isLearned && onAssignHotbarSlot && (
-                              <GripVertical className="ml-auto h-3.5 w-3.5 shrink-0 text-amber-300/60" aria-hidden="true" />
+                              <GripVertical className="ml-auto h-3 w-3 shrink-0 text-amber-300/60" aria-hidden="true" />
                             )}
                           </div>
-                          <div className="mt-0.5 text-[10px] font-semibold text-amber-300/75">
-                            {sk.name} · CD {sk.cooldown}s · ATK ×{sk.damageScale.toFixed(2)}
+                          <div className="mt-0.5 text-[9.5px] font-semibold text-amber-300/75 leading-tight">
+                            CD {sk.cooldown}s · ATK ×{sk.damageScale.toFixed(2)} · {sk.aoeRadius}m
                           </div>
-                          <p className="mt-1 text-[10.5px] leading-snug text-amber-100/80">
+                          <p className="mt-0.5 line-clamp-2 text-[9.5px] leading-snug text-amber-100/80">
                             {sk.descTh}
                           </p>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+                      <div className="flex items-center justify-between gap-1.5 border-t border-white/10 pt-1.5">
                         <div className="flex items-center gap-2 text-[10.5px] text-amber-200/80 tabular-nums">
                           <span className="inline-flex items-center gap-1">
                             <Swords className="h-3 w-3 text-amber-300" aria-hidden="true" />

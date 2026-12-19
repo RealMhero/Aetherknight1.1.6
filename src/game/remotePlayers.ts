@@ -141,7 +141,7 @@ export class RemotePlayerManager {
 
   private buildGearSig(p: NetworkPlayerState): string {
     const g = p.equippedGear;
-    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}`;
+    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}_${g.dagger}`;
   }
 
   public getPlayerPosition(playerId: string, out: THREE.Vector3): boolean {
@@ -288,7 +288,14 @@ export class RemotePlayerManager {
         const char = new ArticulatedCharacter(this.textures);
         char.group.position.set(p.x, p.y, p.z);
         char.group.rotation.y = p.yaw;
-        const cls: CharacterClass = p.characterClass === 'mage' ? 'mage' : p.characterClass === 'elf' ? 'elf' : 'knight';
+        const cls: CharacterClass =
+          p.characterClass === 'mage'
+            ? 'mage'
+            : p.characterClass === 'elf'
+              ? 'elf'
+              : p.characterClass === 'assassin'
+                ? 'assassin'
+                : 'knight';
         char.setCharacterClass(cls);
         char.applyEquippedGear(p.equippedGear, p.armorEquipped);
         char.setWeaponMode(p.weaponMode);
@@ -375,7 +382,14 @@ export class RemotePlayerManager {
         entry.hp = p.hp;
         entry.maxHp = Math.max(1, p.maxHp);
         entry.mapId = p.mapId;
-        entry.characterClass = p.characterClass === 'mage' ? 'mage' : p.characterClass === 'elf' ? 'elf' : 'knight';
+        entry.characterClass =
+          p.characterClass === 'mage'
+            ? 'mage'
+            : p.characterClass === 'elf'
+              ? 'elf'
+              : p.characterClass === 'assassin'
+                ? 'assassin'
+                : 'knight';
         const prevGuildName = entry.guildName;
         entry.guildId = p.guildId;
         entry.guildName = p.guildName;
@@ -387,7 +401,7 @@ export class RemotePlayerManager {
         const nextSig = this.buildGearSig(p);
         if (nextSig !== entry.gearSig) {
           entry.gearSig = nextSig;
-          const nextClass = p.characterClass === 'mage' ? 'mage' : p.characterClass === 'elf' ? 'elf' : 'knight';
+          const nextClass = entry.characterClass;
           if (entry.char.characterClass !== nextClass) {
             entry.char.setCharacterClass(nextClass);
           }
@@ -521,9 +535,12 @@ export class RemotePlayerManager {
     } else if (ev.action === 'transform') {
       if (entry.char.forceTriggerTransform(ev.toSeraphic)) {
         _s2.set(pos.x, pos.y + 0.9, pos.z);
-        const burstHex = entry.char.characterClass === 'mage'
-          ? (ev.toSeraphic ? 0xc084fc : 0xa855f7)
-          : (ev.toSeraphic ? 0xbae6fd : 0xfde68a);
+        const burstHex =
+          entry.char.characterClass === 'assassin'
+            ? (ev.toSeraphic ? 0xdc2626 : 0x991b1b)
+            : entry.char.characterClass === 'mage'
+              ? (ev.toSeraphic ? 0xc084fc : 0xa855f7)
+              : (ev.toSeraphic ? 0xbae6fd : 0xfde68a);
         this.world?.spawnPunchSparks(
           _s2,
           _up,
@@ -642,6 +659,34 @@ export class RemotePlayerManager {
         noHoming: true,
         visualOnly: true,
       });
+      return;
+    } else if (impact.weapon === 'dagger') {
+      if (entry.char.transformed) {
+        this.skills?.spawnWolfClawImpactVfx(
+          impact.comboStep,
+          impact.worldOrigin,
+          impact.forwardDir,
+          pos,
+          {
+            groundY: pos.y,
+            spawnShockwave: (o, hex) => this.world?.spawnSlamShockwave(o, hex),
+          },
+        );
+        if (impact.isSlideCombo) {
+          this.world?.spawnSlamShockwave(_s1.set(pos.x, pos.y + 0.14, pos.z), 0xdc2626);
+        }
+      } else {
+        const sparkHex = impact.isSlideCombo || impact.comboStep === 3 ? 0xf43f5e : 0xdc2626;
+        this.world?.spawnPunchSparks(
+          impact.worldOrigin,
+          impact.forwardDir,
+          impact.isSlideCombo || impact.comboStep === 3 ? 22 : 14,
+          sparkHex,
+        );
+        if (impact.isSlideCombo) {
+          this.world?.spawnSlamShockwave(_s1.set(pos.x, pos.y + 0.14, pos.z), 0xdc2626);
+        }
+      }
       return;
     }
 
@@ -808,6 +853,30 @@ export class RemotePlayerManager {
         facing,
         targetCenter,
         monsters,
+        {
+          visualOnly: true,
+          groundY: gy,
+          beatIndex,
+          getLeftHandPos,
+          getRightHandPos,
+        },
+      );
+      return;
+    }
+
+    if (
+      ev.kit === 'normal_dagger' ||
+      ev.kit === 'seraph_dagger' ||
+      (ev.skillId && ev.skillId.startsWith('assassin_'))
+    ) {
+      const targetCenter = this.resolveSkillTargetCenter(entry, 5.5, _s4);
+      const gy = this.world.surfaceHeightAt(targetCenter.x, targetCenter.z, pos.y + 1.5);
+      this.skills.spawnAssassinSkillVfx(
+        ev.skillId ?? (ev.kit === 'seraph_dagger' ? `assassin_wolf_${ev.slot}` : `assassin_dagger_${ev.slot}`),
+        ev.beat,
+        ev.worldOrigin,
+        facing,
+        targetCenter,
         {
           visualOnly: true,
           groundY: gy,
@@ -1170,11 +1239,25 @@ export class RemotePlayerManager {
 
       if (entry.char.consumeTransformBurstEvent()) {
         const isMage = entry.char.characterClass === 'mage';
+        const isAssassin = entry.char.characterClass === 'assassin';
         if (entry.char.transformed) {
-          this.world?.spawnSlamShockwave(_s1.set(pos.x, pos.y + 0.06, pos.z), isMage ? 0xc084fc : 0x7dd3fc);
-          this.world?.spawnPunchSparks(_s1.set(pos.x, pos.y + 1.25, pos.z), _up, 32, isMage ? 0xe879f9 : 0xfef08a);
+          this.world?.spawnSlamShockwave(
+            _s1.set(pos.x, pos.y + 0.06, pos.z),
+            isAssassin ? 0xdc2626 : isMage ? 0xc084fc : 0x7dd3fc,
+          );
+          this.world?.spawnPunchSparks(
+            _s1.set(pos.x, pos.y + 1.25, pos.z),
+            _up,
+            32,
+            isAssassin ? 0xf43f5e : isMage ? 0xe879f9 : 0xfef08a,
+          );
         } else {
-          this.world?.spawnPunchSparks(_s1.set(pos.x, pos.y + 1.15, pos.z), _up, 16, isMage ? 0xc084fc : 0xbae6fd);
+          this.world?.spawnPunchSparks(
+            _s1.set(pos.x, pos.y + 1.15, pos.z),
+            _up,
+            16,
+            isAssassin ? 0xdc2626 : isMage ? 0xc084fc : 0xbae6fd,
+          );
         }
       }
 

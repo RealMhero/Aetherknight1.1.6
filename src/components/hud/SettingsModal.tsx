@@ -137,13 +137,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
           {gmNotice}
         </div>
       )}
-      <div role="dialog" aria-modal="true" aria-labelledby="settings-heading" className="w-[min(95vw,540px)]">
+      <div role="dialog" aria-modal="true" aria-labelledby="settings-heading" className="w-[min(96vw,720px)]">
         <OrnateModalFrame
           title="ตั้งค่าเกม"
           headingId="settings-heading"
           onClose={onClose}
           className="w-full"
-          bodyClassName="max-h-[72dvh] overflow-y-auto"
+          bodyClassName="max-h-[78dvh] overflow-y-auto"
         >
           <div className="grid grid-cols-1 gap-3 landscape:grid-cols-2 sm:grid-cols-2">
             {/* Left Column: Camera, Sound/Fullscreen, Quality & Sign Out */}
@@ -595,6 +595,100 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                     className="knight-btn knight-ornate-btn knight-ornate-btn-active min-w-fit shrink-0 whitespace-nowrap rounded-md px-4 py-2 text-[11px] font-black text-amber-50"
                   >
                     เสกเลย
+                  </button>
+                </div>
+              </div>
+
+              {/* Audio Debug / Test Controls */}
+              <div className="space-y-1.5 border-t border-red-500/30 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                  <span className="font-bold text-amber-200">ทดสอบระบบเสียง (Audio Debug)</span>
+                  <span className="font-mono text-[9.5px] text-emerald-200/90">
+                    {(() => {
+                      const d = soundManager.getDiagnostics();
+                      return `${d.contextState} · SFX ${d.loadedSfx}/${d.totalSfx} · Voices ${d.activeVoices}`;
+                    })()}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 min-[520px]:grid-cols-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => soundManager.playBgm('bgm_dungeon_wave', 0.42, true));
+                      notifyGm('เล่น BGM ดันเจี้ยน (Wave)');
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-amber-100"
+                  >
+                    BGM Wave
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => soundManager.playBgm('bgm_dungeon_miniboss', 0.46, true));
+                      notifyGm('เล่น BGM มินิบอส (ห้อง 4)');
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-amber-100"
+                  >
+                    BGM Mini-Boss
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => soundManager.playBgm('bgm_dungeon_finalboss', 0.5, true));
+                      notifyGm('เล่น BGM จอมมาร (ห้อง 6)');
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-rose-100"
+                  >
+                    BGM Final Boss
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => {
+                        soundManager.duckBgm(0.3, 1200);
+                        soundManager.playSfx('boss_slam_impact', { volume: 0.85 });
+                      });
+                      notifyGm('ทดสอบ Boss Impact + Duck BGM');
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-amber-100"
+                  >
+                    Boss + Duck
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => soundManager.playSfx('dual_sword_slash_fast', { volume: 0.8 }));
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-sky-100"
+                  >
+                    SFX ฟันดาบ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => soundManager.playSfx('bow_quick_release', { volume: 0.8 }));
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-sky-100"
+                  >
+                    SFX ยิงธนู
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => soundManager.playSfx('thud_heavy_pulse', { volume: 0.82 }));
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-emerald-100"
+                  >
+                    SFX เปิดประตู
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void soundManager.unlock().then(() => soundManager.playSfx('pickup_item_general', { volume: 0.82 }));
+                    }}
+                    className="knight-btn knight-ornate-btn !min-h-[2rem] rounded px-2 py-1 text-[10px] font-bold text-emerald-100"
+                  >
+                    SFX เก็บของ
                   </button>
                 </div>
               </div>

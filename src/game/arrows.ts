@@ -17,12 +17,14 @@ interface ArrowVisualPoolEntry {
 }
 
 interface ActiveArrow extends ArrowVisualPoolEntry {
+  origin: THREE.Vector3;
   pos: THREE.Vector3;
   prevPos: THREE.Vector3;
   vel: THREE.Vector3;
   targetMonster: DemonMonster | null;
   age: number;
   maxAge: number;
+  maxRange: number;
   sparkTimer: number;
   boltTimer: number;
   isVolley: boolean;
@@ -52,6 +54,7 @@ export interface ArrowLaunchOptions {
   isSkyShot?: boolean;
   noHoming?: boolean;
   maxAge?: number;
+  maxRange?: number;
   hitRadius?: number;
   maxLockRange?: number;
   visualOnly?: boolean;
@@ -282,7 +285,7 @@ export class ArrowProjectileManager {
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0x9ef9ff,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.42,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
@@ -324,7 +327,7 @@ export class ArrowProjectileManager {
     if (!entry.glbBuilt) {
       const parts = getBowKillSkillParts();
       if (parts.length > 0) {
-        const built = createSkillGlbGroup(parts, sparkTintHex, isLightning || isDivine ? 1.5 : 1.05);
+        const built = createSkillGlbGroup(parts, sparkTintHex, isLightning || isDivine ? 1.05 : 0.78);
         entry.glbGroup.add(built.group);
         entry.glbMats = built.mats;
         for (const m of built.mats) {
@@ -339,8 +342,8 @@ export class ArrowProjectileManager {
       entry.proceduralGroup.visible = false;
       for (let i = 0; i < entry.glbMats.length; i++) {
         entry.glbMats[i].emissive.setHex(sparkTintHex);
-        entry.glbMats[i].emissiveIntensity = isLightning || isDivine ? 1.55 : 1.05;
-        entry.glbMats[i].opacity = 1.0;
+        entry.glbMats[i].emissiveIntensity = isLightning || isDivine ? 1.05 : 0.78;
+        entry.glbMats[i].opacity = 0.92;
       }
     } else {
       entry.glbGroup.visible = false;
@@ -488,6 +491,7 @@ export class ArrowProjectileManager {
     this.scene.add(group);
     this.activeArrows.push({
       ...entry,
+      origin: origin.clone(),
       pos: origin.clone(),
       prevPos: origin.clone(),
       vel: _tmpForward.clone().multiplyScalar(speed),
@@ -495,6 +499,7 @@ export class ArrowProjectileManager {
       pvpTarget: isVolley ? null : pvpTarget,
       age: 0,
       maxAge: options?.maxAge ?? (options?.isSkyShot ? 0.45 : 2.1),
+      maxRange: options?.maxRange ?? (options?.isSkyShot ? 30 : 24),
       sparkTimer: 0,
       boltTimer: 0,
       isVolley,
@@ -607,15 +612,20 @@ export class ArrowProjectileManager {
         leadArrowPos = a.pos;
       }
 
-      // 1. Check Demon Monster collision via swept segment distance (prevents tunneling)
+      // 1. Check Demon Monster collision via swept segment distance (prevents tunneling) & strict maxRange
+      const travelDistSq =
+        (a.pos.x - a.origin.x) * (a.pos.x - a.origin.x) +
+        (a.pos.z - a.origin.z) * (a.pos.z - a.origin.z);
+      const outOfRange = !a.isSkyShot && travelDistSq > a.maxRange * a.maxRange;
+
       let hit = false;
-      if (!a.isSkyShot && !a.pvpTarget) {
+      if (!outOfRange && !a.isSkyShot && !a.pvpTarget) {
         for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
           const m = monsters[mIdx];
           if (m.state === 'dead') continue;
           if (Math.abs(m.position.y - a.pos.y) > 6.2) continue;
           const mY = m.position.y + m.stats.hpBarHeight * 0.48;
-          const rSum = a.hitRadius + m.stats.bodyRadius * 0.72;
+          const rSum = a.hitRadius + Math.min(0.45, m.stats.bodyRadius * 0.25);
           const distSq = closestPointOnSegmentSq(
             a.prevPos.x,
             a.prevPos.y,
@@ -654,9 +664,9 @@ export class ArrowProjectileManager {
 
       // 1b. Check PVP Opponent collision
       const pvp = callbacks.pvpTarget ?? a.pvpTarget ?? null;
-      if (!hit && !a.isSkyShot && !a.visualOnly && pvp && callbacks.onPvpPlayerHit) {
+      if (!outOfRange && !hit && !a.isSkyShot && !a.visualOnly && pvp && callbacks.onPvpPlayerHit) {
         const pY = pvp.position.y + pvp.hpBarHeight * 0.48;
-        const rSum = a.hitRadius + pvp.bodyRadius * 0.78;
+        const rSum = a.hitRadius + Math.min(0.45, pvp.bodyRadius * 0.25);
         const distSq = closestPointOnSegmentSq(
           a.prevPos.x,
           a.prevPos.y,
@@ -685,11 +695,11 @@ export class ArrowProjectileManager {
         }
       }
 
-      // 2. Check ground / lifetime expiry (sampled at pos & midpoint)
+      // 2. Check ground / maxRange / lifetime expiry (sampled at pos & midpoint)
       const groundY = callbacks.getSurfaceHeight(a.pos.x, a.pos.z, a.pos.y);
       const midGroundY = callbacks.getSurfaceHeight((a.prevPos.x + a.pos.x) * 0.5, (a.prevPos.z + a.pos.z) * 0.5, a.pos.y);
       const hitFloor = !a.isSkyShot && (a.pos.y <= groundY + 0.05 || (a.prevPos.y + a.pos.y) * 0.5 <= midGroundY + 0.03);
-      if (!hit && (hitFloor || a.age >= a.maxAge)) {
+      if (!hit && (hitFloor || outOfRange || a.age >= a.maxAge)) {
         if (hitFloor) {
           if (a.isVolley || a.isLightning) {
             _tmpGroundHit.set(a.pos.x, groundY, a.pos.z);

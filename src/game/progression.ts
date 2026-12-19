@@ -12,7 +12,8 @@ export type GearPieceSlot =
   | 'neck'
   | 'sword'
   | 'bow'
-  | 'orb';
+  | 'orb'
+  | 'dagger';
 export type EquippedGearMap = Record<GearPieceSlot, GearSlotTier>;
 export type GearPieceCounts = Record<ArmorSetTier, Record<GearPieceSlot, number>>;
 export type GearUpgradeLevels = Record<ArmorSetTier, Record<GearPieceSlot, number>>;
@@ -37,12 +38,17 @@ export type SpecialOptionStatKey =
   | 'crit_dmg'
   | 'skill_dmg'
   | 'lifesteal'
+  | 'transform_atk_flat'
+  | 'transform_def_flat'
+  | 'transform_duration_sec'
+  | 'skill_cd_pct'
+  | 'transform_cd_sec'
   | 'str'
   | 'agi'
   | 'int'
   | 'vit';
 
-export type SpecialOptionRarity = 'common' | 'rare' | 'epic' | 'legendary';
+export type SpecialOptionRarity = 'common' | 'rare' | 'epic' | 'legendary' | 'low' | 'mid' | 'high';
 
 export interface GearSpecialOption {
   stat: SpecialOptionStatKey;
@@ -120,6 +126,7 @@ export const GEAR_PIECE_ORDER: readonly GearPieceSlot[] = [
   'sword',
   'bow',
   'orb',
+  'dagger',
 ];
 
 export const ARMOR_BODY_SLOTS: readonly GearPieceSlot[] = [
@@ -138,11 +145,12 @@ export const ARMOR_SET_ORDER: readonly ArmorSetTier[] = [
   'lv50',
 ];
 
-export type StarterCharacterClass = 'knight' | 'elf' | 'mage';
+export type StarterCharacterClass = 'knight' | 'elf' | 'mage' | 'assassin';
 
-export function getClassPrimaryWeaponSlot(characterClass: StarterCharacterClass = 'knight'): 'sword' | 'bow' | 'orb' {
+export function getClassPrimaryWeaponSlot(characterClass: StarterCharacterClass = 'knight'): 'sword' | 'bow' | 'orb' | 'dagger' {
   if (characterClass === 'elf') return 'bow';
   if (characterClass === 'mage') return 'orb';
+  if (characterClass === 'assassin') return 'dagger';
   return 'sword';
 }
 
@@ -164,6 +172,7 @@ export function createStarterEquippedGear(
     sword: weaponSlot === 'sword' ? 'lv1' : 'none',
     bow: weaponSlot === 'bow' ? 'lv1' : 'none',
     orb: weaponSlot === 'orb' ? 'lv1' : 'none',
+    dagger: weaponSlot === 'dagger' ? 'lv1' : 'none',
   };
 }
 
@@ -253,9 +262,9 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     hpBonus: 65,
     atkMultiplier: 1.06,
     defBonus: 7,
-    critChanceBonus: 0.02,
+    critChanceBonus: 0,
     accentColor: '#cbd5e1',
-    description: 'ชุดเกราะเริ่มต้น Lv.1 · สวมใส่อัตโนมัติตามอาชีพ ถอด/ใส่ได้ทุกชิ้น',
+    description: 'ชุดเกราะเริ่มต้น Lv.1 · ค่าพื้นฐาน (อาวุธ=ATK · เกราะ=HP/DEF)',
   },
   lv10: {
     id: 'lv10',
@@ -267,9 +276,9 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     hpBonus: 160,
     atkMultiplier: 1.15,
     defBonus: 16,
-    critChanceBonus: 0.04,
+    critChanceBonus: 0,
     accentColor: '#86efac',
-    description: 'เกราะอัศวินเหล็กกล้า Lv.10 · ดรอปพร้อมสุ่มออฟชั่นพิเศษจากมอนสเตอร์ Lv.11+',
+    description: 'เกราะอัศวินเหล็กกล้า Lv.10 · ค่าพื้นฐานจากมอนสเตอร์ Lv.11+',
   },
   lv20: {
     id: 'lv20',
@@ -281,9 +290,9 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     hpBonus: 295,
     atkMultiplier: 1.26,
     defBonus: 30,
-    critChanceBonus: 0.06,
+    critChanceBonus: 0,
     accentColor: '#38bdf8',
-    description: 'เกราะราชองครักษ์สลักทอง Lv.20 · ดรอปพร้อมสุ่มออฟชั่นพิเศษจากมอนสเตอร์ Lv.21+',
+    description: 'เกราะราชองครักษ์สลักทอง Lv.20 · ค่าพื้นฐานจากมอนสเตอร์ Lv.21+',
   },
   lv30: {
     id: 'lv30',
@@ -295,9 +304,9 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     hpBonus: 465,
     atkMultiplier: 1.38,
     defBonus: 46,
-    critChanceBonus: 0.09,
+    critChanceBonus: 0,
     accentColor: '#c084fc',
-    description: 'เกราะขุนพลเกียรติยศ Lv.30 · ดรอปพร้อมสุ่มออฟชั่นพิเศษจากมอนสเตอร์ Lv.31+',
+    description: 'เกราะขุนพลเกียรติยศ Lv.30 · ค่าพื้นฐานจากมอนสเตอร์ Lv.31+',
   },
   lv40: {
     id: 'lv40',
@@ -309,9 +318,9 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     hpBonus: 700,
     atkMultiplier: 1.54,
     defBonus: 68,
-    critChanceBonus: 0.12,
+    critChanceBonus: 0,
     accentColor: '#fbbf24',
-    description: 'เกราะศักดิ์สิทธิ์ Lv.40 · ดรอปพร้อมสุ่มออฟชั่นพิเศษจากมอนสเตอร์ Lv.41+',
+    description: 'เกราะศักดิ์สิทธิ์ Lv.40 · นำไปไขพลังออฟชั่นได้ที่ช่างตีเหล็ก (กุญแจไขพลัง + 10,000 G)',
   },
   lv50: {
     id: 'lv50',
@@ -323,9 +332,9 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     hpBonus: 1020,
     atkMultiplier: 1.74,
     defBonus: 96,
-    critChanceBonus: 0.16,
+    critChanceBonus: 0,
     accentColor: '#fb7185',
-    description: 'สุดยอดศาสตราวุธแห่งเซราฟิม Lv.50 · ดรอปพร้อมออฟชั่นพิเศษระดับสูงจากบอส Lv.50+',
+    description: 'สุดยอดศาสตราแห่งเซราฟิม Lv.50 · นำไปไขพลังออฟชั่นได้ที่ช่างตีเหล็ก (กุญแจไขพลัง + 10,000 G)',
   },
 };
 
@@ -338,16 +347,18 @@ const TIER_RANK: Record<ArmorSetTier, number> = {
   lv50: 6,
 };
 
+// Base stats only: Weapons = ATK only, Armor = Max HP + DEF only, Accessories = unlocked via Key Awakening
 export const PIECE_STAT_SHARE: Record<GearPieceSlot, { hp: number; atk: number; def: number; crit: number }> = {
-  helm: { hp: 0.14, atk: 0.06, def: 0.17, crit: 0.08 },
-  armor: { hp: 0.30, atk: 0.08, def: 0.34, crit: 0.10 },
-  arms: { hp: 0.12, atk: 0.14, def: 0.13, crit: 0.16 },
-  boots: { hp: 0.14, atk: 0.05, def: 0.16, crit: 0.10 },
-  ring: { hp: 0.14, atk: 0.15, def: 0.10, crit: 0.30 },
-  neck: { hp: 0.16, atk: 0.12, def: 0.10, crit: 0.26 },
-  sword: { hp: 0.0, atk: 0.40, def: 0.0, crit: 0.0 },
-  bow: { hp: 0.0, atk: 0.40, def: 0.0, crit: 0.0 },
-  orb: { hp: 0.0, atk: 0.40, def: 0.0, crit: 0.0 },
+  helm: { hp: 0.20, atk: 0.0, def: 0.24, crit: 0.0 },
+  armor: { hp: 0.42, atk: 0.0, def: 0.42, crit: 0.0 },
+  arms: { hp: 0.18, atk: 0.0, def: 0.17, crit: 0.0 },
+  boots: { hp: 0.20, atk: 0.0, def: 0.17, crit: 0.0 },
+  ring: { hp: 0.0, atk: 0.0, def: 0.0, crit: 0.0 },
+  neck: { hp: 0.0, atk: 0.0, def: 0.0, crit: 0.0 },
+  sword: { hp: 0.0, atk: 0.45, def: 0.0, crit: 0.0 },
+  bow: { hp: 0.0, atk: 0.45, def: 0.0, crit: 0.0 },
+  orb: { hp: 0.0, atk: 0.45, def: 0.0, crit: 0.0 },
+  dagger: { hp: 0.0, atk: 0.45, def: 0.0, crit: 0.0 },
 };
 
 const TIER_UPGRADE_SCALE: Record<ArmorSetTier, number> = {
@@ -429,36 +440,28 @@ export function getPieceUpgradeStatBonus(
   const milestone = lv >= 13 ? 1.42 : lv >= 8 ? 1.24 : lv >= 6 ? 1.12 : 1.0;
   const eff = (lv + Math.max(0, lv - 5) * 0.55 + Math.max(0, lv - 10) * 0.95) * tierScale * milestone;
 
-  if (piece === 'sword' || piece === 'bow' || piece === 'orb') {
+  if (piece === 'sword' || piece === 'bow' || piece === 'orb' || piece === 'dagger') {
     return {
-      atk: Math.round(eff * 2.9),
+      atk: Math.round(eff * 3.1),
       def: 0,
       hp: 0,
-      crit: Number((lv * 0.002).toFixed(4)),
+      crit: 0,
     };
   }
-  if (piece === 'ring') {
+  if (piece === 'ring' || piece === 'neck') {
     return {
-      atk: Math.round(eff * 1.15),
-      def: Math.round(eff * 0.45),
-      hp: Math.round(eff * 5.2),
-      crit: Number((lv * 0.0025).toFixed(4)),
-    };
-  }
-  if (piece === 'neck') {
-    return {
-      atk: Math.round(eff * 0.95),
-      def: Math.round(eff * 0.55),
-      hp: Math.round(eff * 6.5),
-      crit: Number((lv * 0.002).toFixed(4)),
+      atk: 0,
+      def: 0,
+      hp: 0,
+      crit: 0,
     };
   }
   const slotWeight = piece === 'armor' ? 1.42 : 0.88;
   return {
-    atk: Math.round(eff * 0.35 * slotWeight),
-    def: Math.round(eff * 1.15 * slotWeight),
-    hp: Math.round(eff * 8.2 * slotWeight),
-    crit: Number((lv * 0.001).toFixed(4)),
+    atk: 0,
+    def: Math.round(eff * 1.25 * slotWeight),
+    hp: Math.round(eff * 9.0 * slotWeight),
+    crit: 0,
   };
 }
 
@@ -494,7 +497,7 @@ export function getGearPieceStatBreakdown(
   const baseDef = Number((def.defBonus * share.def).toFixed(1));
   const baseAtkPct = Number(((def.atkMultiplier - 1) * share.atk * 100).toFixed(1));
   const baseCritPct = Number((def.critChanceBonus * share.crit * 100).toFixed(1));
-  const stanceAtkPct = piece === 'sword' ? 9 : piece === 'orb' ? 8 : piece === 'bow' ? 5 : 0;
+  const stanceAtkPct = piece === 'sword' ? 9 : piece === 'dagger' ? 10 : piece === 'orb' ? 8 : piece === 'bow' ? 5 : 0;
   const upgradeCritPct = Number((upg.crit * 100).toFixed(1));
 
   return {
@@ -552,7 +555,7 @@ export function getActiveWeaponUpgradeTier(
   gearItems?: readonly GearPieceInstance[] | null,
   equippedGearIds?: EquippedGearIdsMap | null,
 ): UpgradeVisualTier {
-  const slot: GearPieceSlot = weaponMode === 'bow' ? 'bow' : weaponMode === 'orb' ? 'orb' : 'sword';
+  const slot: GearPieceSlot = weaponMode === 'bow' ? 'bow' : weaponMode === 'orb' ? 'orb' : weaponMode === 'dagger' ? 'dagger' : 'sword';
   const tier = equippedGear[slot];
   if (tier === 'none') return 0;
   const eqInst = getEquippedGearInstance(slot, equippedGear, gearItems, equippedGearIds);
@@ -595,14 +598,15 @@ export function createEmptyPieceRecord<T extends number>(
     sword: fillValue,
     bow: fillValue,
     orb: fillValue,
+    dagger: fillValue,
   });
   return {
     lv1: makeRow(),
-    lv10: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0 },
-    lv20: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0 },
-    lv30: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0 },
-    lv40: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0 },
-    lv50: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0 },
+    lv10: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
+    lv20: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
+    lv30: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
+    lv40: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
+    lv50: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
   };
 }
 
@@ -617,6 +621,7 @@ export function createInitialPieceCounts(
     counts.lv1.sword = primaryWeapon === 'sword' ? cnt : 0;
     counts.lv1.bow = primaryWeapon === 'bow' ? cnt : 0;
     counts.lv1.orb = primaryWeapon === 'orb' ? cnt : 0;
+    counts.lv1.dagger = primaryWeapon === 'dagger' ? cnt : 0;
   }
   return counts;
 }
@@ -632,6 +637,7 @@ export function createInitialUpgradeLevels(): GearUpgradeLevels {
     sword: 0,
     bow: 0,
     orb: 0,
+    dagger: 0,
   });
   return {
     lv1: zero(),
@@ -652,6 +658,7 @@ export function getDominantArmorTier(gear: EquippedGearMap): ArmorSetTier {
     'sword',
     'bow',
     'orb',
+    'dagger',
     'ring',
     'neck',
   ];
@@ -732,14 +739,99 @@ export function makeSpecialOptionKey(tier: ArmorSetTier, piece: GearPieceSlot): 
   return `${tier}:${piece}`;
 }
 
+export const AWAKEN_MIN_LEVEL = 40;
+export const AWAKEN_GOLD_COST = 10000;
+
+export interface ClassStatRecommendation {
+  classId: StarterCharacterClass;
+  nameTh: string;
+  roleSummaryTh: string;
+  primaryStats: string;
+  secondaryStats: string;
+  allocationTipTh: string;
+  traitHp: 'สูง' | 'กลาง' | 'น้อย';
+  traitDef: 'สูง' | 'กลาง' | 'น้อย';
+  traitDmg: 'สูง' | 'กลาง' | 'น้อย';
+  traitCrit: 'สูงมาก' | 'กลาง' | 'น้อย';
+}
+
+export const CLASS_STAT_RECOMMENDATIONS: Record<StarterCharacterClass, ClassStatRecommendation> = {
+  knight: {
+    classId: 'knight',
+    nameTh: 'ไนท์ (Royal Knight)',
+    roleSummaryTh: 'ป้องกันสูง · เลือดเยอะ · ดาเมจปานกลาง',
+    primaryStats: 'VIT (60%) / STR (30%)',
+    secondaryStats: 'AGI (10%)',
+    allocationTipTh: 'เน้นอัพ VIT เพื่อให้ยืนชนบอสได้นาน แล้วเสริม STR เพื่อทำดาเมจสม่ำเสมอ',
+    traitHp: 'สูง',
+    traitDef: 'สูง',
+    traitDmg: 'กลาง',
+    traitCrit: 'น้อย',
+  },
+  elf: {
+    classId: 'elf',
+    nameTh: 'นักธนู (Elf Archer)',
+    roleSummaryTh: 'เลือดปานกลาง · ป้องกันปานกลาง · ดาเมจปานกลาง',
+    primaryStats: 'AGI (50%) / VIT (25%)',
+    secondaryStats: 'STR (15%) / INT (10%)',
+    allocationTipTh: 'เน้นสายสมดุล อัพ AGI คู่กับ VIT เพื่อคุมระยะยิงปลอดภัยและทำคริต่อเนื่อง',
+    traitHp: 'กลาง',
+    traitDef: 'กลาง',
+    traitDmg: 'กลาง',
+    traitCrit: 'กลาง',
+  },
+  mage: {
+    classId: 'mage',
+    nameTh: 'เมจ (Arcane Mage)',
+    roleSummaryTh: 'เลือดน้อย · ป้องกันน้อย · ดาเมจหนัก',
+    primaryStats: 'INT (70%) / VIT (20%)',
+    secondaryStats: 'AGI (10%)',
+    allocationTipTh: 'ทุ่มแต้ม INT สูงสุดเพื่อระเบิดดาเมจสกิลเวท และแบ่ง VIT บางส่วนกันโดนบอสตีทีเดียวล้ม',
+    traitHp: 'น้อย',
+    traitDef: 'น้อย',
+    traitDmg: 'สูง',
+    traitCrit: 'น้อย',
+  },
+  assassin: {
+    classId: 'assassin',
+    nameTh: 'นักฆ่า (Shadow Assassin)',
+    roleSummaryTh: 'เลือดปานกลาง · ป้องกันน้อย · ดาเมจเบา · คริติคอลสูงมาก',
+    primaryStats: 'AGI (65%) / STR (20%)',
+    secondaryStats: 'VIT (15%)',
+    allocationTipTh: 'เน้น AGI เต็มที่เพื่อดันอัตราคริติคอลและความแรงคริ แล้วเสริม STR/VIT ตามสถานการณ์',
+    traitHp: 'กลาง',
+    traitDef: 'น้อย',
+    traitDmg: 'น้อย',
+    traitCrit: 'สูงมาก',
+  },
+};
+
 export const SPECIAL_OPTION_RARITY_META: Record<
   SpecialOptionRarity,
   { labelTh: string; colorHex: string; badgeBg: string; weightScore: number }
 > = {
+  low: {
+    labelTh: 'ต่ำ',
+    colorHex: '#f8fafc',
+    badgeBg: 'rgba(248,250,252,0.14)',
+    weightScore: 1,
+  },
+  mid: {
+    labelTh: 'กลาง',
+    colorHex: '#38bdf8',
+    badgeBg: 'rgba(56,189,248,0.22)',
+    weightScore: 3,
+  },
+  high: {
+    labelTh: 'สูงสุด',
+    colorHex: '#ef4444',
+    badgeBg: 'rgba(239,68,68,0.24)',
+    weightScore: 6,
+  },
   common: {
     labelTh: 'ทั่วไป',
-    colorHex: '#e2e8f0',
-    badgeBg: 'rgba(148,163,184,0.18)',
+    colorHex: '#f8fafc',
+    badgeBg: 'rgba(248,250,252,0.14)',
     weightScore: 1,
   },
   rare: {
@@ -756,8 +848,8 @@ export const SPECIAL_OPTION_RARITY_META: Record<
   },
   legendary: {
     labelTh: 'ตำนาน',
-    colorHex: '#fbbf24',
-    badgeBg: 'rgba(251,191,36,0.24)',
+    colorHex: '#ef4444',
+    badgeBg: 'rgba(239,68,68,0.24)',
     weightScore: 5.5,
   },
 };
@@ -773,15 +865,25 @@ export function formatSpecialOptionTh(opt: GearSpecialOption): string {
     case 'def_pct':
       return `พลังป้องกัน +${opt.value}%`;
     case 'hp_flat':
-      return `HP สูงสุด +${opt.value}`;
+      return `เลือดสูงสุด +${opt.value}`;
     case 'crit_rate':
-      return `อัตราคริ +${opt.value}%`;
+      return `โอกาสตีคริ +${Number(opt.value.toFixed(2))}%`;
     case 'crit_dmg':
-      return `ความแรงคริ +${opt.value}%`;
+      return `คริดาเมจ ×${Number(opt.value.toFixed(2))}%`;
     case 'skill_dmg':
       return `ความแรงสกิล +${opt.value}%`;
     case 'lifesteal':
       return `ดูดเลือด +${opt.value}%`;
+    case 'transform_atk_flat':
+      return `โจมตีร่างแปลง +${opt.value}`;
+    case 'transform_def_flat':
+      return `ป้องกันร่างแปลง +${opt.value}`;
+    case 'transform_duration_sec':
+      return `ระยะเวลาร่างแปลง +${opt.value}s`;
+    case 'skill_cd_pct':
+      return `ลดคูลดาวน์สกิล -${opt.value}%`;
+    case 'transform_cd_sec':
+      return `ลดคูลดาวน์ร่างแปลง -${opt.value}s`;
     case 'str':
       return `STR +${opt.value}`;
     case 'agi':
@@ -793,42 +895,40 @@ export function formatSpecialOptionTh(opt: GearSpecialOption): string {
   }
 }
 
-const WEAPON_OPTION_POOL: readonly SpecialOptionStatKey[] = [
-  'atk_flat',
-  'atk_pct',
-  'crit_rate',
-  'crit_dmg',
-  'skill_dmg',
-  'lifesteal',
-  'str',
-  'agi',
-  'int',
+interface AwakenOptionRange {
+  stat: SpecialOptionStatKey;
+  min: number;
+  max: number;
+  decimals: number;
+}
+
+export const AWAKEN_WEAPON_RANGES: readonly AwakenOptionRange[] = [
+  { stat: 'atk_flat', min: 30, max: 75, decimals: 0 },
+  { stat: 'crit_dmg', min: 0.36, max: 0.97, decimals: 2 },
+  { stat: 'crit_rate', min: 0.5, max: 1.25, decimals: 2 },
 ];
 
-const ARMOR_OPTION_POOL: readonly SpecialOptionStatKey[] = [
-  'hp_flat',
-  'def_flat',
-  'def_pct',
-  'vit',
-  'str',
-  'agi',
-  'int',
-  'skill_dmg',
+export const AWAKEN_ARMOR_RANGES: readonly AwakenOptionRange[] = [
+  { stat: 'hp_flat', min: 100, max: 300, decimals: 0 },
+  { stat: 'lifesteal', min: 1, max: 3, decimals: 0 },
+  { stat: 'def_flat', min: 30, max: 75, decimals: 0 },
 ];
 
-const ACCESSORY_OPTION_POOL: readonly SpecialOptionStatKey[] = [
-  'atk_pct',
-  'crit_rate',
-  'crit_dmg',
-  'skill_dmg',
-  'lifesteal',
-  'hp_flat',
-  'def_pct',
-  'str',
-  'agi',
-  'int',
-  'vit',
+export const AWAKEN_ACCESSORY_RANGES: readonly AwakenOptionRange[] = [
+  { stat: 'transform_atk_flat', min: 200, max: 400, decimals: 0 },
+  { stat: 'transform_def_flat', min: 200, max: 400, decimals: 0 },
+  { stat: 'transform_duration_sec', min: 15, max: 60, decimals: 0 },
+  { stat: 'skill_cd_pct', min: 2, max: 7, decimals: 0 },
+  { stat: 'transform_cd_sec', min: 5, max: 8, decimals: 0 },
 ];
+
+export function getAwakenCategoryForPiece(
+  piece: GearPieceSlot,
+): 'weapon' | 'armor' | 'accessory' {
+  if (piece === 'sword' || piece === 'bow' || piece === 'orb' || piece === 'dagger') return 'weapon';
+  if (piece === 'ring' || piece === 'neck') return 'accessory';
+  return 'armor';
+}
 
 const VALID_SPECIAL_STATS = new Set<SpecialOptionStatKey>([
   'atk_flat',
@@ -840,6 +940,11 @@ const VALID_SPECIAL_STATS = new Set<SpecialOptionStatKey>([
   'crit_dmg',
   'skill_dmg',
   'lifesteal',
+  'transform_atk_flat',
+  'transform_def_flat',
+  'transform_duration_sec',
+  'skill_cd_pct',
+  'transform_cd_sec',
   'str',
   'agi',
   'int',
@@ -847,6 +952,9 @@ const VALID_SPECIAL_STATS = new Set<SpecialOptionStatKey>([
 ]);
 
 const VALID_SPECIAL_RARITIES = new Set<SpecialOptionRarity>([
+  'low',
+  'mid',
+  'high',
   'common',
   'rare',
   'epic',
@@ -868,109 +976,90 @@ export function getHighestSpecialOptionRarity(
 ): SpecialOptionRarity | null {
   if (!options || options.length === 0) return null;
   const order: Record<SpecialOptionRarity, number> = {
+    low: 1,
     common: 1,
     rare: 2,
-    epic: 3,
-    legendary: 4,
+    mid: 3,
+    epic: 4,
+    legendary: 5,
+    high: 6,
   };
-  let best: SpecialOptionRarity = 'common';
+  let best: SpecialOptionRarity = options[0].rarity;
   for (const o of options) {
-    if (order[o.rarity] > order[best]) best = o.rarity;
+    if ((order[o.rarity] ?? 0) > (order[best] ?? 0)) best = o.rarity;
   }
   return best;
 }
 
-function rollSingleOptionValue(
-  stat: SpecialOptionStatKey,
-  tierRank: number,
-  rarity: SpecialOptionRarity,
-): number {
-  const rarityMult =
-    rarity === 'legendary' ? 1.85 : rarity === 'epic' ? 1.45 : rarity === 'rare' ? 1.18 : 0.9;
-  const jitter = 0.88 + Math.random() * 0.24;
+function rollAwakenRangeValue(range: AwakenOptionRange): GearSpecialOption {
+  const t = Math.random();
+  const raw = range.min + t * (range.max - range.min);
+  const factor = Math.pow(10, range.decimals);
+  const value = Math.round(raw * factor) / factor;
+  const norm = range.max > range.min ? (value - range.min) / (range.max - range.min) : 0;
+  // Colors: Highest = Red ('high'), Mid = Blue ('mid'), Lowest = White ('low')
+  const rarity: SpecialOptionRarity = norm >= 2 / 3 ? 'high' : norm >= 1 / 3 ? 'mid' : 'low';
+  return { stat: range.stat, value, rarity };
+}
 
-  switch (stat) {
-    case 'atk_flat':
-      return Math.max(4, Math.round((6 + tierRank * 7.5) * rarityMult * jitter));
-    case 'atk_pct':
-      return Math.max(2, Math.min(18, Math.round((2 + tierRank * 1.1) * rarityMult * jitter)));
-    case 'def_flat':
-      return Math.max(3, Math.round((4 + tierRank * 4.2) * rarityMult * jitter));
-    case 'def_pct':
-      return Math.max(2, Math.min(18, Math.round((2 + tierRank * 1.15) * rarityMult * jitter)));
-    case 'hp_flat':
-      return Math.max(30, Math.round((36 + tierRank * 48) * rarityMult * jitter));
-    case 'crit_rate':
-      return Math.max(1, Math.min(12, Math.round((1.4 + tierRank * 0.7) * rarityMult * jitter)));
-    case 'crit_dmg':
-      return Math.max(4, Math.min(30, Math.round((4 + tierRank * 2.1) * rarityMult * jitter)));
-    case 'skill_dmg':
-      return Math.max(3, Math.min(24, Math.round((3 + tierRank * 1.55) * rarityMult * jitter)));
-    case 'lifesteal':
-      return Math.max(1, Math.min(6, Math.round((0.8 + tierRank * 0.35) * rarityMult * jitter)));
-    case 'str':
-    case 'agi':
-    case 'int':
-    case 'vit':
-      return Math.max(2, Math.min(24, Math.round((2 + tierRank * 1.75) * rarityMult * jitter)));
+/**
+ * Roll Blacksmith Equipment Awakening options (Lv.40+, 1 time per piece, 1 Key + 10,000 G).
+ * Row probabilities: 1 row 45%, 2 rows 35%, 3 rows 15%, 4 rows 5%.
+ * All-same-option probability: 4 rows 0.03%, 3 rows 0.7%, 2 rows 1%.
+ */
+export function rollAwakenOptionsForGear(piece: GearPieceSlot): GearSpecialOption[] {
+  const rowRoll = Math.random();
+  const rowCount = rowRoll < 0.45 ? 1 : rowRoll < 0.80 ? 2 : rowRoll < 0.95 ? 3 : 4;
+
+  const cat = getAwakenCategoryForPiece(piece);
+  const ranges =
+    cat === 'weapon'
+      ? AWAKEN_WEAPON_RANGES
+      : cat === 'accessory'
+        ? AWAKEN_ACCESSORY_RANGES
+        : AWAKEN_ARMOR_RANGES;
+
+  const sameChance = rowCount === 4 ? 0.0003 : rowCount === 3 ? 0.007 : rowCount === 2 ? 0.01 : 0;
+  const allSame = rowCount >= 2 && Math.random() < sameChance;
+
+  const result: GearSpecialOption[] = [];
+  if (allSame) {
+    const picked = ranges[Math.floor(Math.random() * ranges.length)];
+    for (let i = 0; i < rowCount; i++) {
+      result.push(rollAwakenRangeValue(picked));
+    }
+    return result;
   }
+
+  const available = [...ranges];
+  for (let i = 0; i < rowCount; i++) {
+    let picked: AwakenOptionRange;
+    if (available.length > 0) {
+      const idx = Math.floor(Math.random() * available.length);
+      picked = available.splice(idx, 1)[0];
+    } else {
+      // Weapon & Armor pools have 3 distinct options, so a 4th distinct-rolled row picks freely
+      picked = ranges[Math.floor(Math.random() * ranges.length)];
+    }
+    result.push(rollAwakenRangeValue(picked));
+  }
+  return result;
 }
 
 export function rollSpecialOptionsForGearDrop(
-  tier: ArmorSetTier,
-  piece: GearPieceSlot,
-  monsterLevel: number,
-  isBoss = false,
+  _tier: ArmorSetTier,
+  _piece: GearPieceSlot,
+  _monsterLevel: number,
+  _isBoss = false,
 ): GearSpecialOption[] {
-  const tierRank = TIER_RANK[tier];
-  const optionCount = isBoss
-    ? Math.random() < 0.62
-      ? 3
-      : 2
-    : Math.random() < 0.14 + Math.min(0.22, monsterLevel * 0.004)
-      ? 2
-      : 1;
-
-  const pool =
-    piece === 'sword' || piece === 'bow' || piece === 'orb'
-      ? [...WEAPON_OPTION_POOL]
-      : piece === 'ring' || piece === 'neck'
-        ? [...ACCESSORY_OPTION_POOL]
-        : [...ARMOR_OPTION_POOL];
-
-  const chosen: GearSpecialOption[] = [];
-  for (let i = 0; i < optionCount && pool.length > 0; i++) {
-    const idx = Math.floor(Math.random() * pool.length);
-    const stat = pool.splice(idx, 1)[0];
-
-    const r = Math.random();
-    let rarity: SpecialOptionRarity;
-    if (isBoss) {
-      if (r < 0.24) rarity = 'legendary';
-      else if (r < 0.62) rarity = 'epic';
-      else rarity = 'rare';
-    } else {
-      const highTierBoost = Math.min(0.14, tierRank * 0.02);
-      if (r < 0.05 + highTierBoost * 0.5) rarity = 'legendary';
-      else if (r < 0.22 + highTierBoost) rarity = 'epic';
-      else if (r < 0.58 + highTierBoost) rarity = 'rare';
-      else rarity = 'common';
-    }
-
-    chosen.push({
-      stat,
-      value: rollSingleOptionValue(stat, tierRank, rarity),
-      rarity,
-    });
-  }
-
-  return chosen;
+  // Equipment drops with base stats only; special options must be awakened at Blacksmith (Lv.40+).
+  return [];
 }
 
 export function sanitizeSingleSpecialOptionsList(raw: unknown): GearSpecialOption[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const cleanList: GearSpecialOption[] = [];
-  for (const item of raw.slice(0, 3)) {
+  for (const item of raw.slice(0, 4)) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const stat = rec.stat as SpecialOptionStatKey;
@@ -984,10 +1073,14 @@ export function sanitizeSingleSpecialOptionsList(raw: unknown): GearSpecialOptio
     ) {
       continue;
     }
+    const sanitizedVal =
+      stat === 'crit_dmg' || stat === 'crit_rate'
+        ? Math.max(0.01, Math.min(100, Math.round(value * 100) / 100))
+        : Math.max(1, Math.min(1200, Math.round(value)));
     cleanList.push({
       stat,
       rarity,
-      value: Math.max(1, Math.min(1200, Math.round(value))),
+      value: sanitizedVal,
     });
   }
   return cleanList.length > 0 ? cleanList : undefined;
@@ -1346,6 +1439,7 @@ export function reconcileGearInventory(params: {
     sword: 0,
     bow: 0,
     orb: 0,
+    dagger: 0,
   };
   const nextUpgradeLevels: GearUpgradeLevels = createInitialUpgradeLevels();
   const nextSpecialOptions: GearSpecialOptionsMap = {};
@@ -1509,7 +1603,9 @@ export const LEVEL_MILESTONE_REWARDS: readonly LevelMilestoneReward[] = [
   },
 ];
 
-export const TRANSFORM_DURATION_SECONDS = 600;
+export const TRANSFORM_DURATION_SECONDS = 120;
+export const TRANSFORM_COOLDOWN_SECONDS = 45;
+export const TRANSFORM_REVERT_GUARD_SECONDS = 3;
 
 export interface PlayerCombatStats {
   level: number;
@@ -1522,6 +1618,11 @@ export interface PlayerCombatStats {
   critMultiplier: number;
   skillDamageBonus: number;
   lifestealPct: number;
+  transformAtkBonus: number;
+  transformDefBonus: number;
+  transformDurationBonusSec: number;
+  skillCooldownReductionPct: number;
+  transformCooldownReductionSec: number;
   effectiveStr: number;
   effectiveAgi: number;
   effectiveInt: number;
@@ -1529,17 +1630,20 @@ export interface PlayerCombatStats {
   availableStatPoints: number;
 }
 
-export const MAX_PLAYER_LEVEL = 50;
+export const MAX_PLAYER_LEVEL = 70;
 
 export function getXpRequiredForLevel(level: number): number {
   const clamped = Math.max(1, Math.min(MAX_PLAYER_LEVEL, Math.floor(level)));
+  let base: number;
   if (clamped <= 8) {
-    return Math.round(70 + (clamped - 1) * 45 + Math.pow(clamped - 1, 1.5) * 14) * 2;
+    base = Math.round(70 + (clamped - 1) * 45 + Math.pow(clamped - 1, 1.5) * 14) * 2;
+  } else if (clamped <= 25) {
+    base = Math.round(520 + (clamped - 8) * 155 + Math.pow(clamped - 8, 1.85) * 24) * 2;
+  } else {
+    base = Math.round(5800 + (clamped - 25) * 520 + Math.pow(clamped - 25, 2.05) * 52) * 2;
   }
-  if (clamped <= 25) {
-    return Math.round(520 + (clamped - 8) * 155 + Math.pow(clamped - 8, 1.85) * 24) * 2;
-  }
-  return Math.round(5800 + (clamped - 25) * 520 + Math.pow(clamped - 25, 2.05) * 52) * 2;
+  // After level 30, required XP jumps 10x
+  return clamped >= 30 ? base * 10 : base;
 }
 
 export function computePlayerStats(
@@ -1568,6 +1672,7 @@ export function computePlayerStats(
     sword: weaponMode === 'sword' ? equippedSet : 'none',
     bow: weaponMode === 'bow' ? equippedSet : 'none',
     orb: weaponMode === 'orb' ? equippedSet : 'none',
+    dagger: weaponMode === 'dagger' ? equippedSet : 'none',
   };
 
   let setHpBonus = 0;
@@ -1590,6 +1695,11 @@ export function computePlayerStats(
   let optCritDmg = 0;
   let optSkillDmg = 0;
   let optLifesteal = 0;
+  let optTransformAtkFlat = 0;
+  let optTransformDefFlat = 0;
+  let optTransformDurationSec = 0;
+  let optSkillCdPct = 0;
+  let optTransformCdSec = 0;
   let optStr = 0;
   let optAgi = 0;
   let optInt = 0;
@@ -1604,6 +1714,7 @@ export function computePlayerStats(
     if (piece === 'sword' && weaponMode !== 'sword') continue;
     if (piece === 'bow' && weaponMode !== 'bow') continue;
     if (piece === 'orb' && weaponMode !== 'orb') continue;
+    if (piece === 'dagger' && weaponMode !== 'dagger') continue;
 
     const eqInst = getEquippedGearInstance(piece, gearMap, gearItems, equippedGearIds);
     const def = ARMOR_SET_DEFS[slotTier];
@@ -1655,6 +1766,21 @@ export function computePlayerStats(
           case 'lifesteal':
             optLifesteal += opt.value / 100;
             break;
+          case 'transform_atk_flat':
+            optTransformAtkFlat += opt.value;
+            break;
+          case 'transform_def_flat':
+            optTransformDefFlat += opt.value;
+            break;
+          case 'transform_duration_sec':
+            optTransformDurationSec += opt.value;
+            break;
+          case 'skill_cd_pct':
+            optSkillCdPct += opt.value;
+            break;
+          case 'transform_cd_sec':
+            optTransformCdSec += opt.value;
+            break;
           case 'str':
             optStr += opt.value;
             break;
@@ -1685,53 +1811,74 @@ export function computePlayerStats(
       ? effStr * 2.75 + effAgi * 1.05 + effInt * 0.65
       : weaponMode === 'bow'
         ? effAgi * 2.6 + effStr * 1.15 + effInt * 0.85
-        : effInt * 3.05 + effAgi * 0.75 + effStr * 0.65;
+        : weaponMode === 'dagger'
+          ? effAgi * 2.45 + effStr * 1.65 + effInt * 0.55
+          : effInt * 3.05 + effAgi * 0.75 + effStr * 0.65;
 
   const statDefBonus =
     weaponMode === 'sword'
       ? effVit * 1.65 + effStr * 0.55 + effAgi * 0.35
       : weaponMode === 'bow'
         ? effVit * 1.3 + effAgi * 0.45 + effStr * 0.35
-        : effVit * 1.15 + effInt * 0.32 + effAgi * 0.25;
+        : weaponMode === 'dagger'
+          ? effVit * 1.25 + effAgi * 0.55 + effStr * 0.38
+          : effVit * 1.15 + effInt * 0.32 + effAgi * 0.25;
 
   const statHpBonus =
     weaponMode === 'sword'
       ? effVit * 28 + effStr * 6
       : weaponMode === 'bow'
         ? effVit * 22 + effStr * 5
-        : effVit * 20 + effInt * 4;
+        : weaponMode === 'dagger'
+          ? effVit * 21 + effStr * 5 + effAgi * 2
+          : effVit * 20 + effInt * 4;
 
   const statCritBonus =
     weaponMode === 'bow'
       ? effAgi * 0.0028 + effInt * 0.0008
-      : weaponMode === 'orb'
-        ? effAgi * 0.0022 + effInt * 0.0014
-        : effAgi * 0.0024 + effStr * 0.0007;
+      : weaponMode === 'dagger'
+        ? effAgi * 0.0032 + effStr * 0.001
+        : weaponMode === 'orb'
+          ? effAgi * 0.0022 + effInt * 0.0014
+          : effAgi * 0.0024 + effStr * 0.0007;
 
   const statCritDmgBonus = effAgi * 0.0028 + effStr * 0.0012;
 
   const statSkillDmgBonus =
     weaponMode === 'orb'
       ? effInt * 0.0038
-      : weaponMode === 'bow'
-        ? effInt * 0.0026 + effAgi * 0.0012
-        : effInt * 0.0024 + effStr * 0.0012;
+      : weaponMode === 'dagger'
+        ? effAgi * 0.0024 + effStr * 0.0018
+        : weaponMode === 'bow'
+          ? effInt * 0.0026 + effAgi * 0.0012
+          : effInt * 0.0024 + effStr * 0.0012;
 
-  const hpRoleMult = weaponMode === 'sword' ? 1.32 : weaponMode === 'bow' ? 0.98 : 0.78;
-  const defRoleMult = weaponMode === 'sword' ? 1.4 : weaponMode === 'bow' ? 0.9 : 0.74;
-  const atkRoleMult = weaponMode === 'sword' ? 0.98 : weaponMode === 'bow' ? 1.08 : 1.22;
-  const critRoleBonus = weaponMode === 'bow' ? 0.05 : weaponMode === 'orb' ? 0.025 : 0;
+  // Rebalanced class roles:
+  // Knight (sword): High DEF, High HP, Medium DMG
+  // Archer (bow): Medium HP, Medium DEF, Medium DMG
+  // Mage (orb): Low HP, Low DEF, High DMG
+  // Assassin (dagger): Low DEF, Low DMG, Medium HP, High Crit
+  const hpRoleMult =
+    weaponMode === 'sword' ? 1.40 : weaponMode === 'bow' ? 1.00 : weaponMode === 'dagger' ? 1.00 : 0.72;
+  const defRoleMult =
+    weaponMode === 'sword' ? 1.48 : weaponMode === 'bow' ? 1.00 : weaponMode === 'dagger' ? 0.74 : 0.70;
+  const atkRoleMult =
+    weaponMode === 'sword' ? 0.96 : weaponMode === 'bow' ? 1.02 : weaponMode === 'dagger' ? 0.84 : 1.34;
+  const critRoleBonus =
+    weaponMode === 'bow' ? 0.05 : weaponMode === 'dagger' ? 0.18 : weaponMode === 'orb' ? 0.03 : 0;
 
   // Bare-hand penalty when player unequips their active weapon (still playable, clearly reflects unequipped state)
   const activeWeaponSlot: GearPieceSlot =
-    weaponMode === 'bow' ? 'bow' : weaponMode === 'orb' ? 'orb' : 'sword';
+    weaponMode === 'bow' ? 'bow' : weaponMode === 'orb' ? 'orb' : weaponMode === 'dagger' ? 'dagger' : 'sword';
   const hasWeaponEquipped = gearMap[activeWeaponSlot] !== 'none';
   const bareHandMult = hasWeaponEquipped ? 1.0 : 0.78;
 
+  // All classes level-up stat gains reduced by 70% (x0.30)
+  const lvScale = 0.30;
+
   const baseMaxHp = Math.round(
     (185 +
-      (lv - 1) * 44 +
-      Math.pow(Math.max(0, lv - 1), 1.38) * 14 +
+      ((lv - 1) * 44 + Math.pow(Math.max(0, lv - 1), 1.38) * 14) * lvScale +
       setHpBonus +
       upgradeHpBonus +
       optHpFlat +
@@ -1743,10 +1890,10 @@ export function computePlayerStats(
 
   const rawBaseAtk = Math.round(
     (24 +
-      (lv - 1) * 7.2 +
-      Math.pow(Math.max(0, lv - 1), 1.28) * 2.1 +
+      ((lv - 1) * 7.2 + Math.pow(Math.max(0, lv - 1), 1.28) * 2.1) * lvScale +
       upgradeAtkBonus +
       optAtkFlat +
+      (isTransformed ? optTransformAtkFlat : 0) +
       statAtkBonus +
       guildBonus.atkFlat) *
       bareHandMult,
@@ -1759,11 +1906,11 @@ export function computePlayerStats(
 
   const def = Math.round(
     (9 +
-      (lv - 1) * 3.15 +
-      Math.pow(Math.max(0, lv - 1), 1.2) * 1.15 +
+      ((lv - 1) * 3.15 + Math.pow(Math.max(0, lv - 1), 1.2) * 1.15) * lvScale +
       setDefBonus +
       upgradeDefBonus +
       optDefFlat +
+      (isTransformed ? optTransformDefFlat : 0) +
       statDefBonus +
       guildBonus.defFlat +
       (isTransformed ? 28 + lv * 1.0 : 0)) *
@@ -1772,9 +1919,9 @@ export function computePlayerStats(
   );
 
   const critChance = Math.min(
-    0.75,
+    0.85,
     0.09 +
-      (lv - 1) * 0.0065 +
+      (lv - 1) * 0.0065 * lvScale +
       setCritBonus +
       upgradeCritBonus +
       optCritRate +
@@ -1784,13 +1931,16 @@ export function computePlayerStats(
       (isTransformed ? 0.14 : 0),
   );
 
+  const assassinCritDmgBonus = weaponMode === 'dagger' ? 0.16 : 0;
   const critMultiplier = Math.min(
-    2.65,
-    (isTransformed ? 1.78 : 1.54) + Math.min(0.55, optCritDmg + statCritDmgBonus),
+    2.95,
+    (isTransformed ? 1.78 : 1.54) + assassinCritDmgBonus + Math.min(0.85, optCritDmg + statCritDmgBonus),
   );
 
   const skillDamageBonus = Math.min(0.85, optSkillDmg + statSkillDmgBonus);
-  const lifestealPct = Math.min(0.14, optLifesteal);
+  const lifestealPct = Math.min(0.20, optLifesteal);
+  const skillCooldownReductionPct = Math.min(50, optSkillCdPct);
+  const transformCooldownReductionSec = Math.min(TRANSFORM_COOLDOWN_SECONDS - 5, optTransformCdSec);
 
   return {
     level: lv,
@@ -1803,6 +1953,11 @@ export function computePlayerStats(
     critMultiplier,
     skillDamageBonus,
     lifestealPct,
+    transformAtkBonus: optTransformAtkFlat,
+    transformDefBonus: optTransformDefFlat,
+    transformDurationBonusSec: optTransformDurationSec,
+    skillCooldownReductionPct,
+    transformCooldownReductionSec,
     effectiveStr: effStr,
     effectiveAgi: effAgi,
     effectiveInt: effInt,
@@ -1855,7 +2010,14 @@ export type MonsterKind =
   | 'lv51_pharaoh_guard'
   | 'lv54_pharaoh_warden'
   | 'lv57_pharaoh_champion'
-  | 'lv60_pharaoh_boss';
+  | 'lv60_pharaoh_boss'
+  | 'lv60_demon_lord_boss'
+  | 'lv55_dun_raider'
+  | 'lv58_dun_reaver'
+  | 'lv61_dun_stalker'
+  | 'lv63_dun_zealot'
+  | 'lv65_dungeon_miniboss'
+  | 'lv70_dungeon_finalboss';
 
 export interface MonsterTierStats {
   kind: MonsterKind;
@@ -1905,7 +2067,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 235,
     atk: 19,
     def: 6,
-    xpReward: 26,
+    xpReward: 21,
     respawnSec: 6.5,
     targetHeight: 1.9,
     hoverHeight: 0,
@@ -1934,7 +2096,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 475,
     atk: 30,
     def: 12,
-    xpReward: 50,
+    xpReward: 40,
     respawnSec: 7.5,
     targetHeight: 1.8,
     hoverHeight: 0,
@@ -1963,7 +2125,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 940,
     atk: 49,
     def: 21,
-    xpReward: 102,
+    xpReward: 82,
     respawnSec: 8.5,
     targetHeight: 2.05,
     hoverHeight: 0,
@@ -1992,7 +2154,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 11800,
     atk: 138,
     def: 66,
-    xpReward: 1150,
+    xpReward: 920,
     respawnSec: 300,
     targetHeight: 3.1,
     hoverHeight: 0,
@@ -2021,7 +2183,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 2450,
     atk: 94,
     def: 40,
-    xpReward: 265,
+    xpReward: 212,
     respawnSec: 9,
     targetHeight: 2.05,
     hoverHeight: 0.72,
@@ -2050,7 +2212,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 3650,
     atk: 118,
     def: 50,
-    xpReward: 400,
+    xpReward: 320,
     respawnSec: 9.5,
     targetHeight: 2.1,
     hoverHeight: 0,
@@ -2079,7 +2241,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 5350,
     atk: 144,
     def: 64,
-    xpReward: 585,
+    xpReward: 468,
     respawnSec: 10.5,
     targetHeight: 2.4,
     hoverHeight: 0,
@@ -2109,7 +2271,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 38500,
     atk: 305,
     def: 155,
-    xpReward: 3800,
+    xpReward: 3040,
     respawnSec: 300,
     targetHeight: 3.45,
     hoverHeight: 0,
@@ -2138,7 +2300,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 7900,
     atk: 212,
     def: 88,
-    xpReward: 910,
+    xpReward: 728,
     respawnSec: 10.5,
     targetHeight: 2.25,
     hoverHeight: 0,
@@ -2168,7 +2330,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 10900,
     atk: 254,
     def: 104,
-    xpReward: 1290,
+    xpReward: 1032,
     respawnSec: 11.5,
     targetHeight: 2.35,
     hoverHeight: 0,
@@ -2198,7 +2360,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 16500,
     atk: 310,
     def: 128,
-    xpReward: 1920,
+    xpReward: 1536,
     respawnSec: 12.5,
     targetHeight: 2.65,
     hoverHeight: 0.55,
@@ -2227,7 +2389,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 112000,
     atk: 615,
     def: 315,
-    xpReward: 12000,
+    xpReward: 9600,
     respawnSec: 300,
     targetHeight: 3.85,
     hoverHeight: 0,
@@ -2256,7 +2418,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 24200,
     atk: 360,
     def: 150,
-    xpReward: 2780,
+    xpReward: 2224,
     respawnSec: 12,
     targetHeight: 2.38,
     hoverHeight: 0,
@@ -2285,7 +2447,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 32800,
     atk: 415,
     def: 174,
-    xpReward: 3650,
+    xpReward: 2920,
     respawnSec: 13,
     targetHeight: 2.52,
     hoverHeight: 0,
@@ -2314,7 +2476,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 44000,
     atk: 470,
     def: 200,
-    xpReward: 4750,
+    xpReward: 3800,
     respawnSec: 14,
     targetHeight: 2.66,
     hoverHeight: 0,
@@ -2343,7 +2505,7 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     maxHp: 275000,
     atk: 910,
     def: 460,
-    xpReward: 28000,
+    xpReward: 22400,
     respawnSec: 300,
     targetHeight: 4.25,
     hoverHeight: 0,
@@ -2360,6 +2522,209 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     attackLightHex: 0xff6b1a,
     vfxCoreColor: [1.0, 0.9, 0.56],
     vfxEdgeColor: [0.96, 0.36, 0.08],
+  },
+  lv60_demon_lord_boss: {
+    kind: 'lv60_demon_lord_boss',
+    name: 'จอมมารแห่งบัลลังก์เพลิง',
+    level: 60,
+    isBoss: true,
+    glbFile: 'boss60-v1.glb',
+    archetype: 'biped_colossus',
+    combatStyle: 'melee',
+    maxHp: 240000,
+    atk: 820,
+    def: 410,
+    xpReward: 34000,
+    respawnSec: 99999,
+    targetHeight: 4.8,
+    hoverHeight: 0,
+    hpBarHeight: 5.95,
+    bodyRadius: 2.05,
+    yawOffset: 0,
+    moveSpeed: 5.5,
+    leashRange: 28,
+    aggroRange: 18.0,
+    attackRange: 4.5,
+    hitReach: 5.8,
+    portraitUrl: '',
+    accentHex: 0xef4444,
+    attackLightHex: 0xff3b1a,
+    vfxCoreColor: [1.0, 0.78, 0.42],
+    vfxEdgeColor: [0.94, 0.16, 0.08],
+  },
+  lv55_dun_raider: {
+    kind: 'lv55_dun_raider',
+    name: 'นักรบถ้ำปีศาจ',
+    level: 55,
+    isBoss: false,
+    glbFile: 'dun55-v1.glb',
+    archetype: 'biped_warrior',
+    combatStyle: 'melee',
+    maxHp: 44000,
+    atk: 620,
+    def: 180,
+    xpReward: 5800,
+    respawnSec: 99999,
+    targetHeight: 2.35,
+    hoverHeight: 0,
+    hpBarHeight: 3.05,
+    bodyRadius: 0.92,
+    yawOffset: 0,
+    moveSpeed: 4.55,
+    leashRange: 38,
+    aggroRange: 26.0,
+    attackRange: 2.65,
+    hitReach: 3.35,
+    portraitUrl: '',
+    accentHex: 0xf97316,
+    attackLightHex: 0xff5a1f,
+    vfxCoreColor: [1.0, 0.85, 0.5],
+    vfxEdgeColor: [0.92, 0.25, 0.08],
+  },
+  lv58_dun_reaver: {
+    kind: 'lv58_dun_reaver',
+    name: 'เพชฌฆาตบ่อโลหิต',
+    level: 58,
+    isBoss: false,
+    glbFile: 'dun58-v1.glb',
+    archetype: 'biped_warrior',
+    combatStyle: 'melee',
+    maxHp: 56000,
+    atk: 730,
+    def: 210,
+    xpReward: 6800,
+    respawnSec: 99999,
+    targetHeight: 2.45,
+    hoverHeight: 0,
+    hpBarHeight: 3.15,
+    bodyRadius: 0.98,
+    yawOffset: 0,
+    moveSpeed: 4.8,
+    leashRange: 40,
+    aggroRange: 28.0,
+    attackRange: 2.75,
+    hitReach: 3.5,
+    portraitUrl: '',
+    accentHex: 0xef4444,
+    attackLightHex: 0xff3b2f,
+    vfxCoreColor: [1.0, 0.72, 0.55],
+    vfxEdgeColor: [0.85, 0.12, 0.12],
+  },
+  lv61_dun_stalker: {
+    kind: 'lv61_dun_stalker',
+    name: 'ผู้ไล่ล่าเหวลาวา',
+    level: 61,
+    isBoss: false,
+    glbFile: 'dun61-v1.glb',
+    archetype: 'biped_warrior',
+    combatStyle: 'melee',
+    maxHp: 69000,
+    atk: 840,
+    def: 240,
+    xpReward: 8000,
+    respawnSec: 99999,
+    targetHeight: 2.52,
+    hoverHeight: 0,
+    hpBarHeight: 3.25,
+    bodyRadius: 1.0,
+    yawOffset: 0,
+    moveSpeed: 5.1,
+    leashRange: 42,
+    aggroRange: 30.0,
+    attackRange: 2.85,
+    hitReach: 3.6,
+    portraitUrl: '',
+    accentHex: 0xfb923c,
+    attackLightHex: 0xff6b1a,
+    vfxCoreColor: [1.0, 0.88, 0.55],
+    vfxEdgeColor: [0.95, 0.32, 0.06],
+  },
+  lv63_dun_zealot: {
+    kind: 'lv63_dun_zealot',
+    name: 'สาวกคลั่งแห่งแท่นพิธี',
+    level: 63,
+    isBoss: false,
+    glbFile: 'dun63-v1.glb',
+    archetype: 'biped_warrior',
+    combatStyle: 'melee',
+    maxHp: 82000,
+    atk: 950,
+    def: 265,
+    xpReward: 9400,
+    respawnSec: 99999,
+    targetHeight: 2.6,
+    hoverHeight: 0,
+    hpBarHeight: 3.35,
+    bodyRadius: 1.05,
+    yawOffset: 0,
+    moveSpeed: 5.25,
+    leashRange: 46,
+    aggroRange: 32.0,
+    attackRange: 3.0,
+    hitReach: 3.8,
+    portraitUrl: '',
+    accentHex: 0xc084fc,
+    attackLightHex: 0xd946ef,
+    vfxCoreColor: [0.98, 0.78, 1.0],
+    vfxEdgeColor: [0.68, 0.14, 0.86],
+  },
+  lv65_dungeon_miniboss: {
+    kind: 'lv65_dungeon_miniboss',
+    name: 'ผู้คุมทรมานใต้พิภพ',
+    level: 65,
+    isBoss: true,
+    glbFile: 'bossdun1-v1.glb',
+    archetype: 'biped_colossus',
+    combatStyle: 'melee',
+    maxHp: 330000,
+    atk: 1380,
+    def: 370,
+    xpReward: 30000,
+    respawnSec: 99999,
+    targetHeight: 4.35,
+    hoverHeight: 0,
+    hpBarHeight: 5.45,
+    bodyRadius: 1.82,
+    yawOffset: 0,
+    moveSpeed: 5.25,
+    leashRange: 44,
+    aggroRange: 30.0,
+    attackRange: 4.3,
+    hitReach: 5.5,
+    portraitUrl: '',
+    accentHex: 0xf43f5e,
+    attackLightHex: 0xff2222,
+    vfxCoreColor: [1.0, 0.82, 0.56],
+    vfxEdgeColor: [0.9, 0.12, 0.18],
+  },
+  lv70_dungeon_finalboss: {
+    kind: 'lv70_dungeon_finalboss',
+    name: 'จอมมารแห่งบัลลังก์เพลิง',
+    level: 70,
+    isBoss: true,
+    glbFile: 'bossdun2-v1.glb',
+    archetype: 'biped_colossus',
+    combatStyle: 'melee',
+    maxHp: 640000,
+    atk: 1840,
+    def: 510,
+    xpReward: 62000,
+    respawnSec: 99999,
+    targetHeight: 10.2,
+    hoverHeight: 0,
+    hpBarHeight: 11.9,
+    bodyRadius: 3.45,
+    yawOffset: 0,
+    moveSpeed: 5.85,
+    leashRange: 56,
+    aggroRange: 38.0,
+    attackRange: 7.2,
+    hitReach: 8.8,
+    portraitUrl: '',
+    accentHex: 0xef4444,
+    attackLightHex: 0xff1e00,
+    vfxCoreColor: [1.0, 0.78, 0.42],
+    vfxEdgeColor: [0.96, 0.14, 0.06],
   },
 };
 
@@ -2482,6 +2847,21 @@ function summarizePiecePowerMetrics(
         case 'lifesteal':
           extraScore += opt.value * 6.5;
           break;
+        case 'transform_atk_flat':
+          extraScore += opt.value * 0.45;
+          break;
+        case 'transform_def_flat':
+          extraScore += opt.value * 0.4;
+          break;
+        case 'transform_duration_sec':
+          extraScore += opt.value * 2.2;
+          break;
+        case 'skill_cd_pct':
+          extraScore += opt.value * 18;
+          break;
+        case 'transform_cd_sec':
+          extraScore += opt.value * 14;
+          break;
         case 'str':
         case 'agi':
         case 'int':
@@ -2541,9 +2921,10 @@ export function compareGearPieceToEquipped(params: {
 
   if (characterClass) {
     if (
-      (characterClass === 'knight' && (piece === 'bow' || piece === 'orb')) ||
-      (characterClass === 'elf' && (piece === 'sword' || piece === 'orb')) ||
-      (characterClass === 'mage' && (piece === 'sword' || piece === 'bow'))
+      (characterClass === 'knight' && (piece === 'bow' || piece === 'orb' || piece === 'dagger')) ||
+      (characterClass === 'elf' && (piece === 'sword' || piece === 'orb' || piece === 'dagger')) ||
+      (characterClass === 'mage' && (piece === 'sword' || piece === 'bow' || piece === 'dagger')) ||
+      (characterClass === 'assassin' && (piece === 'sword' || piece === 'bow' || piece === 'orb'))
     ) {
       return {
         status: 'wrong_class',

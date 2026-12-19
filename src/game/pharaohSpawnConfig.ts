@@ -31,8 +31,8 @@ export const PHARAOH_FLOOR_SPAWN_CONFIGS: readonly PharaohFloorSpawnConfig[] = [
     floorLabel: 'ชั้น 1',
     baseY: 0,
     kind: 'lv51_pharaoh_guard',
-    targetCount: 12,
-    minSpacing: 4.3,
+    targetCount: 18,
+    minSpacing: 3.8,
     respawnSec: 11.5,
   },
   {
@@ -40,8 +40,8 @@ export const PHARAOH_FLOOR_SPAWN_CONFIGS: readonly PharaohFloorSpawnConfig[] = [
     floorLabel: 'ชั้น 2',
     baseY: -PHARAOH_FLOOR_SPACING,
     kind: 'lv54_pharaoh_warden',
-    targetCount: 14,
-    minSpacing: 4.2,
+    targetCount: 20,
+    minSpacing: 3.8,
     respawnSec: 12.5,
   },
   {
@@ -49,8 +49,8 @@ export const PHARAOH_FLOOR_SPAWN_CONFIGS: readonly PharaohFloorSpawnConfig[] = [
     floorLabel: 'ชั้น 3',
     baseY: -PHARAOH_FLOOR_SPACING * 2,
     kind: 'lv57_pharaoh_champion',
-    targetCount: 18,
-    minSpacing: 3.9,
+    targetCount: 22,
+    minSpacing: 3.7,
     respawnSec: 13.5,
   },
   {
@@ -58,8 +58,8 @@ export const PHARAOH_FLOOR_SPAWN_CONFIGS: readonly PharaohFloorSpawnConfig[] = [
     floorLabel: 'ชั้น 4',
     baseY: -PHARAOH_FLOOR_SPACING * 3,
     kind: 'lv57_pharaoh_champion',
-    targetCount: 8,
-    minSpacing: 4.5,
+    targetCount: 12,
+    minSpacing: 4.0,
     respawnSec: 13.5,
     minDistFromBoss: 19.0,
   },
@@ -192,13 +192,17 @@ function isSafePharaohMonsterPoint(
 }
 
 const FLOOR_CANDIDATES: Record<0 | 1 | 2 | 3, ReadonlyArray<readonly [number, number]>> = {
-  // Floor 1 (Lv.51): 10 guards spread across nave, corridors, and north flanking wings (>= 4.6m apart, far from South portal)
+  // Floor 1 (Lv.51): 18 guards evenly spread across north wings, nave, side aisles, and south flanks (clear of South portal)
   0: [
     [-10.6, -26.5],
     [10.6, -26.5],
     [-17.2, -26.8],
     [17.2, -26.8],
     [0.0, -21.5],
+    [-10.6, -16.8],
+    [10.6, -16.8],
+    [-17.0, -10.5],
+    [17.0, -10.5],
     [-10.6, -7.0],
     [10.6, -7.0],
     [0.0, -3.5],
@@ -206,25 +210,37 @@ const FLOOR_CANDIDATES: Record<0 | 1 | 2 | 3, ReadonlyArray<readonly [number, nu
     [17.0, 9.8],
     [-10.6, 13.0],
     [10.6, 13.0],
+    [-17.2, 29.8],
+    [17.2, 29.8],
+    [-10.6, 23.0],
+    [10.6, 23.0],
   ],
-  // Floor 2 (Lv.54): 12 wardens balanced across full hall with kiting corridors (>= 4.5m apart)
+  // Floor 2 (Lv.54): 20 wardens evenly distributed across north, middle, side aisles, and south hall
   1: [
     [-10.6, -26.8],
     [10.6, -26.8],
     [-17.2, -26.5],
     [17.2, -26.5],
     [0.0, -18.5],
+    [-10.6, -16.8],
+    [10.6, -16.8],
+    [-17.0, -10.5],
+    [17.0, -10.5],
     [-10.6, -7.2],
     [10.6, -7.2],
     [0.0, 1.5],
     [-17.0, 10.2],
     [17.0, 10.2],
+    [-10.6, 13.2],
+    [10.6, 13.2],
     [-10.6, 22.8],
     [10.6, 22.8],
     [0.0, 22.5],
     [-16.8, 30.2],
+    [16.8, 30.2],
+    [0.0, 31.0],
   ],
-  // Floor 3 (Lv.57): 16 champions (densest regular floor while preserving clear dodge lanes, >= 4.0m apart)
+  // Floor 3 (Lv.57): 22 champions distributed uniformly across every corridor & quadrant
   2: [
     [-10.6, -27.2],
     [10.6, -27.2],
@@ -233,6 +249,8 @@ const FLOOR_CANDIDATES: Record<0 | 1 | 2 | 3, ReadonlyArray<readonly [number, nu
     [0.0, -22.0],
     [-10.6, -16.8],
     [10.6, -16.8],
+    [-17.0, -10.5],
+    [17.0, -10.5],
     [0.0, -10.5],
     [-17.0, -1.8],
     [17.0, -1.8],
@@ -240,21 +258,30 @@ const FLOOR_CANDIDATES: Record<0 | 1 | 2 | 3, ReadonlyArray<readonly [number, nu
     [10.6, 3.0],
     [0.0, 10.5],
     [-17.0, 10.4],
+    [17.0, 10.4],
+    [-10.6, 13.2],
+    [10.6, 13.2],
     [-10.6, 23.0],
     [10.6, 23.0],
     [0.0, 26.5],
+    [-16.8, 30.2],
     [16.8, 30.2],
   ],
-  // Floor 4 (Lv.57 escorts): 6 champions stationed in the South hall & side flanks (>= 19.5m away from Boss Lv.60!)
+  // Floor 4 (Lv.57 escorts): 12 champions spread evenly across the south & side corridors (>= 19m from Boss Lv.60)
   3: [
+    [-17.0, -1.8],
+    [17.0, -1.8],
     [-10.6, 3.0],
     [10.6, 3.0],
+    [0.0, 4.5],
     [-17.0, 10.2],
     [17.0, 10.2],
+    [0.0, 14.5],
     [-10.6, 23.2],
     [10.6, 23.2],
     [0.0, 26.8],
     [-16.8, 30.2],
+    [16.8, 30.2],
   ],
 };
 

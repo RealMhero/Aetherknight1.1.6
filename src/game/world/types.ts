@@ -26,6 +26,12 @@ export interface WalkablePlatform {
     zEnd: number;
     yEnd: number;
   };
+  slopeX?: {
+    xStart: number;
+    yStart: number;
+    xEnd: number;
+    yEnd: number;
+  };
 }
 
 export interface InteractiveCrystal {
@@ -79,6 +85,8 @@ export interface FantasyWorld {
   update: (dt: number, elapsed: number, freezeScenery?: boolean, playerPos?: THREE.Vector3) => void;
   setQuality: (quality: QualityLevel) => void;
   setAtmosphere: (mode: 'day' | 'twilight') => void;
+  unlockDungeonGate?: (gateIdx: number) => void;
+  isDungeonGateOpen?: (gateIdx: number) => boolean;
   dispose: () => void;
 }
 

@@ -6,6 +6,7 @@ import {
   instantiateMonsterGlbModel,
   isMonsterGlbFailed,
   type MonsterAnimUniforms,
+  type MonsterAutoRig,
   onMonsterGlbFailed,
   onMonsterGlbReady,
   preloadMonsterGlbFile,
@@ -21,12 +22,75 @@ import {
 import { groundHeightAt, PLAYABLE_RADIUS } from './terrain';
 import type { ProceduralTexturePack } from './textures';
 import type { WorldCollider } from './world';
+import { clampPointToDemonDungeonWalkable } from './demonDungeonConfig';
 import { getPharaohFloorIndexAtY, getPharaohOutgoingStairSide } from './world/pharaohTemple';
 
 export type { MonsterKind };
 export type MonsterAIState = 'patrol' | 'chase' | 'windup' | 'attack' | 'hitstun' | 'dead';
 export type MonsterAnimClipState = 'idle' | 'walk' | 'attack' | 'hit' | 'death';
-export type BossSkillKind = 'none' | 'aoe_slam' | 'energy_wave';
+export type BossSkillKind =
+  | 'none'
+  | 'aoe_slam'
+  | 'energy_wave'
+  | 'lord_hellfire_slam'
+  | 'lord_crimson_wave'
+  | 'lord_cataclysm_cross'
+  | 'mini_quake_slam'
+  | 'mini_blood_wave';
+
+const DUNGEON_BOSS_SKILL_CFG = {
+  mini: {
+    slam: {
+      radius: 7.2,
+      colorHex: 0xf43f5e,
+      windupSec: 0.95,
+      attackSec: 0.7,
+      cooldownSec: 7.0,
+      damageMult: 1.55,
+    },
+    wave: {
+      width: 3.4,
+      range: 17,
+      colorHex: 0xff2244,
+      windupSec: 0.85,
+      attackSec: 0.65,
+      cooldownSec: 6.0,
+      damageMult: 1.45,
+      speed: 17.5,
+    },
+  },
+  lord: {
+    slam: {
+      radius: 10.5,
+      colorHex: 0xff2e00,
+      windupSec: 1.15,
+      attackSec: 0.78,
+      cooldownSec: 6.5,
+      damageMult: 1.85,
+    },
+    wave: {
+      width: 4.4,
+      range: 24,
+      colorHex: 0xff4d1a,
+      windupSec: 0.95,
+      attackSec: 0.68,
+      cooldownSec: 5.2,
+      damageMult: 1.65,
+      speed: 19.0,
+    },
+    cross: {
+      length: 22,
+      width: 4.2,
+      halfWidth: 2.1,
+      colorHex: 0xd946ef,
+      coreColorHex: 0xfef08a,
+      windupSec: 1.25,
+      attackSec: 0.76,
+      cooldownSec: 9.0,
+      damageMult: 2.0,
+    },
+  },
+} as const;
 
 export const PORTAL_SAFE_ZONE_RADIUS = 11.0;
 export const MONSTER_PORTAL_KEEP_OUT_RADIUS = 12.0;
@@ -54,6 +118,11 @@ export interface MonsterAttackEvent {
   isBoss?: boolean;
   isBossSlam?: boolean;
   isBossWave?: boolean;
+  waveYaw?: number;
+  isBossCross?: boolean;
+  crossYaw?: number;
+  crossLength?: number;
+  crossHalfWidth?: number;
   aoeRadius?: number;
   isRanged?: boolean;
   targetPos?: THREE.Vector3;
@@ -306,6 +375,13 @@ export class DemonMonster {
   public state: MonsterAIState = 'patrol';
   public autoRespawn = true;
   public customRespawnSec = 12.0;
+  public dungeonGateIdx: number | null = null;
+  public isDemonDungeonBounded = false;
+  public surroundSlotAngle: number | null = null;
+  public surroundRadius = 0;
+  public attackTokenAllowed = true;
+  public isMiniBoss = false;
+  private provokedByPlayer = false;
 
   // Rigid stretch-free GLB animation hierarchy (no non-uniform scaling anywhere)
   private scaleRoot: THREE.Group;
@@ -322,6 +398,7 @@ export class DemonMonster {
   private glbMaterials: THREE.MeshStandardMaterial[] = [];
   private glbBaseEmissives: THREE.Color[] = [];
   private animUniforms: MonsterAnimUniforms | null = null;
+  private autoRig: MonsterAutoRig | null = null;
   private mixer: THREE.AnimationMixer | null = null;
   private mixerRoot: THREE.Object3D | null = null;
   private clipActions: Partial<Record<MonsterAnimClipState, THREE.AnimationAction>> = {};
@@ -345,14 +422,19 @@ export class DemonMonster {
   private chargeOrbMat: THREE.MeshBasicMaterial;
   private chargeHaloMat: THREE.MeshBasicMaterial;
 
-  // Lv.60 Pharaoh Boss dedicated Skill Telegraphs
+  // Dedicated Boss Skill Telegraphs (Pharaoh Lv.60, Dungeon Mini-Boss Lv.65, Final Demon Lord Lv.70)
   private bossSlamTelegraphMesh: THREE.Mesh | null = null;
   private bossSlamTelegraphMat: THREE.MeshBasicMaterial | null = null;
+  private bossSlamBorderMesh: THREE.Mesh | null = null;
+  private bossSlamBorderMat: THREE.MeshBasicMaterial | null = null;
   private bossWaveTelegraphMesh: THREE.Mesh | null = null;
   private bossWaveTelegraphMat: THREE.MeshBasicMaterial | null = null;
+  private bossCrossTelegraphGroup: THREE.Group | null = null;
+  private bossCrossTelegraphMats: THREE.MeshBasicMaterial[] = [];
   private activeBossSkill: BossSkillKind = 'none';
   private bossSkill1Cd = 2.8;
   private bossSkill2Cd = 5.5;
+  private bossSkill3Cd = 7.5;
   private lockedSkillYaw = 0;
 
   // Target & Status UI
@@ -382,6 +464,7 @@ export class DemonMonster {
   private attackCooldown = 0;
   private attackSwingHand: 'left' | 'right' = 'right';
   private attackCount = 0;
+  private attackStyleNum: 0 | 1 | 2 | 3 = 0; // 0=cleave, 1=spin_slash, 2=overhead_slam, 3=wave_cast
   private bossSlamMode = false;
   private attackHitFired = false;
   private hitFlash = 0;
@@ -497,6 +580,7 @@ export class DemonMonster {
       this.glbMaterials = inst.materials;
       this.glbBaseEmissives = inst.materials.map((m) => m.emissive.clone());
       this.animUniforms = inst.animUniforms;
+      this.autoRig = inst.autoRig ?? null;
       for (let i = 0; i < this.glbMeshes.length; i++) {
         this.glbMeshes[i].castShadow = this.castShadowEnabled;
       }
@@ -611,7 +695,12 @@ export class DemonMonster {
     this.swipeMat = track(
       createMonsterSwipeShaderMaterial(this.stats.vfxCoreColor, this.stats.vfxEdgeColor),
     );
-    const swipeScale = this.isBoss ? 1.95 : Math.max(0.85, this.stats.targetHeight * 0.56);
+    const swipeScale =
+      this.kind === 'lv70_dungeon_finalboss'
+        ? this.stats.targetHeight * 0.44
+        : this.isBoss
+          ? 1.95
+          : Math.max(0.85, this.stats.targetHeight * 0.56);
     const swipeGeo = track(buildMonsterCrescentGeo(0.58 * swipeScale, 1.36 * swipeScale, Math.PI * 0.96, 36, 5));
     this.swipeArcMesh = new THREE.Mesh(swipeGeo, this.swipeMat);
     this.swipeArcMesh.position.set(
@@ -714,10 +803,19 @@ export class DemonMonster {
     this.targetLockRing.visible = false;
     this.group.add(this.targetLockRing);
 
-    // Lv.60 Pharaoh Boss Skill Telegraphs (AoE Slam ground ring + Energy Wave lane strip)
-    if (this.kind === 'lv60_pharaoh_boss') {
-      const slamCfg = PHARAOH_BOSS_CONFIG.skills.aoeSlam;
-      const slamGeo = track(new THREE.RingGeometry(slamCfg.radius * 0.12, slamCfg.radius, 48));
+    // Dedicated Boss Skill Telegraphs (Pharaoh Lv.60, Dungeon Mini-Boss Lv.65, Final Demon Lord Lv.70)
+    if (
+      this.kind === 'lv60_pharaoh_boss' ||
+      this.kind === 'lv65_dungeon_miniboss' ||
+      this.kind === 'lv70_dungeon_finalboss'
+    ) {
+      const slamCfg =
+        this.kind === 'lv70_dungeon_finalboss'
+          ? DUNGEON_BOSS_SKILL_CFG.lord.slam
+          : this.kind === 'lv65_dungeon_miniboss'
+            ? DUNGEON_BOSS_SKILL_CFG.mini.slam
+            : PHARAOH_BOSS_CONFIG.skills.aoeSlam;
+      const slamGeo = track(new THREE.RingGeometry(slamCfg.radius * 0.12, slamCfg.radius, 56));
       this.bossSlamTelegraphMat = track(
         new THREE.MeshBasicMaterial({
           color: slamCfg.colorHex,
@@ -734,7 +832,31 @@ export class DemonMonster {
       this.bossSlamTelegraphMesh.visible = false;
       this.group.add(this.bossSlamTelegraphMesh);
 
-      const waveCfg = PHARAOH_BOSS_CONFIG.skills.energyWave;
+      if (this.kind === 'lv70_dungeon_finalboss' || this.kind === 'lv65_dungeon_miniboss') {
+        const borderGeo = track(new THREE.RingGeometry(slamCfg.radius * 0.94, slamCfg.radius, 64));
+        this.bossSlamBorderMat = track(
+          new THREE.MeshBasicMaterial({
+            color: 0xfef08a,
+            transparent: true,
+            opacity: 0,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        this.bossSlamBorderMesh = new THREE.Mesh(borderGeo, this.bossSlamBorderMat);
+        this.bossSlamBorderMesh.rotation.x = -Math.PI * 0.5;
+        this.bossSlamBorderMesh.position.set(0, 0.12, 0);
+        this.bossSlamBorderMesh.visible = false;
+        this.group.add(this.bossSlamBorderMesh);
+      }
+
+      const waveCfg =
+        this.kind === 'lv70_dungeon_finalboss'
+          ? DUNGEON_BOSS_SKILL_CFG.lord.wave
+          : this.kind === 'lv65_dungeon_miniboss'
+            ? DUNGEON_BOSS_SKILL_CFG.mini.wave
+            : PHARAOH_BOSS_CONFIG.skills.energyWave;
       const waveGeo = track(new THREE.PlaneGeometry(waveCfg.width, waveCfg.range));
       waveGeo.rotateX(-Math.PI * 0.5);
       waveGeo.translate(0, 0, waveCfg.range * 0.5);
@@ -752,6 +874,75 @@ export class DemonMonster {
       this.bossWaveTelegraphMesh.position.set(0, 0.1, 0);
       this.bossWaveTelegraphMesh.visible = false;
       this.group.add(this.bossWaveTelegraphMesh);
+
+      if (this.kind === 'lv70_dungeon_finalboss') {
+        const crossCfg = DUNGEON_BOSS_SKILL_CFG.lord.cross;
+        const crossGroup = new THREE.Group();
+        crossGroup.position.set(0, 0.12, 0);
+        crossGroup.visible = false;
+
+        const outerMat = track(
+          new THREE.MeshBasicMaterial({
+            color: crossCfg.colorHex,
+            transparent: true,
+            opacity: 0,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        const coreMat = track(
+          new THREE.MeshBasicMaterial({
+            color: crossCfg.coreColorHex,
+            transparent: true,
+            opacity: 0,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        const edgeMat = track(
+          new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            transparent: true,
+            opacity: 0,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        this.bossCrossTelegraphMats = [outerMat, coreMat, edgeMat];
+
+        const armOuterGeo = track(new THREE.PlaneGeometry(crossCfg.width, crossCfg.length * 2));
+        armOuterGeo.rotateX(-Math.PI * 0.5);
+        const armCoreGeo = track(new THREE.PlaneGeometry(crossCfg.width * 0.34, crossCfg.length * 2));
+        armCoreGeo.rotateX(-Math.PI * 0.5);
+        const edgeStripGeo = track(new THREE.PlaneGeometry(0.18, crossCfg.length * 2));
+        edgeStripGeo.rotateX(-Math.PI * 0.5);
+
+        for (let axis = 0; axis < 2; axis++) {
+          const armPivot = new THREE.Group();
+          armPivot.rotation.y = axis === 0 ? 0 : Math.PI * 0.5;
+          const outerMesh = new THREE.Mesh(armOuterGeo, outerMat);
+          const coreMesh = new THREE.Mesh(armCoreGeo, coreMat);
+          coreMesh.position.y = 0.015;
+          const edgeL = new THREE.Mesh(edgeStripGeo, edgeMat);
+          edgeL.position.set(-crossCfg.halfWidth, 0.02, 0);
+          const edgeR = new THREE.Mesh(edgeStripGeo, edgeMat);
+          edgeR.position.set(crossCfg.halfWidth, 0.02, 0);
+          armPivot.add(outerMesh, coreMesh, edgeL, edgeR);
+          crossGroup.add(armPivot);
+        }
+
+        const centerRingGeo = track(new THREE.RingGeometry(crossCfg.halfWidth * 0.8, crossCfg.halfWidth * 1.45, 32));
+        centerRingGeo.rotateX(-Math.PI * 0.5);
+        const centerRing = new THREE.Mesh(centerRingGeo, coreMat);
+        centerRing.position.y = 0.025;
+        crossGroup.add(centerRing);
+
+        this.bossCrossTelegraphGroup = crossGroup;
+        this.group.add(crossGroup);
+      }
     }
   }
 
@@ -784,6 +975,7 @@ export class DemonMonster {
     this.stateTimer = 0;
     this.attackCooldown = 0.5;
     this.holdingRange = false;
+    this.provokedByPlayer = false;
     this.hitFlash = 0;
     this.spawnFade = 1;
     this.knockbackVel.set(0, 0, 0);
@@ -927,10 +1119,10 @@ export class DemonMonster {
     const speed = this.isBoss ? 1.5 : 1.3;
     this.position.x += Math.sin(this.yaw) * speed * dt;
     this.position.z += Math.cos(this.yaw) * speed * dt;
-    if (this.clampToPharaohFloorBounds()) {
+    if (this.clampToPharaohFloorBounds() || this.clampToDemonDungeonBounds()) {
       this.pickNextPatrolWaypoint([], [], PLAYABLE_RADIUS, this.yaw);
     }
-    this.position.y = getSurfaceHeight(this.position.x, this.position.z, this.position.y);
+    this.position.y = getSurfaceHeight(this.position.x, this.position.z, this.position.y + 0.65);
   }
 
   private crossFadeToClip(nextState: MonsterAnimClipState, fadeSec = 0.16): void {
@@ -988,6 +1180,9 @@ export class DemonMonster {
           if ((side > 0 && x > 21.2) || (side < 0 && x < -21.2)) return false;
         }
       }
+    } else if (this.isDemonDungeonBounded) {
+      const check = clampPointToDemonDungeonWalkable(x, z, mRadius + 0.25);
+      if (check.clamped) return false;
     } else {
       const maxR = Math.max(16, playableRadius - 4.2);
       if (Math.hypot(x, z) > maxR) return false;
@@ -1084,6 +1279,7 @@ export class DemonMonster {
         const col = colliders[i];
         if (col.minY !== undefined && this.position.y < col.minY) continue;
         if (col.maxY !== undefined && this.position.y > col.maxY) continue;
+        if (col.maxY !== undefined && col.maxY - this.position.y <= 0.85) continue;
         const dx = this.position.x - col.x;
         const dz = this.position.z - col.z;
         const dSq = dx * dx + dz * dz;
@@ -1105,6 +1301,21 @@ export class DemonMonster {
       if (!movedInPass) break;
     }
     return hit;
+  }
+
+  private clampToDemonDungeonBounds(): boolean {
+    if (!this.isDemonDungeonBounded) return false;
+    const res = clampPointToDemonDungeonWalkable(
+      this.position.x,
+      this.position.z,
+      Math.min(1.4, this.stats.bodyRadius * 0.72),
+    );
+    if (res.clamped) {
+      this.position.x = res.x;
+      this.position.z = res.z;
+      return true;
+    }
+    return false;
   }
 
   private clampToPharaohFloorBounds(): boolean {
@@ -1164,9 +1375,19 @@ export class DemonMonster {
       this.bossSlamTelegraphMesh.visible = false;
       this.bossSlamTelegraphMat.opacity = 0;
     }
+    if (this.bossSlamBorderMesh && this.bossSlamBorderMat) {
+      this.bossSlamBorderMesh.visible = false;
+      this.bossSlamBorderMat.opacity = 0;
+    }
     if (this.bossWaveTelegraphMesh && this.bossWaveTelegraphMat) {
       this.bossWaveTelegraphMesh.visible = false;
       this.bossWaveTelegraphMat.opacity = 0;
+    }
+    if (this.bossCrossTelegraphGroup) {
+      this.bossCrossTelegraphGroup.visible = false;
+      for (let i = 0; i < this.bossCrossTelegraphMats.length; i++) {
+        this.bossCrossTelegraphMats[i].opacity = 0;
+      }
     }
   }
 
@@ -1192,7 +1413,7 @@ export class DemonMonster {
     }
   }
 
-  public takeDamage(amount: number, attackerPos: THREE.Vector3): boolean {
+  public takeDamage(amount: number, attackerPos: THREE.Vector3, suppressHitstun = false): boolean {
     if (this.state === 'dead') return false;
     this.hp = Math.max(0, this.hp - amount);
     this.hitFlash = 1.0;
@@ -1203,6 +1424,7 @@ export class DemonMonster {
     if (this.hp <= 0) {
       this.state = 'dead';
       this.stateTimer = 0;
+      this.provokedByPlayer = false;
       this.activeBossSkill = 'none';
       this.bossSlamMode = false;
       this.isLocked = false;
@@ -1213,7 +1435,15 @@ export class DemonMonster {
       return true;
     }
 
-    if (this.state !== 'attack' && this.state !== 'windup' && (!this.isBoss || Math.random() < 0.25)) {
+    // Relentlessly pursue the attacker while remaining strictly inside current map boundaries
+    this.provokedByPlayer = true;
+
+    if (
+      !suppressHitstun &&
+      this.state !== 'attack' &&
+      this.state !== 'windup' &&
+      (!this.isBoss || Math.random() < 0.25)
+    ) {
       this.state = 'hitstun';
       this.stateTimer = this.isBoss ? 0.14 : 0.24;
       this.crossFadeToClip('hit', 0.08);
@@ -1496,18 +1726,20 @@ export class DemonMonster {
     if (this.attackCooldown > 0) {
       this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     }
-    if (this.kind === 'lv60_pharaoh_boss') {
+    const isPharaohBoss = this.kind === 'lv60_pharaoh_boss';
+    const isDungeonMiniBoss = this.kind === 'lv65_dungeon_miniboss';
+    const isDungeonFinalBoss = this.kind === 'lv70_dungeon_finalboss';
+    if (isPharaohBoss || isDungeonMiniBoss || isDungeonFinalBoss) {
       if (this.bossSkill1Cd > 0) this.bossSkill1Cd = Math.max(0, this.bossSkill1Cd - dt);
       if (this.bossSkill2Cd > 0) this.bossSkill2Cd = Math.max(0, this.bossSkill2Cd - dt);
+      if (isDungeonFinalBoss && this.bossSkill3Cd > 0) {
+        this.bossSkill3Cd = Math.max(0, this.bossSkill3Cd - dt);
+      }
     }
 
     this.updateHitFlash(dt);
 
-    if (this.knockbackVel.lengthSq() > 0.01) {
-      this.position.x += this.knockbackVel.x * dt;
-      this.position.z += this.knockbackVel.z * dt;
-      this.knockbackVel.multiplyScalar(Math.max(0, 1 - dt * 9));
-    }
+    this.knockbackVel.set(0, 0, 0);
 
     if (this.state === 'dead') {
       this.updateDeadPose(dt, getSurfaceHeight);
@@ -1537,31 +1769,59 @@ export class DemonMonster {
       isPointInsidePortalSafeZone(playerPos.x, playerPos.z, portals, PORTAL_SAFE_ZONE_RADIUS);
 
     const isRanged = this.stats.combatStyle === 'ranged';
-    const isPharaohBoss = this.kind === 'lv60_pharaoh_boss';
-    const windupDur = isPharaohBoss
-      ? this.activeBossSkill === 'aoe_slam'
+    const isWaveSkillActive =
+      this.activeBossSkill === 'energy_wave' ||
+      this.activeBossSkill === 'mini_blood_wave' ||
+      this.activeBossSkill === 'lord_crimson_wave';
+    const isSlamSkillActive =
+      this.activeBossSkill === 'aoe_slam' ||
+      this.activeBossSkill === 'mini_quake_slam' ||
+      this.activeBossSkill === 'lord_hellfire_slam';
+    const isCrossSkillActive = this.activeBossSkill === 'lord_cataclysm_cross';
+
+    const windupDur =
+      this.activeBossSkill === 'aoe_slam'
         ? PHARAOH_BOSS_CONFIG.skills.aoeSlam.windupSec
         : this.activeBossSkill === 'energy_wave'
           ? PHARAOH_BOSS_CONFIG.skills.energyWave.windupSec
-          : 0.58
-      : this.isBoss
-        ? this.bossSlamMode
-          ? 0.72
-          : 0.55
-        : 0.45;
-    const attackDur = isPharaohBoss
-      ? this.activeBossSkill === 'aoe_slam'
+          : this.activeBossSkill === 'mini_quake_slam'
+            ? DUNGEON_BOSS_SKILL_CFG.mini.slam.windupSec
+            : this.activeBossSkill === 'mini_blood_wave'
+              ? DUNGEON_BOSS_SKILL_CFG.mini.wave.windupSec
+              : this.activeBossSkill === 'lord_hellfire_slam'
+                ? DUNGEON_BOSS_SKILL_CFG.lord.slam.windupSec
+                : this.activeBossSkill === 'lord_crimson_wave'
+                  ? DUNGEON_BOSS_SKILL_CFG.lord.wave.windupSec
+                  : this.activeBossSkill === 'lord_cataclysm_cross'
+                    ? DUNGEON_BOSS_SKILL_CFG.lord.cross.windupSec
+                    : this.isBoss
+                      ? this.bossSlamMode
+                        ? 0.72
+                        : 0.56
+                      : 0.46;
+    const attackDur =
+      this.activeBossSkill === 'aoe_slam'
         ? PHARAOH_BOSS_CONFIG.skills.aoeSlam.attackSec
         : this.activeBossSkill === 'energy_wave'
           ? PHARAOH_BOSS_CONFIG.skills.energyWave.attackSec
-          : 0.62
-      : this.isBoss
-        ? 0.62
-        : 0.5;
+          : this.activeBossSkill === 'mini_quake_slam'
+            ? DUNGEON_BOSS_SKILL_CFG.mini.slam.attackSec
+            : this.activeBossSkill === 'mini_blood_wave'
+              ? DUNGEON_BOSS_SKILL_CFG.mini.wave.attackSec
+              : this.activeBossSkill === 'lord_hellfire_slam'
+                ? DUNGEON_BOSS_SKILL_CFG.lord.slam.attackSec
+                : this.activeBossSkill === 'lord_crimson_wave'
+                  ? DUNGEON_BOSS_SKILL_CFG.lord.wave.attackSec
+                  : this.activeBossSkill === 'lord_cataclysm_cross'
+                    ? DUNGEON_BOSS_SKILL_CFG.lord.cross.attackSec
+                    : this.isBoss
+                      ? 0.64
+                      : 0.52;
 
-    if (playerProtected && (this.state === 'chase' || this.state === 'windup' || this.state === 'attack')) {
+    if (playerProtected && (this.state === 'chase' || this.state === 'windup' || this.state === 'attack' || this.provokedByPlayer)) {
       this.state = 'patrol';
       this.stateTimer = 0;
+      this.provokedByPlayer = false;
       this.attackHitFired = true;
       this.activeBossSkill = 'none';
       this.bossSlamMode = false;
@@ -1572,15 +1832,16 @@ export class DemonMonster {
       this.stateTimer -= dt;
       if (this.stateTimer <= 0) {
         this.state =
-          !playerProtected && distToPlayer < this.stats.aggroRange + 2 && distFromHome < this.stats.leashRange
+          !playerProtected && (this.provokedByPlayer || (distToPlayer < this.stats.aggroRange + 2 && distFromHome < this.stats.leashRange))
             ? 'chase'
             : 'patrol';
       }
     } else if (this.state === 'windup') {
       this.stateTimer += dt;
-      if (this.activeBossSkill === 'energy_wave') {
-        // Lock beam direction partway through windup so player has fair dodge timing
-        if (this.stateTimer < windupDur * 0.42) {
+      if (isWaveSkillActive || isCrossSkillActive) {
+        // Lock beam/cross direction partway through windup so player has clear dodge timing
+        const lockFrac = isCrossSkillActive ? 0.35 : 0.42;
+        if (this.stateTimer < windupDur * lockFrac) {
           this.lockedSkillYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
         }
         desiredYaw = this.lockedSkillYaw;
@@ -1592,12 +1853,30 @@ export class DemonMonster {
         this.stateTimer = 0;
         this.attackHitFired = false;
         this.attackCount++;
-        this.attackSwingHand = this.isBoss ? 'right' : this.attackSwingHand === 'right' ? 'left' : 'right';
+        const isBipedArmed =
+          this.stats.archetype === 'biped_warrior' ||
+          this.stats.archetype === 'biped_colossus' ||
+          this.stats.archetype === 'biped_shaman';
+        if (this.activeBossSkill === 'none') {
+          if (isBipedArmed && this.attackCount % 3 === 2) {
+            this.attackStyleNum = 1; // 360° spinning whirlwind sword slash
+            this.attackSwingHand = 'right';
+          } else {
+            this.attackStyleNum = this.bossSlamMode ? 2 : 0;
+            this.attackSwingHand = this.attackCount % 2 === 0 ? 'right' : 'left';
+          }
+        } else if (isWaveSkillActive) {
+          this.attackStyleNum = 3;
+          this.attackSwingHand = 'right';
+        } else {
+          this.attackStyleNum = 2;
+          this.attackSwingHand = 'right';
+        }
       }
     } else if (this.state === 'attack') {
       this.stateTimer += dt;
       desiredYaw =
-        this.activeBossSkill === 'energy_wave'
+        isWaveSkillActive || isCrossSkillActive
           ? this.lockedSkillYaw
           : Math.atan2(_toPlayer.x, _toPlayer.z);
       if (
@@ -1608,10 +1887,15 @@ export class DemonMonster {
       ) {
         moveSpeed = this.isBoss ? 4.4 : 3.0;
       }
-      if (this.stateTimer >= 0.2 && !this.attackHitFired) {
+      if (this.stateTimer >= 0.21 && !this.attackHitFired) {
         this.attackHitFired = true;
-        if (this.activeBossSkill === 'energy_wave') {
-          const waveCfg = PHARAOH_BOSS_CONFIG.skills.energyWave;
+        if (isWaveSkillActive) {
+          const waveCfg =
+            this.activeBossSkill === 'lord_crimson_wave'
+              ? DUNGEON_BOSS_SKILL_CFG.lord.wave
+              : this.activeBossSkill === 'mini_blood_wave'
+                ? DUNGEON_BOSS_SKILL_CFG.mini.wave
+                : PHARAOH_BOSS_CONFIG.skills.energyWave;
           this.muzzleAnchor.getWorldPosition(_muzzleWorld);
           _targetWorld.set(
             _muzzleWorld.x + Math.sin(this.lockedSkillYaw) * waveCfg.range,
@@ -1627,26 +1911,48 @@ export class DemonMonster {
             isBoss: this.isBoss,
             isBossSlam: false,
             isBossWave: true,
+            waveYaw: this.lockedSkillYaw,
+            aoeRadius: waveCfg.width * 0.5,
             isRanged: true,
             vfxColorHex: waveCfg.colorHex,
             projectileSpeed: waveCfg.speed,
           });
-        } else if (this.activeBossSkill === 'aoe_slam') {
-          const slamCfg = PHARAOH_BOSS_CONFIG.skills.aoeSlam;
-          if (!playerProtected) {
-            onMonsterAttackHit({
-              origin: this.position.clone(),
-              atk: this.atk,
-              level: this.level,
-              attackMult: slamCfg.damageMult,
-              isBoss: this.isBoss,
-              isBossSlam: true,
-              isBossWave: false,
-              aoeRadius: slamCfg.radius,
-              isRanged: false,
-              vfxColorHex: slamCfg.colorHex,
-            });
-          }
+        } else if (isSlamSkillActive) {
+          const slamCfg =
+            this.activeBossSkill === 'lord_hellfire_slam'
+              ? DUNGEON_BOSS_SKILL_CFG.lord.slam
+              : this.activeBossSkill === 'mini_quake_slam'
+                ? DUNGEON_BOSS_SKILL_CFG.mini.slam
+                : PHARAOH_BOSS_CONFIG.skills.aoeSlam;
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: slamCfg.damageMult,
+            isBoss: this.isBoss,
+            isBossSlam: true,
+            isBossWave: false,
+            aoeRadius: slamCfg.radius,
+            isRanged: false,
+            vfxColorHex: slamCfg.colorHex,
+          });
+        } else if (isCrossSkillActive) {
+          const crossCfg = DUNGEON_BOSS_SKILL_CFG.lord.cross;
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: crossCfg.damageMult,
+            isBoss: this.isBoss,
+            isBossSlam: false,
+            isBossWave: false,
+            isBossCross: true,
+            crossYaw: this.lockedSkillYaw,
+            crossLength: crossCfg.length,
+            crossHalfWidth: crossCfg.halfWidth,
+            isRanged: false,
+            vfxColorHex: crossCfg.colorHex,
+          });
         } else {
           const reach = this.bossSlamMode ? this.stats.hitReach + 1.3 : this.stats.hitReach;
           if (!playerProtected && distToPlayer < reach) {
@@ -1683,11 +1989,11 @@ export class DemonMonster {
       if (this.stateTimer >= attackDur) {
         this.activeBossSkill = 'none';
         this.bossSlamMode = false;
-        this.state = !playerProtected && distFromHome < this.stats.leashRange ? 'chase' : 'patrol';
+        this.state = !playerProtected && (this.provokedByPlayer || distFromHome < this.stats.leashRange) ? 'chase' : 'patrol';
         this.stateTimer = 0;
-        this.attackCooldown = this.isBoss ? 1.25 : 1.05;
+        this.attackCooldown = isDungeonFinalBoss ? 1.15 : this.isBoss ? 1.25 : 1.05;
       }
-    } else if (!playerProtected && distToPlayer < this.stats.aggroRange && distFromHome < this.stats.leashRange) {
+    } else if (!playerProtected && (this.provokedByPlayer || (distToPlayer < this.stats.aggroRange && distFromHome < this.stats.leashRange))) {
       this.state = 'chase';
       let chaseDx = _toPlayer.x;
       let chaseDz = _toPlayer.z;
@@ -1705,27 +2011,102 @@ export class DemonMonster {
           chaseDz = -27.2 - this.position.z;
         }
       }
+      if (this.surroundSlotAngle !== null && !this.isBoss && distToPlayer > this.stats.attackRange * 0.92) {
+        const slotR = this.surroundRadius > 0 ? this.surroundRadius : Math.max(this.stats.attackRange * 0.85, 2.35);
+        const slotX = playerPos.x + Math.sin(this.surroundSlotAngle) * slotR;
+        const slotZ = playerPos.z + Math.cos(this.surroundSlotAngle) * slotR;
+        chaseDx = slotX - this.position.x;
+        chaseDz = slotZ - this.position.z;
+      }
       const rawChaseYaw = Math.atan2(chaseDx, chaseDz);
       desiredYaw = this.computeObstacleAvoidanceYaw(rawChaseYaw, colliders, this.stats.bodyRadius + 1.65);
       const stopChaseDist = isRanged
         ? this.stats.attackRange * 0.85
-        : this.isBoss
-          ? 3.1
-          : 1.75;
+        : isDungeonFinalBoss
+          ? 6.0
+          : this.isBoss
+            ? 3.3
+            : 1.75;
       if (this.holdingRange && distToPlayer > stopChaseDist + 0.45) {
         this.holdingRange = false;
       } else if (!this.holdingRange && distToPlayer <= stopChaseDist) {
         this.holdingRange = true;
       }
 
-      // Lv.60 Pharaoh Boss Skill 2 (linear Energy Wave at medium-long range)
+      // Final Demon Lord Lv.70 — 3 unique dodgeable articulated skills
       if (
+        isDungeonFinalBoss &&
+        this.attackCooldown <= 0 &&
+        this.bossSkill3Cd <= 0 &&
+        distToPlayer <= DUNGEON_BOSS_SKILL_CFG.lord.cross.length * 0.85
+      ) {
+        this.state = 'windup';
+        this.stateTimer = 0;
+        this.holdingRange = true;
+        this.activeBossSkill = 'lord_cataclysm_cross';
+        this.bossSlamMode = true;
+        this.bossSkill3Cd = DUNGEON_BOSS_SKILL_CFG.lord.cross.cooldownSec;
+        this.lockedSkillYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
+      } else if (
+        isDungeonFinalBoss &&
+        this.attackCooldown <= 0 &&
+        this.bossSkill2Cd <= 0 &&
+        distToPlayer >= 4.2 &&
+        distToPlayer <= DUNGEON_BOSS_SKILL_CFG.lord.wave.range * 0.92
+      ) {
+        this.state = 'windup';
+        this.stateTimer = 0;
+        this.holdingRange = true;
+        this.activeBossSkill = 'lord_crimson_wave';
+        this.bossSlamMode = false;
+        this.bossSkill2Cd = DUNGEON_BOSS_SKILL_CFG.lord.wave.cooldownSec;
+        this.lockedSkillYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
+      } else if (
+        isDungeonFinalBoss &&
+        this.attackCooldown <= 0 &&
+        this.bossSkill1Cd <= 0 &&
+        distToPlayer <= DUNGEON_BOSS_SKILL_CFG.lord.slam.radius * 0.94
+      ) {
+        this.state = 'windup';
+        this.stateTimer = 0;
+        this.holdingRange = true;
+        this.activeBossSkill = 'lord_hellfire_slam';
+        this.bossSlamMode = true;
+        this.bossSkill1Cd = DUNGEON_BOSS_SKILL_CFG.lord.slam.cooldownSec;
+      } else if (
+        isDungeonMiniBoss &&
+        this.attackCooldown <= 0 &&
+        this.bossSkill2Cd <= 0 &&
+        distToPlayer >= 3.2 &&
+        distToPlayer <= DUNGEON_BOSS_SKILL_CFG.mini.wave.range * 0.9
+      ) {
+        this.state = 'windup';
+        this.stateTimer = 0;
+        this.holdingRange = true;
+        this.activeBossSkill = 'mini_blood_wave';
+        this.bossSlamMode = false;
+        this.bossSkill2Cd = DUNGEON_BOSS_SKILL_CFG.mini.wave.cooldownSec;
+        this.lockedSkillYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
+      } else if (
+        isDungeonMiniBoss &&
+        this.attackCooldown <= 0 &&
+        this.bossSkill1Cd <= 0 &&
+        distToPlayer <= DUNGEON_BOSS_SKILL_CFG.mini.slam.radius * 0.92
+      ) {
+        this.state = 'windup';
+        this.stateTimer = 0;
+        this.holdingRange = true;
+        this.activeBossSkill = 'mini_quake_slam';
+        this.bossSlamMode = true;
+        this.bossSkill1Cd = DUNGEON_BOSS_SKILL_CFG.mini.slam.cooldownSec;
+      } else if (
         isPharaohBoss &&
         this.attackCooldown <= 0 &&
         this.bossSkill2Cd <= 0 &&
         distToPlayer >= 3.2 &&
         distToPlayer <= PHARAOH_BOSS_CONFIG.skills.energyWave.range * 0.92
       ) {
+        // Lv.60 Pharaoh Boss Skill 2 (linear Energy Wave at medium-long range)
         this.state = 'windup';
         this.stateTimer = 0;
         this.holdingRange = true;
@@ -1746,7 +2127,7 @@ export class DemonMonster {
         this.activeBossSkill = 'aoe_slam';
         this.bossSlamMode = true;
         this.bossSkill1Cd = PHARAOH_BOSS_CONFIG.skills.aoeSlam.cooldownSec;
-      } else if (distToPlayer <= this.stats.attackRange && this.attackCooldown <= 0) {
+      } else if (distToPlayer <= this.stats.attackRange && this.attackCooldown <= 0 && (this.isBoss || this.attackTokenAllowed)) {
         this.state = 'windup';
         this.stateTimer = 0;
         this.holdingRange = true;
@@ -1754,6 +2135,8 @@ export class DemonMonster {
         this.bossSlamMode = this.isBoss && this.attackCount % 3 === 2;
       } else if (!this.holdingRange) {
         moveSpeed = this.stats.moveSpeed;
+      } else if (distToPlayer <= this.stats.attackRange && !this.isBoss && !this.attackTokenAllowed) {
+        desiredYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
       }
     } else {
       this.state = 'patrol';
@@ -1801,8 +2184,11 @@ export class DemonMonster {
     const prevPosX = this.position.x;
     const prevPosZ = this.position.z;
     const yawRate =
-      this.activeBossSkill === 'energy_wave'
-        ? 11.0
+      this.activeBossSkill === 'energy_wave' ||
+      this.activeBossSkill === 'mini_blood_wave' ||
+      this.activeBossSkill === 'lord_crimson_wave' ||
+      this.activeBossSkill === 'lord_cataclysm_cross'
+        ? 11.5
         : isPatrolling
           ? 4.2
           : 8.5;
@@ -1848,6 +2234,10 @@ export class DemonMonster {
 
     if (this.isPharaohFloorBounded) {
       if (this.clampToPharaohFloorBounds()) {
+        patrolDeflected = true;
+      }
+    } else if (this.isDemonDungeonBounded) {
+      if (this.clampToDemonDungeonBounds()) {
         patrolDeflected = true;
       }
     } else {
@@ -1990,13 +2380,30 @@ export class DemonMonster {
     let targetStrikeShader = 0;
     let targetHitRecoilShader = 0;
 
+    const isWaveCastActive =
+      this.activeBossSkill === 'energy_wave' ||
+      this.activeBossSkill === 'mini_blood_wave' ||
+      this.activeBossSkill === 'lord_crimson_wave';
+    const isSlamOrCrossActive =
+      this.bossSlamMode ||
+      this.activeBossSkill === 'aoe_slam' ||
+      this.activeBossSkill === 'mini_quake_slam' ||
+      this.activeBossSkill === 'lord_hellfire_slam' ||
+      this.activeBossSkill === 'lord_cataclysm_cross';
+    const isSpinSlashActive =
+      !isRanged &&
+      this.activeBossSkill === 'none' &&
+      !this.bossSlamMode &&
+      this.attackStyleNum === 1;
+    const shaderAttackStyle = isWaveCastActive ? 3 : isSlamOrCrossActive ? 2 : isSpinSlashActive ? 1 : 0;
+
     if (isWindup) {
       const k = THREE.MathUtils.clamp(this.stateTimer / windupDur, 0, 1);
       const easeWindup = smoothstep01(0, 0.9, k);
       targetWindupShader = easeWindup;
 
       const isRight = this.attackSwingHand === 'right';
-      const slam = this.bossSlamMode;
+      const slam = isSlamOrCrossActive;
 
       windupOpacity = (0.28 + 0.52 * k) * (0.85 + 0.15 * Math.sin(this.animTime * 14));
       windupScale = 1.08 - 0.16 * easeWindup;
@@ -2009,19 +2416,27 @@ export class DemonMonster {
         }
         chargeOrbVisible = true;
         chargeOrbScale = 0.25 + 0.85 * smoothstep01(0.05, 0.92, k);
+      } else if (isSpinSlashActive) {
+        // Coil hips & shoulders sideways with low stance before 360° whirlwind slash
+        groundPosY = -this.stats.targetHeight * 0.05 * easeWindup;
+        groundPosZ = -0.26 * easeWindup;
+        groundRotY = (isRight ? -0.82 : 0.82) * easeWindup;
+        centerRotX = 0.08 * easeWindup;
       } else if (arch === 'quadruped_heavy' || (arch === 'biped_colossus' && slam) || slam) {
-        groundRotX = -0.12 * easeWindup;
-        targetHoverY += (this.isBoss ? 0.22 : 0.14) * easeWindup;
-        groundPosZ = -0.22 * easeWindup;
+        groundRotX = -0.14 * easeWindup;
+        targetHoverY += (this.isBoss ? 0.28 : 0.16) * easeWindup;
+        groundPosZ = -0.26 * easeWindup;
       } else if (arch === 'flyer') {
         targetHoverY += 0.36 * easeWindup;
         groundPosZ = -0.24 * easeWindup;
       } else if (arch === 'arachnid' || arch === 'serpent') {
         groundPosZ = -0.22 * easeWindup;
       } else {
-        groundPosY = -this.stats.targetHeight * 0.04 * easeWindup;
-        groundPosZ = -0.2 * easeWindup;
-        centerRotY = (isRight ? -0.14 : 0.14) * easeWindup;
+        groundPosY = -this.stats.targetHeight * 0.045 * easeWindup;
+        groundPosZ = -0.24 * easeWindup;
+        groundRotY = (isRight ? -0.36 : 0.36) * easeWindup;
+        centerRotY = (isRight ? -0.22 : 0.22) * easeWindup;
+        centerRotZ = (isRight ? -0.05 : 0.05) * easeWindup;
       }
     } else if (isAttack) {
       const p = THREE.MathUtils.clamp(this.stateTimer / attackDur, 0, 1);
@@ -2033,7 +2448,7 @@ export class DemonMonster {
       targetStrikeShader = strike;
 
       const isRight = this.attackSwingHand === 'right';
-      const slam = this.bossSlamMode;
+      const slam = isSlamOrCrossActive;
 
       if (isRanged) {
         const releasePulse = Math.sin(Math.min(p * 2.1, 1) * Math.PI);
@@ -2048,31 +2463,59 @@ export class DemonMonster {
           burstOpacity = (1 - bt) * 0.85;
           burstScale = 0.7 + bt * (this.isBoss ? 4.2 : 2.1);
         }
+      } else if (isSpinSlashActive) {
+        // Full 360-degree spinning sword cleave with step-in momentum and crisp follow-through
+        const spinEase = smoothstep01(0.02, 0.82, p);
+        const dirSign = isRight ? 1 : -1;
+        groundPosZ = (this.isBoss ? 0.68 : 0.52) * Math.sin(Math.min(1, p * 1.15) * Math.PI);
+        groundRotY = dirSign * (-0.82 + spinEase * Math.PI * 2.0);
+        centerRotX = 0.14 * Math.sin(p * Math.PI);
+        centerRotZ = dirSign * 0.08 * Math.sin(p * Math.PI);
+
+        if (p < 0.86) {
+          const localT = p / 0.86;
+          swipeOpacity = Math.sin(localT * Math.PI) * 0.96;
+          swipeProgress = localT;
+          this.swipeArcMesh.scale.setScalar(1.22);
+          this.swipeArcMesh.rotation.set(
+            Math.PI * 0.5,
+            dirSign * (-0.12 + localT * Math.PI * 1.85),
+            0.14 * dirSign,
+          );
+        }
       } else {
-        const lungeDist = this.isBoss ? (slam ? 0.72 : 0.58) : 0.48;
+        const lungeDist = this.isBoss ? (slam ? 0.8 : 0.68) : 0.52;
         groundPosZ = lungeDist * strike;
-        centerRotX = (slam ? 0.16 : 0.12) * strike;
-        centerRotY = (slam ? 0 : isRight ? 0.16 : -0.16) * strike;
+        centerRotX = (slam ? 0.2 : 0.14) * strike;
+        groundRotY = (slam ? 0 : isRight ? 0.42 : -0.42) * strike;
+        centerRotY = (slam ? 0 : isRight ? 0.26 : -0.26) * strike;
+        centerRotZ = (slam ? 0 : isRight ? 0.06 : -0.06) * strike;
 
         if (arch === 'flyer') {
           targetHoverY -= 0.24 * strike;
         } else if (slam || arch === 'quadruped_heavy' || arch === 'biped_colossus') {
-          groundRotX = 0.12 * strike;
+          groundRotX = 0.14 * strike;
           if (p > 0.22 && p < 0.8) {
             const bt = (p - 0.22) / 0.58;
-            burstOpacity = (1 - bt) * (slam ? 0.92 : 0.65);
-            burstScale = 0.75 + bt * (this.isBoss ? 5.2 : 2.6);
+            burstOpacity = (1 - bt) * (slam ? 0.94 : 0.68);
+            burstScale = 0.75 + bt * (this.isBoss ? 5.6 : 2.8);
           }
         }
 
-        if (p < 0.78) {
-          const localT = p / 0.78;
+        if (p < 0.8) {
+          const localT = p / 0.8;
           const arc = Math.sin(localT * Math.PI);
-          swipeOpacity = arc * 0.94;
+          swipeOpacity = arc * 0.95;
           swipeProgress = localT;
 
-          this.swipeArcMesh.scale.setScalar(1);
-          if (slam || arch === 'quadruped_heavy' || arch === 'biped_colossus') {
+          this.swipeArcMesh.scale.setScalar(slam ? 1.12 : 1.04);
+          if (slam) {
+            this.swipeArcMesh.rotation.set(
+              Math.PI * 0.46,
+              isRight ? -0.34 : 0.34,
+              isRight ? -1.18 : 1.18,
+            );
+          } else if (arch === 'quadruped_heavy' || arch === 'biped_colossus') {
             this.swipeArcMesh.rotation.set(
               Math.PI * 0.48,
               isRight ? -0.42 : 0.42,
@@ -2087,8 +2530,8 @@ export class DemonMonster {
           } else {
             this.swipeArcMesh.rotation.set(
               Math.PI * 0.48,
-              isRight ? -0.36 : 0.36,
-              isRight ? -0.14 : 0.14,
+              isRight ? -0.44 : 0.44,
+              isRight ? -0.28 : 0.28,
             );
             if (!isRight) {
               this.swipeArcMesh.rotation.z += Math.PI;
@@ -2112,9 +2555,145 @@ export class DemonMonster {
       this.animUniforms.uWalkAmp.value = this.walkAmp;
       this.animUniforms.uWindupAmt.value = this.windupAnim;
       this.animUniforms.uStrikeAmt.value = this.strikeAnim;
-      this.animUniforms.uSlamMode.value = this.bossSlamMode ? 1 : 0;
+      this.animUniforms.uSlamMode.value = isSlamOrCrossActive ? 1 : 0;
       this.animUniforms.uSwingSide.value = this.attackSwingHand === 'right' ? 1 : -1;
       this.animUniforms.uHitRecoil.value = this.hitRecoilAnim;
+      this.animUniforms.uAttackStyle.value = shaderAttackStyle;
+    }
+
+    if (!this.mixer && this.autoRig) {
+      const rig = this.autoRig;
+      const swingSide = this.attackSwingHand === 'right' ? 1 : -1;
+      const walkSwing = Math.sin(this.gaitPhase) * 0.52 * this.walkAmp;
+      const idleBreath = Math.sin(this.animTime * 2.2) * (1 - this.walkAmp * 0.65);
+      const idleSway = Math.sin(this.animTime * 1.15) * (1 - this.walkAmp * 0.7);
+      const applyRot = (obj: THREE.Object3D | undefined, rx: number, ry: number, rz: number) => {
+        if (!obj) return;
+        const base = rig.baseRot.get(obj);
+        if (!base) return;
+        obj.rotation.x = THREE.MathUtils.damp(obj.rotation.x, base.x + rx, 14, dt);
+        obj.rotation.y = THREE.MathUtils.damp(obj.rotation.y, base.y + ry, 14, dt);
+        obj.rotation.z = THREE.MathUtils.damp(obj.rotation.z, base.z + rz, 14, dt);
+      };
+      const isWaveCast =
+        this.activeBossSkill === 'energy_wave' ||
+        this.activeBossSkill === 'mini_blood_wave' ||
+        this.activeBossSkill === 'lord_crimson_wave';
+      const isCrossOrSlam =
+        this.bossSlamMode ||
+        this.activeBossSkill === 'aoe_slam' ||
+        this.activeBossSkill === 'mini_quake_slam' ||
+        this.activeBossSkill === 'lord_hellfire_slam' ||
+        this.activeBossSkill === 'lord_cataclysm_cross';
+
+      const isSpinPose = isSpinSlashActive;
+      const attackPull = isCrossOrSlam
+        ? this.windupAnim * -1.42 + this.strikeAnim * 1.68
+        : isSpinPose
+          ? this.windupAnim * -0.42 + this.strikeAnim * 0.25
+          : isWaveCast
+            ? this.windupAnim * -1.05 + this.strikeAnim * 1.48
+            : this.windupAnim * -1.18 + this.strikeAnim * 1.46;
+      const hipCrouchDrop = isCrossOrSlam
+        ? this.windupAnim * -0.095 + this.strikeAnim * -0.045
+        : isSpinPose
+          ? this.windupAnim * -0.08 + this.strikeAnim * -0.04
+          : this.windupAnim * -0.055;
+      applyRot(
+        rig.hips,
+        0.1 * this.walkAmp +
+          idleBreath * 0.025 +
+          this.windupAnim * (isCrossOrSlam ? -0.26 : isSpinPose ? 0.14 : -0.18) +
+          this.strikeAnim * (isCrossOrSlam ? 0.34 : isSpinPose ? 0.22 : 0.26) -
+          this.hitRecoilAnim * 0.18,
+        idleSway * 0.05 +
+          this.windupAnim * (isCrossOrSlam ? 0 : isSpinPose ? -0.62 * swingSide : -0.28 * swingSide) +
+          this.strikeAnim * (isCrossOrSlam ? 0 : isSpinPose ? 0.68 * swingSide : 0.38 * swingSide),
+        Math.sin(this.gaitPhase) * 0.052 * this.walkAmp + idleSway * 0.028,
+      );
+      if (rig.hips) {
+        const bp = rig.basePos.get(rig.hips);
+        if (bp) {
+          const bob =
+            Math.abs(Math.sin(this.gaitPhase)) * 0.036 * this.walkAmp +
+            idleBreath * 0.012 +
+            hipCrouchDrop;
+          rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, bp.y + bob, 14, dt);
+        }
+      }
+      applyRot(
+        rig.head,
+        -0.04 * this.walkAmp + idleBreath * 0.03 + this.windupAnim * (isCrossOrSlam ? -0.18 : 0.06) + this.strikeAnim * 0.12,
+        this.windupAnim * -0.16 * swingSide + this.strikeAnim * 0.2 * swingSide,
+        0,
+      );
+      applyRot(rig.legL, walkSwing + this.windupAnim * (isCrossOrSlam ? -0.22 : -0.08) + this.strikeAnim * 0.16, 0, 0);
+      applyRot(rig.legR, -walkSwing + this.windupAnim * (isCrossOrSlam ? 0.24 : 0.1) + this.strikeAnim * -0.18, 0, 0);
+      applyRot(
+        rig.armL,
+        -walkSwing * 0.72 +
+          (isCrossOrSlam
+            ? attackPull
+            : isSpinPose
+              ? this.windupAnim * -0.25 + this.strikeAnim * 0.2
+              : isWaveCast
+                ? this.windupAnim * -0.45 + this.strikeAnim * 0.32
+                : swingSide < 0
+                  ? attackPull
+                  : this.windupAnim * -0.35 + this.strikeAnim * 0.25),
+        isCrossOrSlam ? this.windupAnim * 0.22 - this.strikeAnim * 0.18 : 0,
+        isCrossOrSlam
+          ? -0.18 * this.windupAnim + 0.12 * this.strikeAnim
+          : isSpinPose
+            ? -0.82 * (this.windupAnim + this.strikeAnim)
+            : -0.06 - idleBreath * 0.025,
+      );
+      applyRot(
+        rig.armR,
+        walkSwing * 0.72 +
+          (isCrossOrSlam
+            ? attackPull
+            : isSpinPose
+              ? this.windupAnim * -0.25 + this.strikeAnim * 0.22
+              : isWaveCast
+                ? this.windupAnim * -1.15 + this.strikeAnim * 1.52
+                : swingSide > 0
+                  ? attackPull
+                  : this.windupAnim * -0.35 + this.strikeAnim * 0.25),
+        isCrossOrSlam
+          ? -this.windupAnim * 0.22 + this.strikeAnim * 0.18
+          : isSpinPose
+            ? -0.42 * this.windupAnim + 0.56 * this.strikeAnim
+            : isWaveCast
+              ? this.windupAnim * -0.24 + this.strikeAnim * 0.22
+              : 0,
+        isCrossOrSlam
+          ? 0.18 * this.windupAnim - 0.12 * this.strikeAnim
+          : isSpinPose
+            ? 0.92 * (this.windupAnim + this.strikeAnim)
+            : 0.06 + idleBreath * 0.025,
+      );
+      applyRot(
+        rig.weapon,
+        isCrossOrSlam
+          ? this.windupAnim * -0.92 + this.strikeAnim * 1.55
+          : isSpinPose
+            ? this.windupAnim * -0.18 + this.strikeAnim * 0.15
+            : isWaveCast
+              ? this.windupAnim * -0.78 + this.strikeAnim * 1.28
+              : this.windupAnim * -0.72 + this.strikeAnim * 1.38,
+        isSpinPose ? this.strikeAnim * 0.65 * swingSide : this.strikeAnim * 0.22 * swingSide,
+        this.windupAnim * -0.2 * swingSide + this.strikeAnim * 0.22 * swingSide,
+      );
+      applyRot(rig.wings, 0.08 * this.walkAmp + this.windupAnim * -0.18, Math.sin(this.animTime * (4.6 + this.walkAmp * 2.5)) * 0.34, 0);
+      applyRot(rig.tail, 0.04, Math.sin(this.animTime * 2.6 + this.gaitPhase * 0.5) * 0.28, 0);
+    }
+
+    // Smoothly wrap spin-slash yaw back into [-PI, PI] when returning to idle/chase so bosses never unwind backwards
+    if (!isAttack && !isWindup && Math.abs(this.groundPivot.rotation.y) > Math.PI) {
+      let wrapped = (this.groundPivot.rotation.y + Math.PI) % (Math.PI * 2);
+      if (wrapped < 0) wrapped += Math.PI * 2;
+      this.groundPivot.rotation.y = wrapped - Math.PI;
     }
 
     // Apply smooth damped rigid transforms across pivots
@@ -2123,7 +2702,7 @@ export class DemonMonster {
     this.groundPivot.position.y = THREE.MathUtils.damp(this.groundPivot.position.y, groundPosY, 13, dt);
     this.groundPivot.position.z = THREE.MathUtils.damp(this.groundPivot.position.z, groundPosZ, 15, dt);
     this.groundPivot.rotation.x = THREE.MathUtils.damp(this.groundPivot.rotation.x, groundRotX, 13, dt);
-    this.groundPivot.rotation.y = THREE.MathUtils.damp(this.groundPivot.rotation.y, groundRotY, 13, dt);
+    this.groundPivot.rotation.y = THREE.MathUtils.damp(this.groundPivot.rotation.y, groundRotY, isSpinSlashActive && isAttack ? 22 : 13, dt);
     this.groundPivot.rotation.z = THREE.MathUtils.damp(this.groundPivot.rotation.z, groundRotZ, 13, dt);
 
     this.centerPivot.rotation.x = THREE.MathUtils.damp(this.centerPivot.rotation.x, centerRotX, 14, dt);
@@ -2158,41 +2737,79 @@ export class DemonMonster {
     }
 
     // Update Ranged Charge Orb (uniform sphere scale)
-    this.chargeOrbGroup.visible = chargeOrbVisible || this.activeBossSkill === 'energy_wave';
+    const isAnyWaveSkill =
+      this.activeBossSkill === 'energy_wave' ||
+      this.activeBossSkill === 'mini_blood_wave' ||
+      this.activeBossSkill === 'lord_crimson_wave';
+    const isAnySlamSkill =
+      this.activeBossSkill === 'aoe_slam' ||
+      this.activeBossSkill === 'mini_quake_slam' ||
+      this.activeBossSkill === 'lord_hellfire_slam';
+    const isAnyCrossSkill = this.activeBossSkill === 'lord_cataclysm_cross';
+
+    this.chargeOrbGroup.visible = chargeOrbVisible || isAnyWaveSkill;
     if (this.chargeOrbGroup.visible) {
       const s =
-        this.activeBossSkill === 'energy_wave'
+        isAnyWaveSkill
           ? isWindup
-            ? 0.45 + 1.15 * smoothstep01(0, windupDur, this.stateTimer)
-            : 1.5 * Math.max(0, 1 - this.stateTimer / Math.max(0.2, attackDur * 0.45))
+            ? 0.45 + 1.25 * smoothstep01(0, windupDur, this.stateTimer)
+            : 1.55 * Math.max(0, 1 - this.stateTimer / Math.max(0.2, attackDur * 0.45))
           : chargeOrbScale;
       this.chargeOrbGroup.scale.setScalar(Math.max(0.01, s));
       const pulse = 0.8 + 0.25 * Math.sin(this.animTime * 22);
       this.chargeHaloMat.opacity = 0.55 * pulse;
     }
 
-    // Update Lv.60 Pharaoh Boss Skill 1 & Skill 2 Floor Telegraphs
+    // Update Boss Skill Floor Telegraphs (Slam Ring + Wave Lane + Final Boss 4-Way Cross)
     if (this.bossSlamTelegraphMesh && this.bossSlamTelegraphMat) {
-      if (isWindup && this.activeBossSkill === 'aoe_slam') {
+      if (isWindup && isAnySlamSkill) {
         const k = THREE.MathUtils.clamp(this.stateTimer / Math.max(0.1, windupDur), 0, 1);
         this.bossSlamTelegraphMesh.visible = true;
         this.bossSlamTelegraphMesh.scale.setScalar(0.32 + 0.68 * smoothstep01(0, 0.92, k));
-        this.bossSlamTelegraphMat.opacity = 0.28 + 0.48 * Math.abs(Math.sin(this.animTime * 10));
+        this.bossSlamTelegraphMat.opacity = 0.3 + 0.46 * Math.abs(Math.sin(this.animTime * 11));
+        if (this.bossSlamBorderMesh && this.bossSlamBorderMat) {
+          this.bossSlamBorderMesh.visible = true;
+          this.bossSlamBorderMat.opacity = 0.45 + 0.5 * Math.abs(Math.sin(this.animTime * 14));
+        }
       } else {
         this.bossSlamTelegraphMesh.visible = false;
         this.bossSlamTelegraphMat.opacity = 0;
+        if (this.bossSlamBorderMesh && this.bossSlamBorderMat) {
+          this.bossSlamBorderMesh.visible = false;
+          this.bossSlamBorderMat.opacity = 0;
+        }
       }
     }
 
     if (this.bossWaveTelegraphMesh && this.bossWaveTelegraphMat) {
-      if (isWindup && this.activeBossSkill === 'energy_wave') {
+      if (isWindup && isAnyWaveSkill) {
         const k = THREE.MathUtils.clamp(this.stateTimer / Math.max(0.1, windupDur), 0, 1);
         this.bossWaveTelegraphMesh.visible = true;
-        this.bossWaveTelegraphMesh.scale.set(0.85 + 0.2 * k, 1, 0.25 + 0.75 * smoothstep01(0, 0.75, k));
-        this.bossWaveTelegraphMat.opacity = 0.26 + 0.44 * Math.abs(Math.sin(this.animTime * 13));
+        this.bossWaveTelegraphMesh.rotation.y = this.lockedSkillYaw - this.yaw;
+        this.bossWaveTelegraphMesh.scale.set(0.85 + 0.18 * k, 1, 0.25 + 0.75 * smoothstep01(0, 0.75, k));
+        this.bossWaveTelegraphMat.opacity = 0.28 + 0.46 * Math.abs(Math.sin(this.animTime * 13));
       } else {
         this.bossWaveTelegraphMesh.visible = false;
         this.bossWaveTelegraphMat.opacity = 0;
+      }
+    }
+
+    if (this.bossCrossTelegraphGroup) {
+      if (isWindup && isAnyCrossSkill) {
+        const k = THREE.MathUtils.clamp(this.stateTimer / Math.max(0.1, windupDur), 0, 1);
+        this.bossCrossTelegraphGroup.visible = true;
+        this.bossCrossTelegraphGroup.rotation.y = this.lockedSkillYaw - this.yaw;
+        const pulse = 0.5 + 0.5 * Math.abs(Math.sin(this.animTime * (10 + k * 10)));
+        const scaleGrow = 0.35 + 0.65 * smoothstep01(0, 0.72, k);
+        this.bossCrossTelegraphGroup.scale.set(scaleGrow, 1, scaleGrow);
+        if (this.bossCrossTelegraphMats[0]) this.bossCrossTelegraphMats[0].opacity = 0.24 + 0.38 * pulse;
+        if (this.bossCrossTelegraphMats[1]) this.bossCrossTelegraphMats[1].opacity = 0.4 + 0.48 * pulse;
+        if (this.bossCrossTelegraphMats[2]) this.bossCrossTelegraphMats[2].opacity = 0.5 + 0.42 * k;
+      } else {
+        this.bossCrossTelegraphGroup.visible = false;
+        for (let i = 0; i < this.bossCrossTelegraphMats.length; i++) {
+          this.bossCrossTelegraphMats[i].opacity = 0;
+        }
       }
     }
   }
@@ -2204,6 +2821,7 @@ export class DemonMonster {
     }
     this.mixer = null;
     this.mixerRoot = null;
+    this.autoRig = null;
     this.clipActions = {};
     if (this.glbReadyUnsub) {
       this.glbReadyUnsub();

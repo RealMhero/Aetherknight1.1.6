@@ -1,4 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import {
+  ASSASSIN_EQUIP_SHEET_URL,
+  ASSASSIN_SKILL_SHEET_URL,
+  ASSASSIN_WOLF_SKILL_SHEET_URL,
+} from '../config/assetManifest';
 import type { ArmorSetTier } from '../game/progression';
 
 export const DUAL_SWORDS_SKILL_SHEET_URL =
@@ -14,7 +19,7 @@ export const ELF_SET_SHEET_URLS: Record<ArmorSetTier, string> = {
 export const BOW_ICONS_SHEET_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgSNA6LKNEEQpIXPsouE3VSsS8_MuXeL_RO_R4y-rJn8T9Jq6btLUR2lFlA634aRtEn2ZhUq7uvOkKN0Oa8aJSRNrJBu4rPCnvPN_I4XU5X9YJvvUd3XT9SCzLibGsfa2a3hUX385GP0-n23s28o9CKNyyJYjSFEGiDKfgrhVp9bNvgoXd5CN3ZMtwnGYiQ/s2496/3756.png';
 export const ELF_BOW_SKILL_SHEET_URL =
-  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEj596PkRM3xQ0EP8sZRenC9263d2y-Z9RcLZGZn3YBCVkiEdwsaAqTZZ3pnL4jShL1SwqkSX-ooT4VPSUHdyMCbqo4btL_D7uLQsX-XAt1bjnkwr5rF5jMGVvHvf3c4zNoZp8Y90CN0edLAcsEVkDo2YglxqPGwp4DEhyFq_kfqHj3DaAuFDcJ1dtNtcWfv/s1344/4448.png';
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhpRTU7w5Zf_FYNmGQ6ftC3GRRfwWMFL8u470RpyxvutyUfNEKN6aSnNEnGisWeqFG8Af-2pWKWMQSYrSU_KYFu_TE3GB_HU2EXQJs4nKbvquNTQOP0gswkHnxZoM6X3Kr1Tj8Q55DrVRlI9RJ6gHexu6dpm3R6r_v7k3M_9IbFAhjQ775TdUA1gAA6mW2M/s2048/5158.png';
 export const SERAPH_SKILL_SHEET_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhWk87ASOixrvwB63mHoH5RxNVFu0l-bEpuuvnIFfRBCoJAtBLVnl3kpvyYPOY10g1mN5wruRIBQXxyowkEb8N8X7TKj_auKA1y4KOwJ-ALTmc1CQKw9tH_977vtTf09eb35h4fPCy-JN6Cm651o_c8MlEWC9QlVsvXJMsEP3IboKfU24Mu7KtnmWU_RbR9/s2304/4453.png';
 export const MAGE_ORB_SKILL_SHEET_URL =
@@ -30,7 +35,7 @@ export const MAGE_SET_SHEET_URLS: Record<ArmorSetTier, string> = {
   lv50: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhirbWXnlWVFys4VUQZHGbehJaB4qMptLgBOrwh4R1pBNtgnLoncA5cWiIo37p4EBmkPII8Cijjcs6-Co5CQ-TeYg7gAi77JCBbKAzQnCPsqUd9G2Mtryv0-W7TUcCaNoE8Cmm23N_F12YCW3er-CKZtrba6iuPKgqtqQ7KMgA0gUSCEv24VoMJQw-5y0HZ/s2048/4789.png',
 };
 
-export type SheetBackgroundMode = 'dark' | 'light';
+export type SheetBackgroundMode = 'dark' | 'light' | 'alpha';
 
 export interface SpriteIconSpec {
   sheetUrl: string;
@@ -80,6 +85,9 @@ function isBackgroundPixel(
   mode: SheetBackgroundMode,
 ): { bg: boolean; softFactor: number } {
   if (a <= 12) return { bg: true, softFactor: 0 };
+  if (mode === 'alpha') {
+    return { bg: false, softFactor: 1 };
+  }
   if (mode === 'dark') {
     const maxCh = Math.max(r, g, b);
     const luma = 0.299 * r + 0.587 * g + 0.114 * b;
@@ -418,6 +426,46 @@ export function getMageSeraphSkillIconSpec(slotIndex: number): SpriteIconSpec {
   return getMageOrbSkillIconSpec(MAGE_SERAPH_ICON_MAP[clamped] ?? 8);
 }
 
+const ASSASSIN_SKILL_COL_X_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0.0669, 0.2866],
+  [0.3906, 0.6104],
+  [0.7139, 0.9331],
+];
+
+const ASSASSIN_SKILL_ROW_Y_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0.0679, 0.2881],
+  [0.3916, 0.6118],
+  [0.7148, 0.9346],
+];
+
+export function getAssassinSkillIconSpec(slotIndex: number): SpriteIconSpec {
+  const clamped = Math.max(0, Math.min(8, Math.floor(slotIndex)));
+  return {
+    sheetUrl: ASSASSIN_SKILL_SHEET_URL,
+    cols: 3,
+    rows: 3,
+    index: clamped,
+    bgMode: 'alpha',
+    padRatio: 0,
+    insetCropRatio: 0.02,
+    colXRanges: ASSASSIN_SKILL_COL_X_RANGES,
+    rowYRanges: ASSASSIN_SKILL_ROW_Y_RANGES,
+  };
+}
+
+export function getAssassinWolfSkillIconSpec(slotIndex: number): SpriteIconSpec {
+  const clamped = Math.max(0, Math.min(3, Math.floor(slotIndex)));
+  return {
+    sheetUrl: ASSASSIN_WOLF_SKILL_SHEET_URL,
+    cols: 2,
+    rows: 2,
+    index: clamped,
+    bgMode: 'dark',
+    padRatio: 0.02,
+    insetCropRatio: 0.04,
+  };
+}
+
 const ELF_PIECE_INDEX: Record<'helm' | 'armor' | 'arms' | 'boots', number> = {
   helm: 0,
   armor: 1,
@@ -532,15 +580,61 @@ export function getOrbIconSpec(tier: ArmorSetTier): SpriteIconSpec {
   };
 }
 
+const ASSASSIN_PIECE_ROW: Record<'helm' | 'armor' | 'arms' | 'boots' | 'dagger', number> = {
+  helm: 0,
+  armor: 1,
+  arms: 2,
+  boots: 3,
+  dagger: 4,
+};
+
+const ASSASSIN_EQUIP_COL_X_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0.0186, 0.1631],
+  [0.1826, 0.3271],
+  [0.3457, 0.4912],
+  [0.5049, 0.6602],
+  [0.6670, 0.8242],
+  [0.8281, 0.9902],
+];
+
+const ASSASSIN_EQUIP_ROW_Y_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0.0488, 0.2109],
+  [0.2349, 0.3965],
+  [0.4204, 0.5820],
+  [0.6060, 0.7676],
+  [0.7915, 0.9531],
+];
+
+export function getAssassinPieceIconSpec(
+  piece: 'helm' | 'armor' | 'arms' | 'boots' | 'dagger',
+  tier: ArmorSetTier,
+): SpriteIconSpec {
+  const row = ASSASSIN_PIECE_ROW[piece] ?? 1;
+  const col = TIER_TO_INDEX[tier] ?? 0;
+  return {
+    sheetUrl: ASSASSIN_EQUIP_SHEET_URL,
+    cols: 6,
+    rows: 5,
+    index: row * 6 + col,
+    bgMode: 'alpha',
+    padRatio: 0.02,
+    colXRanges: ASSASSIN_EQUIP_COL_X_RANGES,
+    rowYRanges: ASSASSIN_EQUIP_ROW_Y_RANGES,
+  };
+}
+
 export function preloadCustomIconSheets(): void {
   void sliceAndCleanSheet(getDualSwordSkillIconSpec(0)).catch(() => {});
   void sliceAndCleanSheet(getElfBowSkillIconSpec(0)).catch(() => {});
   void sliceAndCleanSheet(getSeraphSkillIconSpec(0)).catch(() => {});
   void sliceAndCleanSheet(getMageOrbSkillIconSpec(0)).catch(() => {});
+  void sliceAndCleanSheet(getAssassinSkillIconSpec(0)).catch(() => {});
+  void sliceAndCleanSheet(getAssassinWolfSkillIconSpec(0)).catch(() => {});
   for (const tier of ['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'] as const) {
     void sliceAndCleanSheet(getElfPieceIconSpec('armor', tier)).catch(() => {});
     void sliceAndCleanSheet(getMagePieceIconSpec('armor', tier)).catch(() => {});
   }
+  void sliceAndCleanSheet(getAssassinPieceIconSpec('armor', 'lv1')).catch(() => {});
   void sliceAndCleanSheet(getBowIconSpec('lv1')).catch(() => {});
   void sliceAndCleanSheet(getOrbIconSpec('lv1')).catch(() => {});
 }

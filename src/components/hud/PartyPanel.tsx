@@ -1,9 +1,27 @@
-import React from 'react';
-import { Check, Crown, LogOut, Shield, Swords, UserMinus, Users, X } from 'lucide-react';
-import type { PartyState, PendingInvite, RemotePlayerSummary } from '../../shared/multiplayer';
+import React, { useEffect, useState } from 'react';
+import {
+  ArrowLeftRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Crown,
+  LogOut,
+  Shield,
+  Swords,
+  UserMinus,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  PARTY_MAX_MEMBERS,
+  type PartyState,
+  type PendingInvite,
+  type RemotePlayerSummary,
+} from '../../shared/multiplayer';
 
 export interface PartyPanelProps {
   party: PartyState | null;
+  selfId?: string | null;
   selfName: string;
   pendingInvites: PendingInvite[];
   socialToast: { id: number; ok: boolean; text: string } | null;
@@ -18,6 +36,7 @@ export interface PartyPanelProps {
 export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
   ({
     party,
+    selfId,
     selfName,
     pendingInvites,
     socialToast,
@@ -28,9 +47,28 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
     onRespondInvite,
     onlinePlayers,
   }) => {
+    const [collapsed, setCollapsed] = useState(false);
+    const [nowMs, setNowMs] = useState(() => Date.now());
+    const hasOfflineMember = Boolean(party?.members.some((m) => !m.online && m.disconnectKickAt));
+
+    useEffect(() => {
+      if (!hasOfflineMember) return;
+      setNowMs(Date.now());
+      const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+      return () => window.clearInterval(id);
+    }, [hasOfflineMember]);
+
+    const formatOfflineCountdown = (kickAt?: number): string => {
+      if (!kickAt) return 'ออฟไลน์';
+      const remSec = Math.max(0, Math.ceil((kickAt - nowMs) / 1000));
+      const mm = Math.floor(remSec / 60);
+      const ss = remSec % 60;
+      return `ออฟไลน์ ${mm}:${ss.toString().padStart(2, '0')}`;
+    };
+
     const selfLeader = Boolean(
       party &&
-        party.members.some((m) => m.name === selfName && m.isLeader),
+        party.members.some((m) => ((selfId && m.id === selfId) || m.name === selfName) && m.isLeader),
     );
 
     return (
@@ -62,13 +100,17 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
                   ? 'คำท้าดวล PVP'
                   : inv.kind === 'guild'
                     ? 'คำเชิญเข้ากิลด์'
-                    : 'คำเชิญเข้าปาร์ตี้';
+                    : inv.kind === 'trade'
+                      ? 'คำขอเทรดไอเทม'
+                      : 'คำเชิญเข้าปาร์ตี้';
               const accent =
                 inv.kind === 'pvp'
                   ? 'border-rose-400/85 bg-stone-950/96'
                   : inv.kind === 'guild'
                     ? 'border-amber-400/85 bg-stone-950/96'
-                    : 'border-sky-400/85 bg-stone-950/96';
+                    : inv.kind === 'trade'
+                      ? 'border-emerald-400/85 bg-stone-950/96'
+                      : 'border-sky-400/85 bg-stone-950/96';
               return (
                 <div
                   key={inv.id}
@@ -79,6 +121,8 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
                       <Swords className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
                     ) : inv.kind === 'guild' ? (
                       <Crown className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                    ) : inv.kind === 'trade' ? (
+                      <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
                     ) : (
                       <Users className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
                     )}
@@ -92,7 +136,9 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
                       ? 'ท้าคุณประลอง PVP 1v1 (หากกดยืนยัน จะนับถอยหลัง 3 วินาทีเพื่อเตรียมตัวก่อนเริ่มสู้)'
                       : inv.kind === 'guild'
                         ? `เชิญคุณเข้าร่วมกิลด์ "${inv.guildName ?? ''}"`
-                        : 'เชิญคุณเข้าร่วมปาร์ตี้'}
+                        : inv.kind === 'trade'
+                          ? 'ขอแลกเปลี่ยนไอเทม/เงินกับคุณ'
+                          : 'เชิญคุณเข้าร่วมปาร์ตี้'}
                   </p>
                   <div className="mt-2 flex items-center justify-end gap-2">
                     <button
@@ -118,95 +164,138 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
           </div>
         )}
 
-        {/* Party Members Side Panel UI (displayed cleanly below top-left status area) */}
+        {/* Compact Collapsible Party Members Side Panel UI */}
         {party && party.members.length > 0 && (
           <div
-            className="pointer-events-auto mt-1 flex w-full flex-col gap-1 rounded-lg border border-sky-400/45 bg-stone-950/88 p-2 text-amber-100 shadow-[0_6px_18px_rgba(0,0,0,0.75)] portrait:max-w-[248px] landscape:max-w-[292px]"
+            className={`pointer-events-auto mt-1 flex flex-col gap-1 rounded-lg border border-sky-400/45 bg-stone-950/88 text-amber-100 shadow-[0_6px_16px_rgba(0,0,0,0.75)] ${
+              collapsed ? 'w-fit px-2 py-1' : 'w-fit min-w-[162px] max-w-[202px] p-1.5'
+            }`}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-1.5 border-b border-sky-400/25 pb-1">
-              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-sky-200">
-                <Shield className="h-3 w-3 text-sky-300" aria-hidden="true" />
-                <span>ปาร์ตี้ ({party.members.length})</span>
-              </span>
-              <div className="flex items-center gap-1">
-                {selfLeader && (
+            <div
+              className={`flex items-center justify-between gap-1.5 ${
+                collapsed ? '' : 'border-b border-sky-400/25 pb-1'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => setCollapsed((v) => !v)}
+                aria-expanded={!collapsed}
+                aria-label={collapsed ? 'เปิดรายชื่อปาร์ตี้' : 'ย่อเก็บปาร์ตี้'}
+                title={collapsed ? 'เปิดรายชื่อปาร์ตี้' : 'ย่อเก็บปาร์ตี้'}
+                className="inline-flex items-center gap-1 rounded px-0.5 text-[9.5px] font-extrabold text-sky-200 hover:text-white"
+              >
+                <Shield className="h-2.5 w-2.5 shrink-0 text-sky-300" aria-hidden="true" />
+                <span>ปาร์ตี้ ({party.members.length}/{PARTY_MAX_MEMBERS})</span>
+                {collapsed ? (
+                  <ChevronDown className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+                ) : (
+                  <ChevronUp className="h-3 w-3 shrink-0 text-sky-300" aria-hidden="true" />
+                )}
+              </button>
+
+              {!collapsed && (
+                <div className="flex items-center gap-1">
+                  {selfLeader && (
+                    <button
+                      type="button"
+                      onClick={onDisbandParty}
+                      title="ยุบปาร์ตี้"
+                      className="rounded border border-rose-400/50 bg-rose-950/75 px-1 py-[1px] text-[8.5px] font-bold text-rose-200 hover:bg-rose-900/80"
+                    >
+                      ยุบ
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={onDisbandParty}
-                    title="ยุบปาร์ตี้"
-                    className="rounded border border-rose-400/50 bg-rose-950/75 px-1.5 py-[1px] text-[9px] font-bold text-rose-200 hover:bg-rose-900/80"
+                    onClick={onLeaveParty}
+                    title="ออกจากปาร์ตี้"
+                    className="inline-flex items-center gap-0.5 rounded border border-amber-400/45 bg-stone-900/90 px-1 py-[1px] text-[8.5px] font-bold text-amber-200 hover:bg-stone-800"
                   >
-                    ยุบ
+                    <LogOut className="h-2 w-2" aria-hidden="true" />
+                    <span>ออก</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onLeaveParty}
-                  title="ออกจากปาร์ตี้"
-                  className="inline-flex items-center gap-0.5 rounded border border-amber-400/45 bg-stone-900/90 px-1.5 py-[1px] text-[9px] font-bold text-amber-200 hover:bg-stone-800"
-                >
-                  <LogOut className="h-2.5 w-2.5" aria-hidden="true" />
-                  <span>ออก</span>
-                </button>
-              </div>
+                </div>
+              )}
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              {party.members.map((m) => {
-                const live = onlinePlayers.find((p) => p.id === m.id);
-                const hp = live ? live.hp : m.hp;
-                const maxHp = Math.max(1, live ? live.maxHp : m.maxHp);
-                const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
-                const isSelf = m.name === selfName;
-                return (
-                  <div
-                    key={m.id}
-                    className="flex flex-col gap-0.5 rounded border border-stone-700/70 bg-stone-900/75 px-1.5 py-1"
-                  >
-                    <div className="flex items-center justify-between gap-1 text-[9.5px] font-bold">
-                      <button
-                        type="button"
-                        disabled={isSelf}
-                        onClick={() => !isSelf && onSelectMember(m.id, m.name)}
-                        className={`flex min-w-0 items-center gap-1 truncate text-left ${
-                          isSelf ? 'text-emerald-200' : 'text-amber-100 hover:text-sky-200'
-                        }`}
-                      >
-                        {m.isLeader && (
-                          <Crown className="h-2.5 w-2.5 shrink-0 text-amber-300" aria-hidden="true" />
-                        )}
-                        <span className="truncate">
-                          {m.name} Lv.{live?.level ?? m.level}
-                        </span>
-                      </button>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <span className="text-[8.5px] tabular-nums text-amber-200/85">
-                          {Math.round(hp)}/{Math.round(maxHp)}
-                        </span>
-                        {selfLeader && !isSelf && (
-                          <button
-                            type="button"
-                            onClick={() => onKickMember(m.id)}
-                            title={`เตะ ${m.name} ออกจากปาร์ตี้`}
-                            aria-label={`เตะ ${m.name}`}
-                            className="rounded p-0.5 text-rose-300/80 hover:bg-rose-500/20 hover:text-rose-200"
-                          >
-                            <UserMinus className="h-2.5 w-2.5" aria-hidden="true" />
-                          </button>
-                        )}
+            {!collapsed && (
+              <div className="flex flex-col gap-1">
+                {party.members.map((m) => {
+                  const isSelf = (selfId ? m.id === selfId : false) || m.name === selfName;
+                  const live = isSelf ? undefined : onlinePlayers.find((p) => p.id === m.id);
+                  const hp = live ? live.hp : m.hp;
+                  const maxHp = Math.max(1, live ? live.maxHp : m.maxHp);
+                  const level = live ? live.level : m.level;
+                  const pct = Math.max(0, Math.min(100, (hp / maxHp) * 100));
+                  const isOffline = !m.online;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col gap-0.5 rounded border px-1.5 py-0.5 ${
+                        isOffline
+                          ? 'border-amber-500/40 bg-stone-950/70 opacity-75'
+                          : 'border-stone-700/70 bg-stone-900/75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[9px] font-bold leading-tight">
+                        <button
+                          type="button"
+                          disabled={isSelf || isOffline}
+                          onClick={() => !isSelf && !isOffline && onSelectMember(m.id, m.name)}
+                          className={`flex min-w-0 items-center gap-0.5 truncate text-left ${
+                            isOffline
+                              ? 'text-stone-300'
+                              : isSelf
+                                ? 'text-emerald-200'
+                                : 'text-amber-100 hover:text-sky-200'
+                          }`}
+                        >
+                          {m.isLeader && (
+                            <Crown className="h-2.5 w-2.5 shrink-0 text-amber-300" aria-hidden="true" />
+                          )}
+                          <span className="truncate">
+                            {m.name} Lv.{level}
+                          </span>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {isOffline ? (
+                            <span className="text-[7.5px] font-extrabold tabular-nums text-amber-300">
+                              {formatOfflineCountdown(m.disconnectKickAt)}
+                            </span>
+                          ) : (
+                            <span className="text-[8px] tabular-nums text-amber-200/85">
+                              {Math.round(hp)}/{Math.round(maxHp)}
+                            </span>
+                          )}
+                          {selfLeader && !isSelf && (
+                            <button
+                              type="button"
+                              onClick={() => onKickMember(m.id)}
+                              title={`เตะ ${m.name} ออกจากปาร์ตี้`}
+                              aria-label={`เตะ ${m.name}`}
+                              className="rounded p-0.5 text-rose-300/80 hover:bg-rose-500/20 hover:text-rose-200"
+                            >
+                              <UserMinus className="h-2.5 w-2.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="h-1 w-full overflow-hidden rounded-full bg-black/80">
+                        <div
+                          className={`h-full rounded-full transition-[width] duration-150 ${
+                            isOffline
+                              ? 'bg-stone-500'
+                              : 'bg-gradient-to-r from-emerald-500 to-lime-300'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
                       </div>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/80">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-lime-300 transition-[width] duration-150"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </>

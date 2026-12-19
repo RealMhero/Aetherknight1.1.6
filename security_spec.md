@@ -45,3 +45,15 @@
     - Operation: `getDocs(collection(db, "users"))` or `getDoc(doc(db, "users", "victim_uid"))` as `"attacker_uid"`.
 12. **Admin Email Spoofing Without Verification (`worldMaps/village_stamina_v1` set)**:
     - Auth: `email: "sova2519@gmail.com"`, `email_verified: false` attempting to overwrite a world map.
+13. **Inventory Overflow / Negative Gold Tampering (`users/{uid}/characters/slot_1` update)**:
+    - Payload: `{ gold: 999999999 }` or `{ hpPotions: -50 }` attempting to bypass integer bounds.
+14. **Save Rollback Attack (`users/{uid}/characters/slot_1` update)**:
+    - Payload: Decrementing `saveRevision` below `existing().saveRevision` to restore pre-trade items.
+15. **Trade Audit Receipt Tampering / Cross-User Read (`/trades/{tradeId}`)**:
+    - Payload: Third-party `get`/`list`/`create` where `request.auth.uid` is neither `partyAUid` nor `partyBUid`, or any `update`/`delete` on an existing receipt.
+
+## 3. Trade & Anti-Rollback Invariants
+- **Numeric Inventory Caps**: All currency, consumable, stone, and material integers on `/users/{userId}/characters/{slotId}` are strictly bounded (`gold <= 10,000,000`, `crystalSeals <= 9,999,999`, stones `<= 99,999`, materials/scrolls `<= 9,999`, potions/cores/gloves `<= 999`, glove durability `<= 100`).
+- **Monotonic Anti-Rollback Revision**: Once `saveRevision` exists on a character slot, updates cannot decrease `saveRevision`.
+- **Immutable Trade Audit Log (`/trades/{tradeId}`)**: Trade receipts require two distinct participant UIDs (`partyAUid != partyBUid`), authenticated caller participation, server timestamp (`createdAt == request.time`), bounded gold/item lists (`<= 12`), and forbid all updates and deletes.
+

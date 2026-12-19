@@ -22,7 +22,10 @@ import {
   computePlayerSaveDigest,
   createCharacterSlot,
   deleteCharacterSlot,
+  deleteGuildInFirebase,
+  leaveGuildInFirebase,
   loadCharacterSlotsWithMeta,
+  loadGuildFromFirebase,
   loadSingleCharacterSlot,
   loadWorldMapForPortal,
   lockCharacterSlotName,
@@ -34,6 +37,8 @@ import {
   releaseGuildNameInFirebase,
   reserveGuildNameInFirebase,
   saveCharacterSlot,
+  saveGuildToFirebase,
+  saveTradeReceipt,
   setActiveCharacterSlot,
   subscribeToRtdbConnection,
   subscribeToWorldMap,
@@ -60,17 +65,24 @@ import { type BagItemId, DEFAULT_INVENTORY } from './game/inventory';
 import {
   type AtmosphereMode,
   type CameraPreset,
+  type AwakenGearResult,
   type ExtractStonesResult,
   FantasyGameEngine,
   type HudSnapshot,
   type UpgradeGearResult,
 } from './game/GameEngine';
 import { playBgm, soundManager } from './game/soundManager';
+import { applyLivePatchReload, startLivePatchWatcher } from './utils/livePatchWatcher';
+import {
+  DEMON_DUNGEON_ENTRANCE_IN_CAVE,
+  DEMON_DUNGEON_MAP_ID,
+} from './game/demonDungeonConfig';
 import {
   ACTIVE_MAP_ID,
   CHARACTER_SLOT_IDS,
   type CharacterClass,
   type CharacterSlotId,
+  DEMON_CAVE_MAP_ID,
   getFallbackWorldMap,
   type PlayerSaveData,
   type PortalDef,
@@ -87,7 +99,8 @@ import {
   savePlayerPreferences,
 } from './game/settings';
 import { RotateCw, Smartphone } from 'lucide-react';
-import type { ChatChannel, ChatMessage, RemotePlayerSummary } from './shared/multiplayer';
+import type { ChatChannel, ChatMessage, GuildState, RemotePlayerSummary } from './shared/multiplayer';
+import type { TradeOfferDraft } from './shared/trade';
 import {
   type ArmorSetTier,
   createInitialPieceCounts,
@@ -97,6 +110,7 @@ import {
   type GearPieceSlot,
   type GearSlotTier,
   type StatKey,
+  TRANSFORM_COOLDOWN_SECONDS,
   type UpgradeStoneType,
 } from './game/progression';
 import type { SkillSlot } from './game/skills';
@@ -166,11 +180,17 @@ const INITIAL_HUD: HudSnapshot = {
   isTransformed: false,
   isTransforming: false,
   transformRemainingSec: 0,
+  transformCooldownSec: 0,
+  transformMaxCooldownSec: TRANSFORM_COOLDOWN_SECONDS,
   transformUnlocked: false,
   transformQuestStatus: 'not_started',
   transformQuestKills: 0,
   isDead: false,
   canRespawn: false,
+  inDungeon: false,
+  dungeonReviveCost: 1000,
+  dungeonRevivesUsed: 0,
+  dungeonMaxRevives: 5,
   coords: { x: 0, z: 12 },
   skillKit: 'normal_sword',
   skillCooldowns: [0, 0, 0, 0],
@@ -185,6 +205,8 @@ const INITIAL_HUD: HudSnapshot = {
   currentMapId: ACTIVE_MAP_ID,
   currentMapName: getFallbackWorldMap(ACTIVE_MAP_ID).name,
   templeFloor: null,
+  demonDungeonHud: null,
+  dungeonWaveBanner: null,
   nearbyPortal: null,
   nearbyBlacksmith: false,
   nearbyShopNpc: false,
@@ -216,6 +238,7 @@ const INITIAL_HUD: HudSnapshot = {
   claimedLevelRewards: [],
   onlineCount: 1,
   wsConnected: false,
+  selfNetId: null,
   selectedPlayerTarget: null,
   onlinePlayers: [],
   party: null,
@@ -236,6 +259,7 @@ const INITIAL_HUD: HudSnapshot = {
     winnerId: null,
     healLocked: false,
   },
+  activeTrade: null,
   directChats: {},
   socialToast: null,
   perf: {
@@ -292,9 +316,14 @@ export function App() {
   const cloudSaveHydratedUidRef = useRef<string | null>(null);
   const cloudLoadSettledUidRef = useRef<string | null>(null);
   const pendingFlushTimerRef = useRef<number | null>(null);
+  const saveInFlightRef = useRef(false);
+  const pendingFlushFollowupRef = useRef(false);
+  const guildPointsSaveTimerRef = useRef<number | null>(null);
   const forceRepatchRef = useRef(false);
   const lastSavedDigestRef = useRef('');
   const lastSaveWriteMsRef = useRef(0);
+  const saveRevisionRef = useRef<number>(0);
+  const lastTradeIdRef = useRef<string | undefined>(undefined);
   const autoFsAttemptedRef = useRef(false);
   const lastSavedCountersRef = useRef<{
     level: number;
@@ -331,6 +360,19 @@ export function App() {
   useEffect(() => {
     screenRef.current = screen;
   }, [screen]);
+  const [livePatchAvailable, setLivePatchAvailable] = useState(false);
+
+  // Real-time live-patch checker: polls server buildId without clearing 3D asset cache.
+  // Auto-applies on home/charSelect; shows a one-tap update button while actively playing.
+  useEffect(() => {
+    return startLivePatchWatcher(() => {
+      if (screenRef.current !== 'playing') {
+        applyLivePatchReload();
+      } else {
+        setLivePatchAvailable(true);
+      }
+    });
+  }, []);
   const [mapData, setMapData] = useState<WorldMapData | null>(null);
   const [mapSource, setMapSource] = useState<MapLoadSource | null>(null);
   const [preloadPct, setPreloadPct] = useState(0);
@@ -496,6 +538,8 @@ export function App() {
         }
         lastSavedDigestRef.current = '';
         lastSaveWriteMsRef.current = 0;
+        saveRevisionRef.current = 0;
+        lastTradeIdRef.current = undefined;
         lastSavedCountersRef.current = {
           level: 1,
           bossesSlain: 0,
@@ -537,6 +581,8 @@ export function App() {
       }
       lastSavedDigestRef.current = '';
       lastSaveWriteMsRef.current = 0;
+      saveRevisionRef.current = 0;
+      lastTradeIdRef.current = undefined;
       characterSlotsRef.current = {};
       setCharacterSlots({});
       selectedSlotIdRef.current = null;
@@ -623,9 +669,14 @@ export function App() {
   }, []);
 
   const cancelPendingFlush = useCallback(() => {
+    pendingFlushFollowupRef.current = false;
     if (pendingFlushTimerRef.current !== null) {
       window.clearTimeout(pendingFlushTimerRef.current);
       pendingFlushTimerRef.current = null;
+    }
+    if (guildPointsSaveTimerRef.current !== null) {
+      window.clearTimeout(guildPointsSaveTimerRef.current);
+      guildPointsSaveTimerRef.current = null;
     }
   }, []);
 
@@ -686,10 +737,26 @@ export function App() {
         return false;
       }
 
+      const nextRevision = Math.min(
+        1_000_000_000,
+        Math.max(saved?.saveRevision ?? 0, saveRevisionRef.current) + 1,
+      );
+      const exitingDungeonLocation = rawSnap.lastMapId === DEMON_DUNGEON_MAP_ID;
       const snap: PlayerSaveData = {
         ...rawSnap,
+        ...(exitingDungeonLocation
+          ? {
+              lastMapId: DEMON_CAVE_MAP_ID,
+              lastPosX: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnX,
+              lastPosY: undefined,
+              lastPosZ: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnZ,
+              lastYaw: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnYaw,
+            }
+          : {}),
         userId: activeUser.uid,
         slotId: activeSlotId,
+        saveRevision: nextRevision,
+        ...(lastTradeIdRef.current ? { lastTradeId: lastTradeIdRef.current } : {}),
       };
 
       const digest = computePlayerSaveDigest(snap);
@@ -715,19 +782,28 @@ export function App() {
         snap.lastMapId !== prev.mapId ||
         snap.playerHp <= 0;
 
-      if (!majorMilestone && now - lastSaveWriteMsRef.current < (movedDist >= 4 ? 3000 : 6000)) {
+      const minIntervalMs = movedDist >= 4 ? 3000 : 6000;
+      const elapsedMs = now - lastSaveWriteMsRef.current;
+
+      if (!majorMilestone && elapsedMs < minIntervalMs) {
         if (pendingFlushTimerRef.current === null && typeof window !== 'undefined') {
           const scheduledSessionKey = expectedSessionKey;
+          const delayMs = Math.max(1500, minIntervalMs - elapsedMs);
           pendingFlushTimerRef.current = window.setTimeout(() => {
             pendingFlushTimerRef.current = null;
             if (
               screenRef.current === 'playing' &&
               appliedSessionKeyRef.current === scheduledSessionKey
             ) {
-              void flushPlayerProgress(true);
+              void flushPlayerProgress(false);
             }
-          }, 1500);
+          }, delayMs);
         }
+        return false;
+      }
+
+      if (saveInFlightRef.current) {
+        pendingFlushFollowupRef.current = true;
         return false;
       }
 
@@ -736,8 +812,10 @@ export function App() {
         pendingFlushTimerRef.current = null;
       }
 
+      saveInFlightRef.current = true;
       lastSaveWriteMsRef.current = now;
       if (appliedSessionKeyRef.current === expectedSessionKey) {
+        saveRevisionRef.current = nextRevision;
         playerSaveRef.current = snap;
         setPlayerSave(snap);
         const updatedMap = { ...characterSlotsRef.current, [activeSlotId]: snap };
@@ -747,8 +825,17 @@ export function App() {
 
       setSaveStatus('saving');
       try {
-        await saveCharacterSlot(activeUser, activeSlotId, snap);
+        const syncedRevision = await saveCharacterSlot(activeUser, activeSlotId, snap);
         if (appliedSessionKeyRef.current === expectedSessionKey) {
+          if (typeof syncedRevision === 'number' && syncedRevision > saveRevisionRef.current) {
+            saveRevisionRef.current = syncedRevision;
+            const syncedSnap = { ...snap, saveRevision: syncedRevision };
+            playerSaveRef.current = syncedSnap;
+            setPlayerSave(syncedSnap);
+            const syncedMap = { ...characterSlotsRef.current, [activeSlotId]: syncedSnap };
+            characterSlotsRef.current = syncedMap;
+            setCharacterSlots(syncedMap);
+          }
           lastSavedDigestRef.current = digest;
           lastSavedCountersRef.current = {
             level: snap.level,
@@ -771,6 +858,28 @@ export function App() {
         setSaveStatus('error');
         setSaveErrorMessage(formatFirestoreSaveError(err, 'ซิงค์เซฟขึ้น Firebase ไม่สำเร็จ'));
         return false;
+      } finally {
+        saveInFlightRef.current = false;
+        if (pendingFlushFollowupRef.current) {
+          pendingFlushFollowupRef.current = false;
+          if (
+            typeof window !== 'undefined' &&
+            screenRef.current === 'playing' &&
+            appliedSessionKeyRef.current === expectedSessionKey &&
+            pendingFlushTimerRef.current === null
+          ) {
+            const scheduledSessionKey = expectedSessionKey;
+            pendingFlushTimerRef.current = window.setTimeout(() => {
+              pendingFlushTimerRef.current = null;
+              if (
+                screenRef.current === 'playing' &&
+                appliedSessionKeyRef.current === scheduledSessionKey
+              ) {
+                void flushPlayerProgress(false);
+              }
+            }, 600);
+          }
+        }
       }
     },
     [],
@@ -951,7 +1060,9 @@ export function App() {
           ? 'พบแพทช์ใหม่ · กำลังดาวน์โหลดทับไฟล์เดิม 100%...'
           : cacheSummary.allCached
             ? 'ตรวจพบแคชแพทช์ล่าสุดในเครื่อง กำลังโหลดจากแคช...'
-            : 'กำลังดาวน์โหลดไฟล์แพทช์และโมเดล 3D เข้าเครื่อง...';
+            : cacheSummary.cachedCount > 0
+              ? `ตรวจพบไฟล์อัปเดตใหม่ ${cacheSummary.totalCount - cacheSummary.cachedCount} ไฟล์ · กำลังดาวน์โหลดเพิ่มก่อนเข้าเกม...`
+              : 'กำลังดาวน์โหลดไฟล์แพทช์และโมเดลมอนสเตอร์ 3D ทั้งหมดเข้าเครื่อง...';
         let lastUiFlushAt = 0;
 
         const flushProgress = (force = false) => {
@@ -1235,9 +1346,11 @@ export function App() {
       }
     };
     window.addEventListener('pagehide', handleBeforeLeave);
+    window.addEventListener('beforeunload', handleBeforeLeave);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.removeEventListener('pagehide', handleBeforeLeave);
+      window.removeEventListener('beforeunload', handleBeforeLeave);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [flushPlayerProgress]);
@@ -1247,6 +1360,11 @@ export function App() {
     async (portal: PortalDef) => {
       const engine = engineRef.current;
       if (!engine || mapWarpBusyRef.current) return;
+      const gate = engine.tryConsumeDungeonTicketForPortal(portal);
+      if (!gate.ok) {
+        engine.setPortalTransitionBusy(false);
+        return;
+      }
       mapWarpBusyRef.current = true;
 
       const targetMeta = getFallbackWorldMap(portal.targetMapId);
@@ -1360,11 +1478,36 @@ export function App() {
     }
   }, [flushPlayerProgress]);
 
+  const handleDungeonRestart = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.respawnAtDungeonStart();
+    void flushPlayerProgress(true);
+  }, [flushPlayerProgress]);
+
+  const handleDungeonRevive = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const res = engine.reviveInDungeonWithGold();
+    if (res.ok) {
+      void flushPlayerProgress(true);
+    }
+  }, [flushPlayerProgress]);
+
   useEffect(() => {
     engineRef.current?.setOnPortalEnter((portal) => {
       void handlePortalWarp(portal);
     });
   }, [handlePortalWarp, engineReady]);
+
+  useEffect(() => {
+    engineRef.current?.setOnRespawnRequested(() => {
+      void handleRespawn();
+    });
+    return () => {
+      engineRef.current?.setOnRespawnRequested(undefined);
+    };
+  }, [handleRespawn, engineReady]);
 
   const handleOpenBlacksmith = useCallback(() => {
     engineRef.current?.setPaused(true);
@@ -1662,6 +1805,21 @@ export function App() {
       if (!activeUser) return;
       cancelPendingFlush();
       appliedSessionKeyRef.current = null;
+      const targetSave =
+        characterSlotsRef.current[slotId] ??
+        (await loadSingleCharacterSlot(activeUser, slotId).catch(() => null));
+      if (targetSave?.guildId) {
+        if (targetSave.guildRole === 'leader') {
+          await deleteGuildInFirebase(targetSave.guildId, targetSave.guildName).catch(() => undefined);
+        } else {
+          await leaveGuildInFirebase(
+            targetSave.guildId,
+            activeUser.uid,
+            slotId,
+            targetSave.displayName,
+          ).catch(() => undefined);
+        }
+      }
       await deleteCharacterSlot(activeUser, slotId);
       setCharacterSlots((prev) => {
         const next = { ...prev };
@@ -1720,10 +1878,17 @@ export function App() {
         setSelectedSlotId(slotId);
         playerSaveRef.current = slotSave;
         setPlayerSave(slotSave);
+        saveRevisionRef.current = Math.max(0, Math.floor(slotSave.saveRevision ?? 0));
+        lastTradeIdRef.current = slotSave.lastTradeId;
         void setActiveCharacterSlot(activeUser, slotId);
 
         const diedBeforeClose = slotSave.playerHp <= 0;
-        const targetMapId = diedBeforeClose ? VILLAGE_MAP_ID : (slotSave.lastMapId || VILLAGE_MAP_ID);
+        const exitedFromDungeon = !diedBeforeClose && slotSave.lastMapId === DEMON_DUNGEON_MAP_ID;
+        const targetMapId = diedBeforeClose
+          ? VILLAGE_MAP_ID
+          : exitedFromDungeon
+            ? DEMON_CAVE_MAP_ID
+            : (slotSave.lastMapId || VILLAGE_MAP_ID);
         const isGm = isSuperGmEmail(activeUser.email);
 
         const prefs = sanitizePlayerPreferences(slotSave.preferences, activeUser.uid);
@@ -1764,25 +1929,91 @@ export function App() {
           setMapSource(loaded.source);
           const spawnTarget = diedBeforeClose
             ? loaded.mapData.playerSpawn
-            : { x: slotSave.lastPosX, z: slotSave.lastPosZ, yaw: slotSave.lastYaw };
+            : exitedFromDungeon
+              ? {
+                  x: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnX,
+                  z: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnZ,
+                  yaw: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnYaw,
+                }
+              : { x: slotSave.lastPosX, z: slotSave.lastPosZ, yaw: slotSave.lastYaw };
           await engine.transitionToMap(loaded.mapData, spawnTarget, yieldToBrowserFrame);
         }
 
         // Apply exact slot save to engine (binds activeUserId & activeSlotId inside engine)
-        engine.applyPlayerSave(slotSave, !diedBeforeClose, isGm);
+        engine.applyPlayerSave(slotSave, !(diedBeforeClose || exitedFromDungeon), isGm);
         engine.setSkillHotbars(prefs.skillHotbars ?? getDefaultSkillHotbars());
         engine.setPlayerIdentity(slotSave.displayName, slotSave.characterNameLocked, isGm);
         if (diedBeforeClose) {
           engine.completeVillageRespawn();
         }
 
+        // Hydrate shared Guild from Firestore (authoritative membership, level, and points)
+        const legacyLocalGuild =
+          slotSave.guildId === undefined ? engine.getCurrentGuildState() : null;
+        const targetGuildId = slotSave.guildId || legacyLocalGuild?.id || '';
+        if (targetGuildId) {
+          const cloudGuild = await loadGuildFromFirebase(targetGuildId).catch(() => null);
+          if (auth.currentUser?.uid !== activeUser.uid) return;
+          if (cloudGuild) {
+            const staleNotice = `คุณไม่ได้เป็นสมาชิกของกิลด์ "${cloudGuild.name}" แล้ว`;
+            engine.hydrateGuildFromCloud(cloudGuild, staleNotice);
+          } else if (
+            slotSave.guildId === undefined &&
+            legacyLocalGuild &&
+            (legacyLocalGuild.role === 'leader' ||
+              legacyLocalGuild.leaderUid === activeUser.uid ||
+              legacyLocalGuild.leaderName === slotSave.displayName)
+          ) {
+            const migratedGuild: GuildState = {
+              ...legacyLocalGuild,
+              leaderUid: activeUser.uid,
+              role: 'leader',
+              members: (legacyLocalGuild.members.length > 0
+                ? legacyLocalGuild.members
+                : [
+                    {
+                      id: 'local',
+                      uid: activeUser.uid,
+                      slotId,
+                      name: slotSave.displayName,
+                      level: slotSave.level,
+                      characterClass: slotSave.characterClass,
+                      role: 'leader' as const,
+                      online: true,
+                      contributedPoints: 0,
+                    },
+                  ]
+              ).map((m) =>
+                m.role === 'leader' || m.name === slotSave.displayName
+                  ? { ...m, uid: m.uid ?? activeUser.uid, slotId: m.slotId ?? slotId }
+                  : m,
+              ),
+            };
+            await reserveGuildNameInFirebase(migratedGuild.name, migratedGuild.id).catch(
+              () => undefined,
+            );
+            await saveGuildToFirebase(migratedGuild).catch(() => undefined);
+            engine.hydrateGuildFromCloud(migratedGuild);
+          } else if (slotSave.guildId) {
+            engine.hydrateGuildFromCloud(
+              null,
+              slotSave.guildName ? `กิลด์ "${slotSave.guildName}" ถูกยุบไปแล้ว` : undefined,
+            );
+          }
+        }
+
         const snap = engine.getPlayerSaveSnapshot(activeUser.uid, slotSave.displayName, prefs);
         const cloudDigest = computePlayerSaveDigest(slotSave);
         appliedCloudDigestRef.current = cloudDigest;
+        const guildChangedOnHydrate =
+          (snap.guildId ?? '') !== (slotSave.guildId ?? '') ||
+          (snap.guildName ?? '') !== (slotSave.guildName ?? '') ||
+          (snap.guildRole ?? 'none') !== (slotSave.guildRole ?? 'none');
         const rewardOrExpiryMutated =
           (snap.claimedLevelRewards?.includes(1) ?? false) !==
             (slotSave.claimedLevelRewards?.includes(1) ?? false) ||
-          (snap.gearItems?.length ?? 0) !== (slotSave.gearItems?.length ?? 0);
+          (snap.gearItems?.length ?? 0) !== (slotSave.gearItems?.length ?? 0) ||
+          guildChangedOnHydrate;
         lastSavedDigestRef.current = rewardOrExpiryMutated ? cloudDigest : computePlayerSaveDigest(snap);
         lastSavedCountersRef.current = {
           level: snap.level,
@@ -1795,6 +2026,9 @@ export function App() {
         };
         // Only unlock autosaves AFTER the exact slot is fully applied inside the engine
         appliedSessionKeyRef.current = `${activeUser.uid}:${slotId}`;
+        if (guildChangedOnHydrate) {
+          void flushPlayerProgress(true);
+        }
 
         engine.connectOnline(slotSave.displayName || activeUser.displayName || 'Knight');
         engine.startGameplay();
@@ -1821,6 +2055,8 @@ export function App() {
     cancelPendingFlush();
     appliedSessionKeyRef.current = null;
     appliedCloudDigestRef.current = '';
+    saveRevisionRef.current = 0;
+    lastTradeIdRef.current = undefined;
     engineRef.current?.disconnectAndResetSession();
     engineRef.current?.setPaused(true);
     setScreen('charSelect');
@@ -2036,7 +2272,15 @@ export function App() {
     [flushPlayerProgress],
   );
   const handleBuyShopItem = useCallback(
-    (itemId: 'hp_potion' | 'divine_elixir' | 'warp_scroll' | 'mining_gloves' | 'transform_scroll') => {
+    (
+      itemId:
+        | 'hp_potion'
+        | 'divine_elixir'
+        | 'warp_scroll'
+        | 'mining_gloves'
+        | 'transform_scroll'
+        | 'dungeon_ticket',
+    ) => {
       const ok = engineRef.current?.buyShopItem(itemId, 1) ?? false;
       if (ok) void flushPlayerProgress(true);
       return ok;
@@ -2078,6 +2322,17 @@ export function App() {
       const res = engineRef.current?.upgradeGearItem(tier, piece, stoneType, gearUid) ?? {
         ok: false,
         message: 'ไม่พบแท่นอัพเกรด',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleAwakenGear = useCallback(
+    (tier: ArmorSetTier, piece: GearPieceSlot, gearUid?: string): AwakenGearResult => {
+      const res = engineRef.current?.awakenGearItem(tier, piece, gearUid) ?? {
+        ok: false,
+        message: 'ไม่พบแท่นไขพลังอุปกรณ์',
       };
       if (res.ok) void flushPlayerProgress(true);
       return res;
@@ -2211,14 +2466,90 @@ export function App() {
   useEffect(() => {
     if (!engineReady || !engineRef.current) return;
     engineRef.current.setOnGuildCallbacks({
-      onGuildDisbanded: (guildName) => {
-        void releaseGuildNameInFirebase(guildName);
+      onGuildDisbanded: (guildName, guildId) => {
+        if (guildPointsSaveTimerRef.current !== null) {
+          window.clearTimeout(guildPointsSaveTimerRef.current);
+          guildPointsSaveTimerRef.current = null;
+        }
+        if (guildId) {
+          void deleteGuildInFirebase(guildId, guildName);
+        } else {
+          void releaseGuildNameInFirebase(guildName);
+        }
+        void flushPlayerProgress(true);
       },
       onGuildCreateRejected: (guildName) => {
+        if (guildPointsSaveTimerRef.current !== null) {
+          window.clearTimeout(guildPointsSaveTimerRef.current);
+          guildPointsSaveTimerRef.current = null;
+        }
         void releaseGuildNameInFirebase(guildName);
         void flushPlayerProgress(true);
       },
+      onGuildStateChanged: (guild, reason, prevGuild) => {
+        const activeUser = auth.currentUser;
+        if (!activeUser) return;
+        if (reason === 'points') {
+          if (!guild) return;
+          if (guildPointsSaveTimerRef.current !== null) {
+            window.clearTimeout(guildPointsSaveTimerRef.current);
+          }
+          guildPointsSaveTimerRef.current = window.setTimeout(() => {
+            guildPointsSaveTimerRef.current = null;
+            if (auth.currentUser?.uid === activeUser.uid) {
+              void saveGuildToFirebase(guild);
+            }
+          }, 2500);
+          return;
+        }
+        if (guildPointsSaveTimerRef.current !== null) {
+          window.clearTimeout(guildPointsSaveTimerRef.current);
+          guildPointsSaveTimerRef.current = null;
+        }
+        if (guild && (reason === 'create' || reason === 'sync')) {
+          void saveGuildToFirebase(guild);
+          const curSave = playerSaveRef.current;
+          if (
+            !curSave ||
+            (curSave.guildId ?? '') !== guild.id ||
+            (curSave.guildName ?? '') !== guild.name ||
+            (curSave.guildRole ?? 'none') !== (guild.role ?? 'member')
+          ) {
+            void flushPlayerProgress(true);
+          }
+          return;
+        }
+        if (reason === 'leave') {
+          const slotId = engineRef.current?.getActiveSlotId() ?? selectedSlotIdRef.current ?? undefined;
+          const charName = playerSaveRef.current?.displayName;
+          if (prevGuild?.id) {
+            void leaveGuildInFirebase(prevGuild.id, activeUser.uid, slotId, charName);
+          }
+          void flushPlayerProgress(true);
+          return;
+        }
+        if (reason === 'kicked') {
+          void flushPlayerProgress(true);
+        }
+      },
     });
+  }, [engineReady, flushPlayerProgress]);
+
+  useEffect(() => {
+    if (!engineReady || !engineRef.current) return;
+    engineRef.current.setOnTradeCompleted((receipt) => {
+      lastTradeIdRef.current = receipt.tradeId;
+      void flushPlayerProgress(true);
+      const activeUser = auth.currentUser;
+      if (activeUser) {
+        const selfName =
+          playerSaveRef.current?.displayName || activeUser.displayName || 'Knight';
+        void saveTradeReceipt(activeUser, selfName, receipt);
+      }
+    });
+    return () => {
+      engineRef.current?.setOnTradeCompleted(undefined);
+    };
   }, [engineReady, flushPlayerProgress]);
 
   const handleCreateGuild = useCallback(
@@ -2313,6 +2644,21 @@ export function App() {
   const handleForfeitPvp = useCallback(() => {
     engineRef.current?.forfeitPvp();
   }, []);
+  const handleRequestTrade = useCallback((targetId: string, targetName: string) => {
+    engineRef.current?.requestTrade(targetId, targetName);
+  }, []);
+  const handleUpdateTradeOffer = useCallback((offer: TradeOfferDraft) => {
+    engineRef.current?.updateTradeOffer(offer);
+  }, []);
+  const handleConfirmTrade = useCallback((version: number, confirm: boolean) => {
+    engineRef.current?.confirmTrade(version, confirm);
+  }, []);
+  const handleCancelTrade = useCallback(() => {
+    engineRef.current?.cancelTrade();
+  }, []);
+  const handleExitDemonDungeon = useCallback(() => {
+    engineRef.current?.exitDemonDungeon();
+  }, []);
 
   const isCurrentUserGm = isSuperGmEmail(user?.email);
 
@@ -2401,6 +2747,7 @@ export function App() {
           onUsePortal={(portal) => {
             void handlePortalWarp(portal);
           }}
+          onExitDungeon={handleExitDemonDungeon}
           onJoystickMove={handleJoystickMove}
           onPunch={handlePunch}
           onJump={handleJump}
@@ -2454,6 +2801,8 @@ export function App() {
           onSwitchCharacter={() => void handleSwitchCharacter()}
           onSwitchAccount={handleSwitchAccount}
           onRespawn={handleRespawn}
+          onDungeonRestart={handleDungeonRestart}
+          onDungeonRevive={handleDungeonRevive}
           onSetGrassCullDistance={handleSetGrassCullDistance}
           onSetGrassLodDistance={handleSetGrassLodDistance}
           onSetGrassEnabled={handleSetGrassEnabled}
@@ -2485,6 +2834,10 @@ export function App() {
           onChallengePvp={handleChallengePvp}
           onRespondPendingInvite={handleRespondPendingInvite}
           onForfeitPvp={handleForfeitPvp}
+          onRequestTrade={handleRequestTrade}
+          onUpdateTradeOffer={handleUpdateTradeOffer}
+          onConfirmTrade={handleConfirmTrade}
+          onCancelTrade={handleCancelTrade}
         />
       )}
 
@@ -2497,6 +2850,7 @@ export function App() {
           onClose={handleCloseBlacksmith}
           onExtractStones={handleExtractStones}
           onUpgradeGear={handleUpgradeGear}
+          onAwakenGear={handleAwakenGear}
         />
       )}
 
@@ -2525,6 +2879,24 @@ export function App() {
           >
             <RotateCw className="h-4 w-4 text-amber-300" />
             <span>เข้าสู่โหมดแนวนอนเต็มจอ</span>
+          </button>
+        </div>
+      )}
+      {/* Real-time Live Patch Update Notice (appears only if a new build publishes while actively playing) */}
+      {livePatchAvailable && screen === 'playing' && !portraitBlocked && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed left-1/2 top-2 z-[90] flex -translate-x-1/2 items-center gap-2 rounded-full border border-emerald-300/80 bg-stone-950/92 px-3.5 py-1.5 text-[11px] font-bold text-emerald-100 shadow-[0_8px_24px_rgba(0,0,0,0.75)]"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
+          <span className="whitespace-nowrap">พบแพทช์ใหม่ · อัพเดทเพิ่มแบบไม่ล้างแคช</span>
+          <button
+            type="button"
+            onClick={() => applyLivePatchReload()}
+            className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-[10.5px] font-extrabold text-stone-950 hover:bg-emerald-400"
+          >
+            อัพเดทเลย
           </button>
         </div>
       )}

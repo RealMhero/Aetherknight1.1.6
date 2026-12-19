@@ -1,10 +1,13 @@
 import type { SpriteIconSpec } from '../utils/iconProcessor';
 import {
+  getAssassinSkillIconSpec,
+  getAssassinWolfSkillIconSpec,
   getDualSwordSkillIconSpec,
   getElfBowSkillIconSpec,
   getMageOrbSkillIconSpec,
   getMageSeraphSkillIconSpec,
 } from '../utils/iconProcessor';
+import { ASSASSIN_HUMAN_SKILLS, ASSASSIN_WOLF_SKILLS } from './assassinSkillConfig.js';
 import type { CharacterClass } from './mapData';
 import type { SkillKitId, SkillSlot } from './skills';
 
@@ -43,6 +46,21 @@ export type MageOrbPosePreset =
   | 'mage_sovereign_aegis'
   | 'mage_astral_apocalypse';
 
+export type DaggerPosePreset =
+  | 'ass_shadow_jab'
+  | 'ass_crimson_step'
+  | 'ass_fang_cross'
+  | 'ass_phantom_feint'
+  | 'ass_blood_crescent'
+  | 'ass_wolf_blink'
+  | 'ass_umbral_flurry'
+  | 'ass_eclipse_exec'
+  | 'ass_sovereign_shadows'
+  | 'wolf_savage_rend'
+  | 'wolf_dire_pounce'
+  | 'wolf_claw_vortex'
+  | 'wolf_fenrir_roar';
+
 export interface SkillMetadata {
   id: string;
   slotIndex: number; // 0-based index for skill bar (0..8 for 9-skill normal, 0..3 for 4-slot seraph)
@@ -55,7 +73,7 @@ export interface SkillMetadata {
   cooldown: number; // Cooldown in seconds
   vfxPreset: string;
   vfxTheme: SkillVfxTheme;
-  posePreset: DualSwordPosePreset | BowPosePreset | MageOrbPosePreset | 'legacy';
+  posePreset: DualSwordPosePreset | BowPosePreset | MageOrbPosePreset | DaggerPosePreset | 'legacy';
   legacyKit?: SkillKitId;
   legacySlot?: SkillSlot;
   icon: SpriteIconSpec | string;
@@ -254,181 +272,181 @@ export const ELF_BOW_SKILLS: readonly SkillMetadata[] = [
     id: 'elf_bow_1',
     slotIndex: 0,
     level: 1,
-    name: 'Emerald Quick Shot',
-    nameTh: 'ศรเขียวมรกตฉับไว',
-    descTh: 'ท่าง้างคันธนูระดับอก ยิงเร็วฉับไวแบบ snap shot และเด้งตัวถอยเล็กน้อย',
+    name: 'Emerald Quick Dash',
+    nameTh: 'ศรมรกตความเร็วแสง',
+    descTh: 'พุ่งตัวเร็วพร้อมเงาติดตาสีเขียวมรกต ยิงศร bowkill เสริมลมพุ่งทะลวงฉับไว',
     goldCost: 0,
-    castTime: 0.72,
-    cooldown: 3.0,
+    castTime: 0.68,
+    cooldown: 2.8,
     vfxPreset: 'azure_triple_shot',
     vfxTheme: 'azure',
     posePreset: 'bow_emerald_quick',
     icon: getElfBowSkillIconSpec(0),
     classId: 'elf',
     form: 'normal',
-    damageScale: 1.2,
-    range: 18,
-    aoeRadius: 2.2,
+    damageScale: 1.25,
+    range: 19,
+    aoeRadius: 2.4,
   },
   {
     id: 'elf_bow_2',
     slotIndex: 1,
     level: 10,
-    name: 'Wind Swift Volley',
-    nameTh: 'ฝนศรสายลมคล่องแคล่ว',
-    descTh: 'ท่าก้าวเท้าเฉียง ยิงลูกธนูต่อเนื่องเป็นชุดสั้นๆ อย่างคล่องแคล่ว',
+    name: 'Sonic Gale Volley',
+    nameTh: 'คลื่นลมศรโซนิค',
+    descTh: 'ก้าวพริบตาทิ้งเงาลมสีเขียว ปล่อยคลื่นกระแทกโซนิคและระดมยิงชุดศรความเร็วสูง',
     goldCost: 600,
-    castTime: 0.86,
-    cooldown: 4.5,
+    castTime: 0.82,
+    cooldown: 4.2,
     vfxPreset: 'azure_sky_rain',
     vfxTheme: 'azure',
     posePreset: 'bow_wind_volley',
     icon: getElfBowSkillIconSpec(1),
     classId: 'elf',
     form: 'normal',
-    damageScale: 1.5,
-    range: 18,
-    aoeRadius: 3.2,
+    damageScale: 1.55,
+    range: 20,
+    aoeRadius: 3.4,
   },
   {
     id: 'elf_bow_3',
     slotIndex: 2,
     level: 15,
-    name: 'Twin Piercing Arrow',
-    nameTh: 'ศรคู่ทะลวง',
-    descTh: 'ท่าหมุนลำตัวบิดเอวเล็กน้อย ปล่อยศรคู่เจาะทะลุเส้นตรง',
+    name: 'Sonic Drill Arrow',
+    nameTh: 'ศรเกลียวลมโซนิคทะลวง',
+    descTh: 'ยิงลูกศร bowkill พันเกลียวลมพายุทะลวงอากาศ พร้อมวงคลื่นโซนิคและเศษลมกระจาย',
     goldCost: 1200,
     castTime: 0.82,
-    cooldown: 5.0,
+    cooldown: 4.8,
     vfxPreset: 'steel_gold_pierce',
     vfxTheme: 'azure',
     posePreset: 'bow_twin_pierce',
     icon: getElfBowSkillIconSpec(2),
     classId: 'elf',
     form: 'normal',
-    damageScale: 1.8,
-    range: 20,
-    aoeRadius: 2.6,
+    damageScale: 1.85,
+    range: 22,
+    aoeRadius: 3.0,
   },
   {
     id: 'elf_bow_4',
     slotIndex: 3,
     level: 20,
-    name: 'Gale Tornado Shot',
-    nameTh: 'พายุศรทอร์นาโด',
-    descTh: 'ท่าดึงสายธนูเต็มแรงโน้มตัวไปด้านหลังเล็กน้อยก่อนดีดปล่อยพลัง',
+    name: 'Emerald Cyclone Shot',
+    nameTh: 'พายุศรไซโคลนมรกต',
+    descTh: 'ปลดปล่อยศรสายลมสร้างพายุหมุนสีเขียวมรกตดูดกลืนและกระแทกศัตรูเป็นวงกว้าง',
     goldCost: 2000,
-    castTime: 1.0,
-    cooldown: 6.0,
+    castTime: 0.96,
+    cooldown: 5.8,
     vfxPreset: 'azure_ground_spears',
     vfxTheme: 'azure',
     posePreset: 'bow_gale_tornado',
     icon: getElfBowSkillIconSpec(3),
     classId: 'elf',
     form: 'normal',
-    damageScale: 2.1,
-    range: 16,
-    aoeRadius: 4.2,
+    damageScale: 2.15,
+    range: 19,
+    aoeRadius: 4.5,
   },
   {
     id: 'elf_bow_5',
     slotIndex: 4,
     level: 25,
-    name: 'Multi-Arrow Rain',
-    nameTh: 'ฝนศรโปรยปราย',
-    descTh: 'ท่าเงยหน้ายกคันธนูทำมุมเฉียงขึ้นฟ้า ดึงสายธนูโปรยกระสุนศร',
+    name: 'Windburst Arrow Rain',
+    nameTh: 'ฝนศรวายุมรกต',
+    descTh: 'ยิงขึ้นเวหาเปิดวังวนลมสีเขียว โปรยห่าลูกศรแสง bowkill ลงทั่วพื้นที่เป้าหมาย',
     goldCost: 3200,
-    castTime: 1.04,
-    cooldown: 7.0,
+    castTime: 1.0,
+    cooldown: 6.8,
     vfxPreset: 'azure_radial_spin',
     vfxTheme: 'azure',
     posePreset: 'bow_multi_rain',
     icon: getElfBowSkillIconSpec(4),
     classId: 'elf',
     form: 'normal',
-    damageScale: 2.4,
-    range: 18,
-    aoeRadius: 4.8,
+    damageScale: 2.45,
+    range: 20,
+    aoeRadius: 5.0,
   },
   {
     id: 'elf_bow_6',
     slotIndex: 5,
     level: 30,
-    name: 'Golden Lightning Arrow',
-    nameTh: 'ศรอัสนีสีทอง',
-    descTh: 'ท่าตั้งท่ามั่นคง ดึงสายธนูอัดประจุไฟฟ้าก่อนยิงกระชากแรง',
+    name: 'Emerald Storm Lance',
+    nameTh: 'หอกศรอัสนีมรกตทอง',
+    descTh: 'อัดประจุวายุสีมรกตทองเต็มคันธนู ยิงศรพลังงานความเร็วเหนือเสียงทะลุแนวศัตรู',
     goldCost: 5000,
-    castTime: 1.12,
-    cooldown: 8.5,
+    castTime: 1.08,
+    cooldown: 8.2,
     vfxPreset: 'azure_seraph_1',
     vfxTheme: 'gold',
     posePreset: 'bow_golden_lightning',
     icon: getElfBowSkillIconSpec(5),
     classId: 'elf',
     form: 'normal',
-    damageScale: 2.8,
-    range: 20,
-    aoeRadius: 4.5,
+    damageScale: 2.85,
+    range: 22,
+    aoeRadius: 4.8,
   },
   {
     id: 'elf_bow_7',
     slotIndex: 6,
     level: 35,
-    name: 'Celestial Starlight Burst',
-    nameTh: 'ระเบิดศรดวงดาว',
-    descTh: 'ท่ายกธนูเล็งตรงด้วยท่าทางสง่างาม ปล่อยศรแสงดาวระเบิดเป้าหมาย',
+    name: 'Skyward Vault',
+    nameTh: 'ทะยานเวหาศรกระจาย (คอมโบ 1)',
+    descTh: 'จังหวะที่ 1: ดีดตัวขึ้นฟ้าด้วยลมพายุ ค้างตัวกลางอากาศ 0.8s พร้อมยิงศรกระจายเปิดทาง',
     goldCost: 7500,
-    castTime: 1.16,
-    cooldown: 9.5,
+    castTime: 1.12,
+    cooldown: 9.0,
     vfxPreset: 'azure_seraph_2',
     vfxTheme: 'azure',
     posePreset: 'bow_starlight_burst',
     icon: getElfBowSkillIconSpec(6),
     classId: 'elf',
     form: 'normal',
-    damageScale: 3.2,
-    range: 22,
-    aoeRadius: 5.2,
+    damageScale: 3.25,
+    range: 23,
+    aoeRadius: 5.4,
   },
   {
     id: 'elf_bow_8',
     slotIndex: 7,
     level: 40,
-    name: 'Winged Phoenix Strike',
-    nameTh: 'ศรเพลิงฟีนิกซ์',
-    descTh: 'ท่ากระโดดลอยตัวหรือกางปีก/ออร่าด้านหลัง ง้างธนูยิงศรเปลวเพลิงฟีนิกซ์',
+    name: 'Apex Twist',
+    nameTh: 'หมุนเวหา 8 ทิศ (คอมโบ 2)',
+    descTh: 'จังหวะที่ 2: หมุนตัว 360° กลางอากาศ ชะลอเวลา Cinematic Bullet-Time ยิงศรแสงนำทาง 8 ทิศทาง',
     goldCost: 11000,
     castTime: 1.24,
-    cooldown: 11.0,
+    cooldown: 10.5,
     vfxPreset: 'crimson_phantom_barrage',
-    vfxTheme: 'crimson',
+    vfxTheme: 'azure',
     posePreset: 'bow_phoenix_strike',
     icon: getElfBowSkillIconSpec(7),
     classId: 'elf',
     form: 'normal',
-    damageScale: 3.6,
-    range: 22,
-    aoeRadius: 5.8,
+    damageScale: 3.7,
+    range: 24,
+    aoeRadius: 6.4,
   },
   {
     id: 'elf_bow_9',
     slotIndex: 8,
     level: 50,
-    name: 'Divine Apocalypse Bow Storm',
-    nameTh: 'มหาพายุศรศักดิ์สิทธิ์',
-    descTh: 'ท่าไม้ตายขั้นสูงสุดในร่างแปลง กางปีกเต็มที่ ดึงธนูแสงศักดิ์สิทธิ์ปล่อยพายุศร',
+    name: 'Titanic Arrow Ground Strike',
+    nameTh: 'มหาศรยักษ์ปักพิภพ (คอมโบ 3 Ultimate)',
+    descTh: 'จังหวะที่ 3 (Ultimate): ง้างศรกลางเวหาเรียกมหาศรแสง bowkill ยาว 10 เมตรปักพื้น สร้างหลุมกระแทก คลื่นลม และรอยร้าวแสงมรกตทอง',
     goldCost: 18000,
-    castTime: 1.52,
-    cooldown: 14.0,
+    castTime: 1.56,
+    cooldown: 13.5,
     vfxPreset: 'crimson_gold_judgement',
     vfxTheme: 'gold',
     posePreset: 'bow_apocalypse_storm',
     icon: getElfBowSkillIconSpec(8),
     classId: 'elf',
     form: 'normal',
-    damageScale: 4.2,
-    range: 25,
-    aoeRadius: 6.8,
+    damageScale: 4.8,
+    range: 26,
+    aoeRadius: 8.5,
   },
 ];
 
@@ -464,7 +482,7 @@ export const KNIGHT_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'ฟาดคมดาบแสงซ้าย-ขวาต่อเนื่องพร้อมคลื่นอัสนี',
     goldCost: 0,
     castTime: 0.9,
-    cooldown: 5.0,
+    cooldown: 5.2,
     vfxPreset: 'azure_seraph_2',
     vfxTheme: 'azure',
     posePreset: 'legacy',
@@ -486,7 +504,7 @@ export const KNIGHT_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'ทะยานขึ้นฟ้าแล้วทุบดาบคู่เทวทูตลงกระแทกพื้น',
     goldCost: 0,
     castTime: 1.24,
-    cooldown: 6.5,
+    cooldown: 7.2,
     vfxPreset: 'azure_seraph_3',
     vfxTheme: 'azure',
     posePreset: 'legacy',
@@ -508,7 +526,7 @@ export const KNIGHT_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'รัวฟัน 5 จังหวะแล้วอัญเชิญดาบเทพยักษ์ฟาดจากฟากฟ้า',
     goldCost: 0,
     castTime: 1.52,
-    cooldown: 9.0,
+    cooldown: 12.0,
     vfxPreset: 'azure_seraph_4',
     vfxTheme: 'gold',
     posePreset: 'legacy',
@@ -555,7 +573,7 @@ export const ELF_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'อัญเชิญมหาศรเทพขนาดยักษ์พุ่งลงจากท้องฟ้า',
     goldCost: 0,
     castTime: 1.14,
-    cooldown: 5.0,
+    cooldown: 5.2,
     vfxPreset: 'azure_seraph_bow_2',
     vfxTheme: 'azure',
     posePreset: 'legacy',
@@ -577,7 +595,7 @@ export const ELF_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'หมุนตัวถอยหลังยิงศรเวทสายฟ้า 3 นัดต่อเนื่อง',
     goldCost: 0,
     castTime: 1.38,
-    cooldown: 6.5,
+    cooldown: 7.2,
     vfxPreset: 'azure_seraph_bow_3',
     vfxTheme: 'azure',
     posePreset: 'legacy',
@@ -599,7 +617,7 @@ export const ELF_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'กางวงเวทขังศัตรูด้วยเสาสายฟ้าและบีบอัดระเบิดพลังสูงสุด',
     goldCost: 0,
     castTime: 2.12,
-    cooldown: 9.0,
+    cooldown: 12.0,
     vfxPreset: 'azure_seraph_bow_4',
     vfxTheme: 'azure',
     posePreset: 'legacy',
@@ -847,7 +865,7 @@ export const MAGE_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'เรียกพายุหมุนเวทอเวจีประสานสายฟ้าม่วงดูดซับและบดขยี้ศัตรูต่อเนื่อง',
     goldCost: 0,
     castTime: 1.12,
-    cooldown: 5.0,
+    cooldown: 5.2,
     vfxPreset: 'mage_seraph_2',
     vfxTheme: 'violet',
     posePreset: 'legacy',
@@ -869,7 +887,7 @@ export const MAGE_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'สยายปีกเทพแห่งอเวจีปล่อยเสาสายฟ้าสีม่วงกระหน่ำถล่มพื้นปฐพี',
     goldCost: 0,
     castTime: 1.28,
-    cooldown: 6.5,
+    cooldown: 7.2,
     vfxPreset: 'mage_seraph_3',
     vfxTheme: 'violet',
     posePreset: 'legacy',
@@ -891,7 +909,7 @@ export const MAGE_SERAPH_SKILLS: readonly SkillMetadata[] = [
     descTh: 'รวมพลังลูกแก้วเวทคู่และปีกร่างแปลง ระเบิดอัสนีบาตมิติดาราทำลายล้างสูงสุด',
     goldCost: 0,
     castTime: 1.64,
-    cooldown: 9.0,
+    cooldown: 12.0,
     vfxPreset: 'mage_seraph_4',
     vfxTheme: 'violet',
     posePreset: 'legacy',
@@ -906,13 +924,61 @@ export const MAGE_SERAPH_SKILLS: readonly SkillMetadata[] = [
   },
 ];
 
+export const ASSASSIN_DAGGER_SKILLS: readonly SkillMetadata[] = ASSASSIN_HUMAN_SKILLS.map((sk) => ({
+  id: sk.id,
+  slotIndex: sk.slotIndex,
+  level: sk.level,
+  name: sk.name,
+  nameTh: sk.nameTh,
+  descTh: sk.descTh,
+  goldCost: sk.goldCost,
+  castTime: sk.castTime,
+  cooldown: sk.cooldown,
+  vfxPreset: sk.vfxPreset,
+  vfxTheme: 'crimson' as const,
+  posePreset: sk.vfxPreset as DaggerPosePreset,
+  legacyKit: 'normal_dagger' as SkillKitId,
+  legacySlot: ((sk.slotIndex % 4) + 1) as SkillSlot,
+  icon: getAssassinSkillIconSpec(sk.sheetIndex),
+  classId: 'assassin' as const,
+  form: 'normal' as const,
+  damageScale: sk.damageScale,
+  range: sk.range,
+  aoeRadius: sk.aoeRadius,
+}));
+
+export const ASSASSIN_WOLF_FORM_SKILLS: readonly SkillMetadata[] = ASSASSIN_WOLF_SKILLS.map((sk) => ({
+  id: sk.id,
+  slotIndex: sk.slotIndex,
+  level: sk.level,
+  name: sk.name,
+  nameTh: sk.nameTh,
+  descTh: sk.descTh,
+  goldCost: sk.goldCost,
+  castTime: sk.castTime,
+  cooldown: sk.cooldown,
+  vfxPreset: sk.vfxPreset,
+  vfxTheme: 'crimson' as const,
+  posePreset: sk.vfxPreset as DaggerPosePreset,
+  legacyKit: 'seraph_dagger' as SkillKitId,
+  legacySlot: (sk.slotIndex + 1) as SkillSlot,
+  icon: getAssassinWolfSkillIconSpec(sk.sheetIndex),
+  classId: 'assassin' as const,
+  form: 'seraph' as const,
+  damageScale: sk.damageScale,
+  range: sk.range,
+  aoeRadius: sk.aoeRadius,
+}));
+
 export const ALL_SKILLS: readonly SkillMetadata[] = [
   ...KNIGHT_DUAL_SWORDS_SKILLS,
   ...ELF_BOW_SKILLS,
   ...MAGE_ORB_SKILLS,
+  ...ASSASSIN_DAGGER_SKILLS,
   ...KNIGHT_SERAPH_SKILLS,
   ...ELF_SERAPH_SKILLS,
   ...MAGE_SERAPH_SKILLS,
+  ...ASSASSIN_WOLF_FORM_SKILLS,
 ];
 
 const SKILL_BY_ID = new Map<string, SkillMetadata>(ALL_SKILLS.map((s) => [s.id, s]));
@@ -925,12 +991,14 @@ export function getSkillById(id: string | null | undefined): SkillMetadata | nul
 export function getDefaultLearnedSkills(characterClass: CharacterClass): string[] {
   if (characterClass === 'elf') return ['elf_bow_1'];
   if (characterClass === 'mage') return ['mage_orb_1'];
+  if (characterClass === 'assassin') return ['assassin_dagger_1'];
   return ['knight_ds_1'];
 }
 
 export function getLearnableSkillsForClass(characterClass: CharacterClass): readonly SkillMetadata[] {
   if (characterClass === 'elf') return ELF_BOW_SKILLS;
   if (characterClass === 'mage') return MAGE_ORB_SKILLS;
+  if (characterClass === 'assassin') return ASSASSIN_DAGGER_SKILLS;
   return KNIGHT_DUAL_SWORDS_SKILLS;
 }
 
@@ -941,16 +1009,18 @@ export function getSkillsForClassAndForm(
   if (form === 'seraph') {
     if (characterClass === 'elf') return ELF_SERAPH_SKILLS;
     if (characterClass === 'mage') return MAGE_SERAPH_SKILLS;
+    if (characterClass === 'assassin') return ASSASSIN_WOLF_FORM_SKILLS;
     return KNIGHT_SERAPH_SKILLS;
   }
   if (characterClass === 'elf') return ELF_BOW_SKILLS;
   if (characterClass === 'mage') return MAGE_ORB_SKILLS;
+  if (characterClass === 'assassin') return ASSASSIN_DAGGER_SKILLS;
   return KNIGHT_DUAL_SWORDS_SKILLS;
 }
 
 export function getActiveBarSkillsForState(
   characterClass: CharacterClass,
-  weaponMode: 'sword' | 'bow' | 'orb',
+  weaponMode: 'sword' | 'bow' | 'orb' | 'dagger',
   transformed: boolean,
 ): readonly SkillMetadata[] {
   if (transformed) {
@@ -960,6 +1030,9 @@ export function getActiveBarSkillsForState(
     if (characterClass === 'mage' || weaponMode === 'orb') {
       return MAGE_SERAPH_SKILLS;
     }
+    if (characterClass === 'assassin' || weaponMode === 'dagger') {
+      return ASSASSIN_WOLF_FORM_SKILLS;
+    }
     return KNIGHT_SERAPH_SKILLS;
   }
   if (characterClass === 'elf' || weaponMode === 'bow') {
@@ -967,6 +1040,9 @@ export function getActiveBarSkillsForState(
   }
   if (characterClass === 'mage' || weaponMode === 'orb') {
     return MAGE_ORB_SKILLS;
+  }
+  if (characterClass === 'assassin' || weaponMode === 'dagger') {
+    return ASSASSIN_DAGGER_SKILLS;
   }
   return KNIGHT_DUAL_SWORDS_SKILLS;
 }

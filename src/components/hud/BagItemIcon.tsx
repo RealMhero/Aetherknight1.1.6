@@ -9,6 +9,7 @@ import {
 import type { ArmorSetTier } from '../../game/progression';
 import type { CharacterClass } from '../../game/mapData';
 import {
+  getAssassinPieceIconSpec,
   getBowIconSpec,
   getElfArmorIconSpec,
   getElfPieceIconSpec,
@@ -19,6 +20,7 @@ import {
 } from '../../utils/iconProcessor';
 import {
   DIVINE_ELIXIR_ICON_URL,
+  DUNGEON_TICKET_ICON_URL,
   getAssetFileName,
   reportAssetFailure,
   resolveAssetUrl,
@@ -315,6 +317,237 @@ function renderMageGearSvg(piece: SetPieceKey, tier: ArmorSetTier, className: st
   }
 }
 
+const ASSASSIN_TIER_PALETTE: Record<
+  ArmorSetTier,
+  {
+    core: string;
+    edge: string;
+    crimson: string;
+    dark: string;
+    trim: string;
+    shadow: string;
+  }
+> = {
+  lv1: {
+    core: '#fecdd3',
+    edge: '#cbd5e1',
+    crimson: '#dc2626',
+    dark: '#09090b',
+    trim: '#94a3b8',
+    shadow: '#27272a',
+  },
+  lv10: {
+    core: '#fda4af',
+    edge: '#e2e8f0',
+    crimson: '#e11d48',
+    dark: '#09090b',
+    trim: '#cbd5e1',
+    shadow: '#3f1522',
+  },
+  lv20: {
+    core: '#fb7185',
+    edge: '#f1f5f9',
+    crimson: '#dc2626',
+    dark: '#09090b',
+    trim: '#fda4af',
+    shadow: '#4c0519',
+  },
+  lv30: {
+    core: '#fef08a',
+    edge: '#f8fafc',
+    crimson: '#dc2626',
+    dark: '#09090b',
+    trim: '#fb7185',
+    shadow: '#450a0a',
+  },
+  lv40: {
+    core: '#fef3c7',
+    edge: '#f8fafc',
+    crimson: '#ef4444',
+    dark: '#050507',
+    trim: '#f43f5e',
+    shadow: '#7f1d1d',
+  },
+  lv50: {
+    core: '#fffbeb',
+    edge: '#ffffff',
+    crimson: '#f43f5e',
+    dark: '#050507',
+    trim: '#fbbf24',
+    shadow: '#991b1b',
+  },
+};
+
+const AssassinDaggerSvg: React.FC<{ tier: ArmorSetTier; className: string }> = ({ tier, className }) => {
+  const palette = ASSASSIN_TIER_PALETTE[tier] ?? ASSASSIN_TIER_PALETTE.lv1;
+  const gradA = `assDaggerBladeA_${tier}`;
+  const gradB = `assDaggerBladeB_${tier}`;
+  return (
+    <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradA} x1="10" y1="38" x2="39" y2="9" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={palette.dark} />
+          <stop offset="55%" stopColor={palette.crimson} />
+          <stop offset="100%" stopColor={palette.edge} />
+        </linearGradient>
+        <linearGradient id={gradB} x1="38" y1="38" x2="9" y2="9" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={palette.dark} />
+          <stop offset="55%" stopColor={palette.shadow} />
+          <stop offset="100%" stopColor={palette.edge} />
+        </linearGradient>
+      </defs>
+      {/* Crimson shadow aura */}
+      <circle cx="24" cy="24" r="16" fill={palette.crimson} opacity="0.14" />
+      {/* Back left-pointing curved dagger */}
+      <path
+        d="M33 32L14 14L9 8L17 11L35 29L33 32Z"
+        fill={`url(#${gradB})`}
+        stroke={palette.trim}
+        strokeWidth="1.3"
+        strokeLinejoin="round"
+      />
+      <path d="M31 33L37 39" stroke={palette.crimson} strokeWidth="2.8" strokeLinecap="round" />
+      <path d="M29 34L35 28" stroke={palette.trim} strokeWidth="2.2" strokeLinecap="round" />
+      {/* Front right-pointing crimson twin dagger */}
+      <path
+        d="M15 32L34 14L40 8L31 11L13 29L15 32Z"
+        fill={`url(#${gradA})`}
+        stroke={palette.core}
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      <path d="M18 28L36 11" stroke={palette.core} strokeWidth="1.1" opacity="0.85" />
+      <path d="M17 33L11 39" stroke={palette.crimson} strokeWidth="3" strokeLinecap="round" />
+      <path d="M19 34L13 28" stroke={palette.trim} strokeWidth="2.3" strokeLinecap="round" />
+      <circle cx="24" cy="22.5" r="2.1" fill={palette.core} stroke={palette.crimson} strokeWidth="1.1" />
+    </svg>
+  );
+};
+
+const AssassinHelmSvg: React.FC<{ tier: ArmorSetTier; className: string }> = ({ tier, className }) => {
+  const palette = ASSASSIN_TIER_PALETTE[tier] ?? ASSASSIN_TIER_PALETTE.lv1;
+  return (
+    <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+      {/* Shadow hood & wolf-ear crest */}
+      <path
+        d="M12 20L15 8L21 15H27L33 8L36 20L38 35L24 41L10 35L12 20Z"
+        fill={palette.dark}
+        stroke={palette.trim}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      {/* Crimson face mask */}
+      <path
+        d="M14 27L24 31L34 27L31 37L24 40L17 37L14 27Z"
+        fill={palette.shadow}
+        stroke={palette.crimson}
+        strokeWidth="1.4"
+        strokeLinejoin="round"
+      />
+      {/* Glowing crimson eyes */}
+      <path d="M16.5 22L21.5 24L17 25.5L16.5 22Z" fill={palette.core} />
+      <path d="M31.5 22L26.5 24L31 25.5L31.5 22Z" fill={palette.core} />
+      <path d="M24 14L26.5 19H21.5L24 14Z" fill={palette.crimson} />
+    </svg>
+  );
+};
+
+const AssassinArmorSvg: React.FC<{ tier: ArmorSetTier; className: string }> = ({ tier, className }) => {
+  const palette = ASSASSIN_TIER_PALETTE[tier] ?? ASSASSIN_TIER_PALETTE.lv1;
+  const gradId = `assArmorGrad_${tier}`;
+  return (
+    <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="24" y1="8" x2="24" y2="42" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={palette.shadow} />
+          <stop offset="100%" stopColor={palette.dark} />
+        </linearGradient>
+      </defs>
+      {/* Bladed shoulder mantle + dark shadow coat */}
+      <path
+        d="M14 9L24 13L34 9L41 16L36 23L33 21L36 41L24 37L12 41L15 21L12 23L7 16L14 9Z"
+        fill={`url(#${gradId})`}
+        stroke={palette.trim}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      {/* Crimson cross harness */}
+      <path d="M16 14L32 30M32 14L16 30" stroke={palette.crimson} strokeWidth="2" strokeLinecap="round" />
+      <path d="M15 29H33" stroke={palette.trim} strokeWidth="1.8" />
+      <polygon points="24,18 27,22 24,26 21,22" fill={palette.core} stroke={palette.crimson} strokeWidth="1.1" />
+    </svg>
+  );
+};
+
+const AssassinArmsSvg: React.FC<{ tier: ArmorSetTier; className: string }> = ({ tier, className }) => {
+  const palette = ASSASSIN_TIER_PALETTE[tier] ?? ASSASSIN_TIER_PALETTE.lv1;
+  return (
+    <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+      <path
+        d="M9 22L17 12L22 19L16 36L8 31L9 22Z"
+        fill={palette.dark}
+        stroke={palette.trim}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M39 22L31 12L26 19L32 36L40 31L39 22Z"
+        fill={palette.shadow}
+        stroke={palette.trim}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      {/* Wrist claw blades */}
+      <path d="M9 24L5 18M12 21L8 15" stroke={palette.edge} strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M39 24L43 18M36 21L40 15" stroke={palette.edge} strokeWidth="1.6" strokeLinecap="round" />
+      <path d="M12 28L18 22M36 28L30 22" stroke={palette.crimson} strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+};
+
+const AssassinBootsSvg: React.FC<{ tier: ArmorSetTier; className: string }> = ({ tier, className }) => {
+  const palette = ASSASSIN_TIER_PALETTE[tier] ?? ASSASSIN_TIER_PALETTE.lv1;
+  return (
+    <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+      <path
+        d="M11 11H20V31L24 37H10V27L11 11Z"
+        fill={palette.dark}
+        stroke={palette.trim}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M28 11H37L38 27V37H24L28 31V11Z"
+        fill={palette.shadow}
+        stroke={palette.trim}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      <path d="M11 18L20 15M28 15L37 18" stroke={palette.crimson} strokeWidth="1.8" />
+      <path d="M11 26L20 23M28 23L37 26" stroke={palette.crimson} strokeWidth="1.6" />
+      <circle cx="15.5" cy="32.5" r="1.6" fill={palette.core} />
+      <circle cx="32.5" cy="32.5" r="1.6" fill={palette.core} />
+    </svg>
+  );
+};
+
+function renderAssassinGearSvg(piece: SetPieceKey, tier: ArmorSetTier, className: string): React.ReactNode | null {
+  switch (piece) {
+    case 'dagger':
+      return <AssassinDaggerSvg tier={tier} className={className} />;
+    case 'helm':
+      return <AssassinHelmSvg tier={tier} className={className} />;
+    case 'armor':
+      return <AssassinArmorSvg tier={tier} className={className} />;
+    case 'arms':
+      return <AssassinArmsSvg tier={tier} className={className} />;
+    case 'boots':
+      return <AssassinBootsSvg tier={tier} className={className} />;
+    default:
+      return null;
+  }
+}
+
 const RemoteBagIcon: React.FC<{
   logicalPath: string;
   alt?: string;
@@ -353,6 +586,32 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
   ({ itemId, equippedSet = 'lv1', characterClass = 'knight', className = 'h-full w-full' }) => {
     const parsedPiece = parseGearPieceItemId(itemId);
     if (parsedPiece) {
+      if (parsedPiece.piece === 'dagger') {
+        return (
+          <ProcessedIcon
+            spec={getAssassinPieceIconSpec('dagger', parsedPiece.tier)}
+            alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'กริชคู่แอสซิน'}
+            className={className}
+            fallback={<AssassinDaggerSvg tier={parsedPiece.tier} className={className} />}
+          />
+        );
+      }
+      if (
+        characterClass === 'assassin' &&
+        (parsedPiece.piece === 'helm' ||
+          parsedPiece.piece === 'armor' ||
+          parsedPiece.piece === 'arms' ||
+          parsedPiece.piece === 'boots')
+      ) {
+        return (
+          <ProcessedIcon
+            spec={getAssassinPieceIconSpec(parsedPiece.piece, parsedPiece.tier)}
+            alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'อุปกรณ์แอสซิน'}
+            className={className}
+            fallback={renderAssassinGearSvg(parsedPiece.piece, parsedPiece.tier, className)}
+          />
+        );
+      }
       if (parsedPiece.piece === 'orb') {
         return (
           <ProcessedIcon
@@ -426,6 +685,16 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
 
     const fullSetTier = itemId.startsWith('set_') ? BAG_ITEM_DEFS[itemId]?.setTier : undefined;
     if (fullSetTier) {
+      if (characterClass === 'assassin') {
+        return (
+          <ProcessedIcon
+            spec={getAssassinPieceIconSpec('armor', fullSetTier)}
+            alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'ชุดเกราะแอสซิน'}
+            className={className}
+            fallback={<AssassinArmorSvg tier={fullSetTier} className={className} />}
+          />
+        );
+      }
       if (characterClass === 'mage') {
         return (
           <ProcessedIcon
@@ -462,6 +731,19 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
 
     const piece = EQUIP_ICON_PIECE[itemId];
     if (piece) {
+      if (
+        characterClass === 'assassin' &&
+        (piece === 'helm' || piece === 'armor' || piece === 'arms' || piece === 'boots' || piece === 'dagger')
+      ) {
+        return (
+          <ProcessedIcon
+            spec={getAssassinPieceIconSpec(piece, equippedSet)}
+            alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'อุปกรณ์แอสซิน'}
+            className={className}
+            fallback={renderAssassinGearSvg(piece, equippedSet, className)}
+          />
+        );
+      }
       if (piece === 'orb') {
         return (
           <ProcessedIcon
@@ -545,6 +827,22 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
 
       case 'warp_scroll':
         return <RemoteBagIcon logicalPath="/ui/drops/warp-scroll.webp" className={className} />;
+
+      case 'dungeon_ticket':
+        return (
+          <RemoteBagIcon
+            logicalPath={DUNGEON_TICKET_ICON_URL}
+            alt="ใบดัน (LV30+)"
+            className={className}
+            fallback={
+              <svg viewBox="0 0 48 48" className={className} fill="none" aria-hidden="true">
+                <rect x="6" y="12" width="36" height="24" rx="4" fill="#450a0a" stroke="#fbbf24" strokeWidth="2.5" />
+                <path d="M16 12V36M32 12V36" stroke="#fbbf24" strokeDasharray="3 3" strokeWidth="1.5" />
+                <path d="M24 18L26.5 23L31.5 24L27.5 27.5L28.5 32.5L24 29.8L19.5 32.5L20.5 27.5L16.5 24L21.5 23L24 18Z" fill="#fde047" />
+              </svg>
+            }
+          />
+        );
 
       case 'transform_scroll':
         return (

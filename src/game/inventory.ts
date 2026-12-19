@@ -38,6 +38,7 @@ export type BagItemId =
   | 'divine_elixir'
   | 'warp_scroll'
   | 'transform_scroll'
+  | 'dungeon_ticket'
   | 'ancient_key'
   | 'mana_shard'
   | 'magic_scroll'
@@ -82,6 +83,7 @@ export interface InventoryState {
   divineElixirs: number;
   warpScrolls: number;
   transformScrolls: number;
+  dungeonTickets: number;
   manaShards: number;
   ancientKeys: number;
   magicScrolls: number;
@@ -110,6 +112,7 @@ export const DEFAULT_INVENTORY: InventoryState = {
   divineElixirs: 2,
   warpScrolls: 3,
   transformScrolls: 5,
+  dungeonTickets: 0,
   manaShards: 0,
   ancientKeys: 0,
   magicScrolls: 0,
@@ -146,6 +149,7 @@ export const PIECE_SLOT_LABEL_TH: Record<GearPieceSlot, string> = {
   sword: 'ดาบคู่',
   bow: 'คันธนู',
   orb: 'คฑาเวท',
+  dagger: 'กริชคู่',
 };
 
 export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, string>> = {
@@ -159,6 +163,7 @@ export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, stri
     sword: 'ดาบคู่ฝึกหัด (Lv.1)',
     bow: 'ธนูไม้ฝึกหัด (Lv.1)',
     orb: 'คฑาเวทฝึกหัด (Lv.1)',
+    dagger: 'กริชคู่เงาฝึกหัด (Lv.1)',
   },
   lv10: {
     helm: 'หมวกเหล็กกล้ารุ่งอรุณ (Lv.10)',
@@ -170,6 +175,7 @@ export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, stri
     sword: 'ดาบคู่เหล็กกล้า (Lv.10)',
     bow: 'ธนูเหล็กกล้า (Lv.10)',
     orb: 'คฑาสายฟ้ารุ่งอรุณ (Lv.10)',
+    dagger: 'กริชคู่เหล็กทมิฬ (Lv.10)',
   },
   lv20: {
     helm: 'หมวกองครักษ์ราชันย์ (Lv.20)',
@@ -181,6 +187,7 @@ export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, stri
     sword: 'ดาบคู่องครักษ์ราชันย์ (Lv.20)',
     bow: 'ธนูทองคำราชันย์ (Lv.20)',
     orb: 'คฑาเวทอเวจีราชันย์ (Lv.20)',
+    dagger: 'กริชคู่เขี้ยวโลหิต (Lv.20)',
   },
   lv30: {
     helm: 'หมวกขุนพลปีกแสง (Lv.30)',
@@ -192,6 +199,7 @@ export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, stri
     sword: 'ดาบคู่ปีกแสง (Lv.30)',
     bow: 'ธนูปีกแสง (Lv.30)',
     orb: 'คฑาพายุอัสนี (Lv.30)',
+    dagger: 'กริชคู่หมาป่าจันทรา (Lv.30)',
   },
   lv40: {
     helm: 'หมวกมหาอัศวินสวรรค์ (Lv.40)',
@@ -203,6 +211,7 @@ export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, stri
     sword: 'ดาบคู่ศักดิ์สิทธิ์สวรรค์ (Lv.40)',
     bow: 'ธนูเทพสวรรค์ (Lv.40)',
     orb: 'คฑาจักรพรรดิดารา (Lv.40)',
+    dagger: 'กริชคู่สุริยุปราคา (Lv.40)',
   },
   lv50: {
     helm: 'มงกุฎเทพเซราฟิม (Lv.50)',
@@ -214,6 +223,7 @@ export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, stri
     sword: 'มหาดาบคู่เซราฟิมนิรันดร์ (Lv.50)',
     bow: 'มหาธนูเซราฟิมนิรันดร์ (Lv.50)',
     orb: 'มหาคฑาเซราฟิมนิรันดร์ (Lv.50)',
+    dagger: 'มหากริชคู่ราชันย์เงา (Lv.50)',
   },
 };
 
@@ -262,10 +272,10 @@ const RARITY_BY_TIER: Record<ArmorSetTier, 'common' | 'rare' | 'epic' | 'legenda
 };
 
 const BUY_PIECE_GOLD_BY_TIER: Partial<Record<ArmorSetTier, Record<GearPieceSlot, number>>> = {
-  lv1: { helm: 120, armor: 180, arms: 110, boots: 120, ring: 140, neck: 150, sword: 160, bow: 160, orb: 160 },
-  lv10: { helm: 360, armor: 540, arms: 320, boots: 350, ring: 420, neck: 440, sword: 480, bow: 480, orb: 480 },
-  lv20: { helm: 850, armor: 1280, arms: 760, boots: 820, ring: 960, neck: 1020, sword: 1150, bow: 1150, orb: 1150 },
-  lv30: { helm: 1950, armor: 2800, arms: 1750, boots: 1880, ring: 2200, neck: 2350, sword: 2600, bow: 2600, orb: 2600 },
+  lv1: { helm: 120, armor: 180, arms: 110, boots: 120, ring: 140, neck: 150, sword: 160, bow: 160, orb: 160, dagger: 160 },
+  lv10: { helm: 360, armor: 540, arms: 320, boots: 350, ring: 420, neck: 440, sword: 480, bow: 480, orb: 480, dagger: 480 },
+  lv20: { helm: 850, armor: 1280, arms: 760, boots: 820, ring: 960, neck: 1020, sword: 1150, bow: 1150, orb: 1150, dagger: 1150 },
+  lv30: { helm: 1950, armor: 2800, arms: 1750, boots: 1880, ring: 2200, neck: 2350, sword: 2600, bow: 2600, orb: 2600, dagger: 2600 },
 };
 
 const SELL_PIECE_GOLD_BY_TIER: Record<ArmorSetTier, number> = {
@@ -287,6 +297,7 @@ const PIECE_EFFECT_TH: Record<GearPieceSlot, string> = {
   sword: 'เพิ่มพลังโจมตีสายดาบคู่ (อาวุธประจำอาชีพ Royal Knight)',
   bow: 'เพิ่มพลังโจมตีสายธนู (อาวุธประจำอาชีพ Elf Archer)',
   orb: 'เพิ่มพลังโจมตีเวทมนตร์สายฟ้า (อาวุธประจำอาชีพ Mage)',
+  dagger: 'เพิ่มพลังโจมตีและคริติคอลสายสังหาร (อาวุธประจำอาชีพ Assassin)',
 };
 
 const GENERATED_PIECE_DEFS: Record<GearPieceItemId, BagItemDef> = {} as Record<GearPieceItemId, BagItemDef>;
@@ -351,19 +362,27 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'transform_scroll',
     nameTh: 'ใบคัมภีร์แปลงร่าง',
     category: 'consumable',
-    shortEffect: 'ใช้แปลงร่างเป็นเทพเซราฟิมนาน 10 นาที (กดใช้หรือปุ่มแปลงร่าง)',
+    shortEffect: 'ใช้แปลงร่างนาน 2 นาที (กดใช้หรือปุ่มแปลงร่าง)',
     rarity: 'epic',
     buyGold: 3000,
     sellGold: 750,
   },
+  dungeon_ticket: {
+    id: 'dungeon_ticket',
+    nameTh: 'ใบดัน (LV30+)',
+    category: 'consumable',
+    shortEffect: 'ใช้เข้าดันเจี้ยนบัลลังก์จอมมาร 1 ครั้ง (สำหรับ Lv.30 ขึ้นไป)',
+    rarity: 'epic',
+    buyGold: 10000,
+    sellGold: 2500,
+  },
   ancient_key: {
     id: 'ancient_key',
-    nameTh: 'กุญแจโบราณ',
+    nameTh: 'กุญแจไขพลัง',
     category: 'quest',
-    shortEffect: 'กดใช้เปิดหีบสมบัติรับ +120 ทอง & +80 EXP',
-    rarity: 'rare',
+    shortEffect: 'ใช้ไขพลังออฟชั่นอุปกรณ์ Lv.40+ ที่ NPC ช่างตีเหล็ก (+ทอง 10,000 G · 1 ชิ้นไขได้ 1 ครั้ง)',
+    rarity: 'epic',
     sellGold: 60,
-    expValue: 80,
   },
   mana_shard: {
     id: 'mana_shard',
@@ -586,6 +605,7 @@ export function buildBagGridEntries(
   if (inv.hpPotions > 0) list.push({ itemId: 'hp_potion', count: inv.hpPotions, equipped: false });
   if (inv.warpScrolls > 0) list.push({ itemId: 'warp_scroll', count: inv.warpScrolls, equipped: false });
   if (inv.transformScrolls > 0) list.push({ itemId: 'transform_scroll', count: inv.transformScrolls, equipped: false });
+  if (inv.dungeonTickets > 0) list.push({ itemId: 'dungeon_ticket', count: inv.dungeonTickets, equipped: false });
   if (inv.divineElixirs > 0) list.push({ itemId: 'divine_elixir', count: inv.divineElixirs, equipped: false });
   if (inv.expPotions > 0) list.push({ itemId: 'exp_potion', count: inv.expPotions, equipped: false });
   if (inv.ancientKeys > 0) list.push({ itemId: 'ancient_key', count: inv.ancientKeys, equipped: false });

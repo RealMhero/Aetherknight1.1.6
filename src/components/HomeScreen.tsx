@@ -30,6 +30,7 @@ import {
 } from '../game/mapData';
 import { ARMOR_SET_DEFS, getXpRequiredForLevel } from '../game/progression';
 import {
+  ASSASSIN_CLASS_LOGO_URL,
   ELF_CLASS_LOGO_URL,
   getAssetFileName,
   KNIGHT_CLASS_LOGO_URL,
@@ -599,14 +600,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                           ? MAGE_CLASS_LOGO_URL
                           : playerSave.characterClass === 'elf'
                             ? ELF_CLASS_LOGO_URL
-                            : KNIGHT_CLASS_LOGO_URL
+                            : playerSave.characterClass === 'assassin'
+                              ? ASSASSIN_CLASS_LOGO_URL
+                              : KNIGHT_CLASS_LOGO_URL
                       }
                       alt={
                         playerSave.characterClass === 'mage'
                           ? 'Arcane Mage'
                           : playerSave.characterClass === 'elf'
                             ? 'Elf Archer'
-                            : 'Royal Knight'
+                            : playerSave.characterClass === 'assassin'
+                              ? 'Shadow Assassin'
+                              : 'Royal Knight'
                       }
                       referrerPolicy="no-referrer"
                       className="h-10 w-10 shrink-0 rounded-lg border border-amber-400/55 bg-stone-950/85 object-contain p-0.5"
@@ -707,7 +712,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </>
               ) : (
                 <div className="mt-3 rounded-lg border border-amber-300/20 bg-black/40 px-3 py-2.5 text-center text-xs text-amber-100/85">
-                  เข้าสู่หน้าเลือกตัวละคร (สูงสุด 4 สล็อต) เพื่อสร้างอัศวิน Royal Knight, เอลฟ์ Elf หรือจอมเวท Mage ของคุณ
+                  เข้าสู่หน้าเลือกตัวละคร (สูงสุด 4 สล็อต) เพื่อสร้างอัศวิน Royal Knight, เอลฟ์ Elf, จอมเวท Mage หรือแอสซาซิน Shadow Assassin ของคุณ
                 </div>
               )}
 

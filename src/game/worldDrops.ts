@@ -193,7 +193,7 @@ function getDropVisualSpec(drop: NetworkWorldDrop): {
     return { color: 0xc084fc, text: `ขวดยาอัพ EXP x${drop.amount}`, spriteKey: 'exp_potion' };
   }
   if (drop.kind === 'ancient_key') {
-    return { color: 0xfbbf24, text: `กุญแจทองโบราณ x${drop.amount}`, spriteKey: 'ancient_key' };
+    return { color: 0xfbbf24, text: `กุญแจไขพลัง x${drop.amount}`, spriteKey: 'ancient_key' };
   }
   if (drop.kind === 'mana_shard') {
     return { color: 0x38bdf8, text: `ผลึกอัญมณีเวทมนตร์ x${drop.amount}`, spriteKey: 'mana_shard' };

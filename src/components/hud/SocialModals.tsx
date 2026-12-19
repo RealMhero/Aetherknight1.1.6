@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   ArrowUpCircle,
   Castle,
   Crown,
@@ -37,6 +38,7 @@ import { OrnateModalFrame } from './OrnateModalFrame';
 function classLabelTh(cls?: string): string {
   if (cls === 'mage') return 'Mage';
   if (cls === 'elf') return 'Elf';
+  if (cls === 'assassin') return 'Assassin';
   return 'Knight';
 }
 
@@ -527,6 +529,7 @@ export interface FriendsPlayersModalProps {
   onInviteParty: (targetId: string, targetName: string) => void;
   onChallengePvp: (targetId: string, targetName: string) => void;
   onInviteGuild: (targetId: string, targetName: string) => void;
+  onRequestTrade?: (targetId: string, targetName: string) => void;
 }
 
 export const FriendsPlayersModal: React.FC<FriendsPlayersModalProps> = React.memo(
@@ -543,6 +546,7 @@ export const FriendsPlayersModal: React.FC<FriendsPlayersModalProps> = React.mem
     onInviteParty,
     onChallengePvp,
     onInviteGuild,
+    onRequestTrade,
   }) => {
     const [tab, setTab] = useState<'friends' | 'online'>('friends');
 
@@ -733,6 +737,24 @@ export const FriendsPlayersModal: React.FC<FriendsPlayersModalProps> = React.mem
                           >
                             ปาตี้
                           </button>
+                          {onRequestTrade && (
+                            <button
+                              type="button"
+                              disabled={pvpActive}
+                              onClick={() => {
+                                onRequestTrade(p.id, p.name);
+                                onClose();
+                              }}
+                              className={`inline-flex items-center gap-0.5 rounded border px-2 py-1 text-[10px] font-bold ${
+                                pvpActive
+                                  ? 'cursor-not-allowed border-stone-700 bg-stone-900 text-stone-500'
+                                  : 'border-amber-400/65 bg-amber-950/80 text-amber-100 hover:bg-amber-900'
+                              }`}
+                            >
+                              <ArrowLeftRight className="h-2.5 w-2.5" aria-hidden="true" />
+                              <span>เทรด</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             disabled={pvpActive}

@@ -1,4 +1,11 @@
 import { resolveAssetUrl } from '../config/assetManifest.ts';
+import {
+  DEMON_DUNGEON_BOSS_CONFIG,
+  DEMON_DUNGEON_ENTRANCE_IN_CAVE,
+  DEMON_DUNGEON_GUARDIANS,
+  DEMON_DUNGEON_MAP_ID,
+  DEMON_DUNGEON_PLAYER_SPAWN,
+} from './demonDungeonConfig.ts';
 import { getPharaohMonsterSpawnPlan, PHARAOH_BOSS_CONFIG } from './pharaohSpawnConfig.ts';
 import {
   type AllocatedStats,
@@ -20,6 +27,7 @@ export const HEAVEN_FOREST_MAP_ID = 'heaven_forest_v1';
 export const DEMON_CAVE_MAP_ID = 'demon_cave_v1';
 export const GHOST_WASTELAND_MAP_ID = 'ghost_wasteland_v1';
 export const PHARAOH_TEMPLE_MAP_ID = 'pharaoh_temple_v1';
+export { DEMON_DUNGEON_MAP_ID };
 
 // Starting map: หมู่บ้านสเตมิน่า
 export const ACTIVE_MAP_ID = VILLAGE_MAP_ID;
@@ -40,7 +48,13 @@ export function isAdminEmail(email: string | null | undefined): boolean {
 }
 export const MAP_ID_PATTERN = /^[a-zA-Z0-9_:-]+$/;
 
-export type MapBiome = 'village' | 'heaven_forest' | 'demon_cave' | 'ghost_wasteland' | 'pharaoh_temple';
+export type MapBiome =
+  | 'village'
+  | 'heaven_forest'
+  | 'demon_cave'
+  | 'ghost_wasteland'
+  | 'pharaoh_temple'
+  | 'demon_dungeon';
 
 export const MAP_SCENE_IMAGES: Record<string, string> = {
   [VILLAGE_MAP_ID]: resolveAssetUrl('/src/assets/images/map_scene_village_1796758157907.jpg'),
@@ -48,19 +62,22 @@ export const MAP_SCENE_IMAGES: Record<string, string> = {
   [DEMON_CAVE_MAP_ID]: resolveAssetUrl('/src/assets/images/map_scene_demon_cave_1796758158653.jpg'),
   [GHOST_WASTELAND_MAP_ID]: resolveAssetUrl('/src/assets/images/map_scene_ghost_wasteland_1796758157629.jpg'),
   [PHARAOH_TEMPLE_MAP_ID]: '/assets/aistudio/1797088654496_6bb84b96.jpg',
+  [DEMON_DUNGEON_MAP_ID]: '/assets/aistudio/1797672764593_654103b7.jpg',
   village: resolveAssetUrl('/src/assets/images/map_scene_village_1796758157907.jpg'),
   heaven_forest: resolveAssetUrl('/src/assets/images/map_scene_heaven_forest_1796758157903.jpg'),
   demon_cave: resolveAssetUrl('/src/assets/images/map_scene_demon_cave_1796758158653.jpg'),
   ghost_wasteland: resolveAssetUrl('/src/assets/images/map_scene_ghost_wasteland_1796758157629.jpg'),
   pharaoh_temple: '/assets/aistudio/1797088654496_6bb84b96.jpg',
+  demon_dungeon: '/assets/aistudio/1797672764593_654103b7.jpg',
 };
 
 export const MAP_BIOME_LABELS: Record<MapBiome, string> = {
   village: 'เขตปลอดภัย · ลานน้ำพุแห่งอัศวินและปราสาทลอยฟ้า',
   heaven_forest: 'ผืนป่าศักดิ์สิทธิ์ · มอนสเตอร์ Lv.3 - Lv.18',
-  demon_cave: 'ถ้ำมืดใต้พิภพ · มอนสเตอร์ Lv.20 - Lv.31',
+  demon_cave: 'ถ้ำมืดใต้พิภพ · มอนสเตอร์ Lv.20 - Lv.31 · มีทางเข้าดันเจี้ยน',
   ghost_wasteland: 'แดนต้องคำสาป · มอนสเตอร์ Lv.33 - Lv.50',
   pharaoh_temple: 'วิหารโบราณแห่งฟาโร · มอนสเตอร์ Lv.51 - บอส Lv.60',
+  demon_dungeon: 'ดันเจี้ยน 6 ห้อง · เวลา 10 นาที · มินิบอส Lv.65 · บอส Lv.70',
 };
 
 export const MAP_LIMITS = {
@@ -72,7 +89,7 @@ export const MAP_LIMITS = {
   maxPlayableRadius: 500,
   minTerrainSize: 60,
   maxTerrainSize: 2000,
-  maxMonsterSpawns: 64,
+  maxMonsterSpawns: 96,
   maxCrystals: 24,
   maxTrees: 200,
   maxRocks: 80,
@@ -177,7 +194,7 @@ export interface WorldMapData {
   rockCoords: RockCoord[];
 }
 
-export type CharacterClass = 'knight' | 'elf' | 'mage';
+export type CharacterClass = 'knight' | 'elf' | 'mage' | 'assassin';
 export type TransformQuestStatus = 'not_started' | 'active' | 'completed';
 export type CharacterSlotId = 'slot_1' | 'slot_2' | 'slot_3' | 'slot_4';
 export const CHARACTER_SLOT_IDS: ReadonlyArray<CharacterSlotId> = [
@@ -215,6 +232,7 @@ export interface PlayerSaveData {
   miningGloveDurability?: number;
   warpScrolls?: number;
   transformScrolls?: number;
+  dungeonTickets?: number;
   setCounts?: Partial<Record<ArmorSetTier, number>>;
   starterSets?: number;
   kings1Sets?: number;
@@ -228,13 +246,17 @@ export interface PlayerSaveData {
   equippedSet: ArmorSetTier;
   equippedGear?: EquippedGearMap;
   armorEquipped: boolean;
-  weaponMode: 'sword' | 'bow' | 'orb';
+  weaponMode: 'sword' | 'bow' | 'orb' | 'dagger';
   isTransformed?: boolean;
   transformRemainingSec?: number;
+  transformCooldownSec?: number;
   transformUnlocked?: boolean;
   transformQuestStatus?: TransformQuestStatus;
   transformQuestKills?: number;
   characterNameLocked?: boolean;
+  guildId?: string;
+  guildName?: string;
+  guildRole?: 'none' | 'leader' | 'vice_leader' | 'member';
   claimedLevelRewards?: number[];
   learnedSkills: string[];
   preferences?: PlayerPreferences;
@@ -244,6 +266,8 @@ export interface PlayerSaveData {
   lastPosZ: number;
   lastYaw: number;
   playerHp: number;
+  saveRevision?: number;
+  lastTradeId?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -265,6 +289,13 @@ const VALID_MONSTER_KINDS: ReadonlySet<MonsterKind> = new Set([
   'lv54_pharaoh_warden',
   'lv57_pharaoh_champion',
   'lv60_pharaoh_boss',
+  'lv60_demon_lord_boss',
+  'lv55_dun_raider',
+  'lv58_dun_reaver',
+  'lv61_dun_stalker',
+  'lv63_dun_zealot',
+  'lv65_dungeon_miniboss',
+  'lv70_dungeon_finalboss',
 ]);
 
 const LEGACY_MONSTER_KIND_MAP: Record<string, MonsterKind> = {
@@ -288,6 +319,7 @@ const VALID_BIOMES: ReadonlySet<MapBiome> = new Set([
   'demon_cave',
   'ghost_wasteland',
   'pharaoh_temple',
+  'demon_dungeon',
 ]);
 
 const VALID_LANDMARK_KINDS: ReadonlySet<LandmarkKind> = new Set([
@@ -488,7 +520,7 @@ export function buildHeavenForestMapData(): WorldMapData {
     mapId: HEAVEN_FOREST_MAP_ID,
     name: 'ป่าใต้ภูเขาสวรรค์',
     biome: 'heaven_forest',
-    version: 7,
+    version: 8,
     playableRadius: PLAYABLE_RADIUS,
     terrainSize: TERRAIN_SIZE,
     playerSpawn: { x: 0, z: 32, yaw: round2(Math.PI) },
@@ -540,22 +572,32 @@ export function buildHeavenForestMapData(): WorldMapData {
     ],
     // Evenly distributed level-grouped zones across the entire forest (clear of portals & boss arena)
     monsterSpawns: [
-      { x: -24, z: 24, kind: 'lv3_deer', count: 3 },
-      { x: 24, z: 24, kind: 'lv3_deer', count: 3 },
-      { x: -46, z: 20, kind: 'lv3_deer', count: 3 },
-      { x: 46, z: 20, kind: 'lv3_deer', count: 3 },
-      { x: -16, z: 42, kind: 'lv3_deer', count: 2 },
-      { x: 18, z: 42, kind: 'lv3_deer', count: 2 },
-      { x: -42, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: -16, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: 16, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: 44, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: -58, z: 4, kind: 'lv6_wolf', count: 2 },
-      { x: 58, z: 4, kind: 'lv6_wolf', count: 2 },
-      { x: -34, z: -28, kind: 'lv11_bear', count: 3 },
-      { x: 34, z: -28, kind: 'lv11_bear', count: 3 },
-      { x: -18, z: -54, kind: 'lv11_bear', count: 3 },
-      { x: 18, z: -54, kind: 'lv11_bear', count: 3 },
+      { x: -20, z: 22, kind: 'lv3_deer', count: 3 },
+      { x: 20, z: 22, kind: 'lv3_deer', count: 3 },
+      { x: -42, z: 24, kind: 'lv3_deer', count: 3 },
+      { x: 42, z: 24, kind: 'lv3_deer', count: 3 },
+      { x: -62, z: 22, kind: 'lv3_deer', count: 3 },
+      { x: 62, z: 22, kind: 'lv3_deer', count: 3 },
+      { x: -24, z: 48, kind: 'lv3_deer', count: 3 },
+      { x: 24, z: 48, kind: 'lv3_deer', count: 3 },
+      { x: -46, z: 46, kind: 'lv3_deer', count: 3 },
+      { x: 46, z: 46, kind: 'lv3_deer', count: 3 },
+      { x: -16, z: 0, kind: 'lv6_wolf', count: 3 },
+      { x: 16, z: 0, kind: 'lv6_wolf', count: 3 },
+      { x: -38, z: -2, kind: 'lv6_wolf', count: 3 },
+      { x: 38, z: -2, kind: 'lv6_wolf', count: 3 },
+      { x: -64, z: -2, kind: 'lv6_wolf', count: 3 },
+      { x: 64, z: -2, kind: 'lv6_wolf', count: 3 },
+      { x: -54, z: -24, kind: 'lv6_wolf', count: 3 },
+      { x: 54, z: -24, kind: 'lv6_wolf', count: 3 },
+      { x: -32, z: -26, kind: 'lv11_bear', count: 3 },
+      { x: 32, z: -26, kind: 'lv11_bear', count: 3 },
+      { x: -66, z: -28, kind: 'lv11_bear', count: 3 },
+      { x: 66, z: -28, kind: 'lv11_bear', count: 3 },
+      { x: -22, z: -50, kind: 'lv11_bear', count: 3 },
+      { x: 22, z: -50, kind: 'lv11_bear', count: 3 },
+      { x: -34, z: -64, kind: 'lv11_bear', count: 3 },
+      { x: 34, z: -64, kind: 'lv11_bear', count: 3 },
       { x: 0, z: -64, kind: 'lv11_bear', count: 3 },
     ],
     crystalCoords: [],
@@ -574,7 +616,7 @@ export function buildDemonCaveMapData(): WorldMapData {
     const ang = isRing ? (i / 36) * Math.PI * 2 + rand() * 0.1 : rand() * Math.PI * 2;
     const x = Math.cos(ang) * r;
     const z = Math.sin(ang) * r;
-    if (Math.hypot(x, z - 36) < 9 || Math.hypot(x, z + 30) < 10) continue;
+    if (Math.hypot(x, z - 36) < 9 || Math.hypot(x, z + 30) < 10 || Math.hypot(x, z + 44) < 9) continue;
     const s = isRing ? 2.2 + rand() * 1.8 : 0.8 + rand() * 1.4;
     rockCoords.push({
       x: round2(x),
@@ -595,7 +637,7 @@ export function buildDemonCaveMapData(): WorldMapData {
     mapId: DEMON_CAVE_MAP_ID,
     name: 'ถ้ำปีศาจ',
     biome: 'demon_cave',
-    version: 7,
+    version: 8,
     playableRadius: 68,
     terrainSize: TERRAIN_SIZE,
     playerSpawn: { x: 0, z: 30, yaw: round2(Math.PI) },
@@ -615,6 +657,18 @@ export function buildDemonCaveMapData(): WorldMapData {
         spawnZ: -46,
         spawnYaw: round2(Math.PI * 0.25),
       },
+      {
+        id: 'portal_cave_to_dungeon',
+        label: 'ดันเจี้ยนบัลลังก์จอมมาร (10 นาที · ใช้ใบดัน LV30+)',
+        targetMapId: DEMON_DUNGEON_MAP_ID,
+        x: DEMON_DUNGEON_ENTRANCE_IN_CAVE.portalX,
+        z: DEMON_DUNGEON_ENTRANCE_IN_CAVE.portalZ,
+        rotY: DEMON_DUNGEON_ENTRANCE_IN_CAVE.portalRotY,
+        colorHex: '#ef4444',
+        spawnX: DEMON_DUNGEON_PLAYER_SPAWN.x,
+        spawnZ: DEMON_DUNGEON_PLAYER_SPAWN.z,
+        spawnYaw: DEMON_DUNGEON_PLAYER_SPAWN.yaw,
+      },
     ],
     guardSpawns: [],
     landmarks: [
@@ -627,21 +681,31 @@ export function buildDemonCaveMapData(): WorldMapData {
     ],
     // Evenly distributed cavern zones across the entire map (clear of south portal & boss pit)
     monsterSpawns: [
-      { x: -24, z: 24, kind: 'lv20_bat', count: 3 },
-      { x: 24, z: 24, kind: 'lv20_bat', count: 3 },
-      { x: -40, z: 16, kind: 'lv20_bat', count: 3 },
-      { x: 40, z: 16, kind: 'lv20_bat', count: 3 },
-      { x: -34, z: -2, kind: 'lv23_spider', count: 3 },
-      { x: -10, z: 2, kind: 'lv23_spider', count: 3 },
-      { x: 10, z: 2, kind: 'lv23_spider', count: 3 },
-      { x: 34, z: -2, kind: 'lv23_spider', count: 3 },
-      { x: -46, z: -12, kind: 'lv23_spider', count: 2 },
-      { x: 46, z: -12, kind: 'lv23_spider', count: 2 },
-      { x: -32, z: -28, kind: 'lv26_serpent', count: 3 },
-      { x: 32, z: -28, kind: 'lv26_serpent', count: 3 },
-      { x: -18, z: -46, kind: 'lv26_serpent', count: 3 },
-      { x: 18, z: -46, kind: 'lv26_serpent', count: 3 },
-      { x: 0, z: -52, kind: 'lv26_serpent', count: 3 },
+      { x: -20, z: 22, kind: 'lv20_bat', count: 3 },
+      { x: 20, z: 22, kind: 'lv20_bat', count: 3 },
+      { x: -38, z: 22, kind: 'lv20_bat', count: 3 },
+      { x: 38, z: 22, kind: 'lv20_bat', count: 3 },
+      { x: -28, z: 42, kind: 'lv20_bat', count: 3 },
+      { x: 28, z: 42, kind: 'lv20_bat', count: 3 },
+      { x: -50, z: 8, kind: 'lv20_bat', count: 3 },
+      { x: 50, z: 8, kind: 'lv20_bat', count: 3 },
+      { x: -12, z: 2, kind: 'lv23_spider', count: 3 },
+      { x: 12, z: 2, kind: 'lv23_spider', count: 3 },
+      { x: -32, z: 0, kind: 'lv23_spider', count: 3 },
+      { x: 32, z: 0, kind: 'lv23_spider', count: 3 },
+      { x: -52, z: -12, kind: 'lv23_spider', count: 3 },
+      { x: 52, z: -12, kind: 'lv23_spider', count: 3 },
+      { x: -26, z: -16, kind: 'lv23_spider', count: 3 },
+      { x: 26, z: -16, kind: 'lv23_spider', count: 3 },
+      { x: -32, z: -30, kind: 'lv26_serpent', count: 3 },
+      { x: 32, z: -30, kind: 'lv26_serpent', count: 3 },
+      { x: -50, z: -30, kind: 'lv26_serpent', count: 3 },
+      { x: 50, z: -30, kind: 'lv26_serpent', count: 3 },
+      { x: -20, z: -48, kind: 'lv26_serpent', count: 3 },
+      { x: 20, z: -48, kind: 'lv26_serpent', count: 3 },
+      { x: -38, z: -44, kind: 'lv26_serpent', count: 3 },
+      { x: 38, z: -44, kind: 'lv26_serpent', count: 3 },
+      { x: 0, z: -54, kind: 'lv26_serpent', count: 3 },
     ],
     crystalCoords: [],
     treeCoords: [],
@@ -703,7 +767,7 @@ export function buildGhostWastelandMapData(): WorldMapData {
     mapId: GHOST_WASTELAND_MAP_ID,
     name: 'ป่าร้างวิญญาณ',
     biome: 'ghost_wasteland',
-    version: 9,
+    version: 10,
     playableRadius: PLAYABLE_RADIUS,
     terrainSize: TERRAIN_SIZE,
     playerSpawn: { x: 0, z: 30, yaw: round2(Math.PI) },
@@ -754,20 +818,32 @@ export function buildGhostWastelandMapData(): WorldMapData {
     ],
     // Evenly distributed haunted forest zones across all quadrants (clear of portals & boss arena)
     monsterSpawns: [
-      { x: -24, z: 24, kind: 'lv33_skeleton', count: 3 },
-      { x: 24, z: 24, kind: 'lv33_skeleton', count: 3 },
-      { x: -46, z: 18, kind: 'lv33_skeleton', count: 3 },
-      { x: 46, z: 18, kind: 'lv33_skeleton', count: 3 },
-      { x: -42, z: -4, kind: 'lv37_shaman', count: 3 },
+      { x: -22, z: 22, kind: 'lv33_skeleton', count: 3 },
+      { x: 22, z: 22, kind: 'lv33_skeleton', count: 3 },
+      { x: -44, z: 22, kind: 'lv33_skeleton', count: 3 },
+      { x: 44, z: 22, kind: 'lv33_skeleton', count: 3 },
+      { x: -62, z: 18, kind: 'lv33_skeleton', count: 3 },
+      { x: 62, z: 18, kind: 'lv33_skeleton', count: 3 },
+      { x: -26, z: 48, kind: 'lv33_skeleton', count: 3 },
+      { x: 26, z: 48, kind: 'lv33_skeleton', count: 3 },
+      { x: -46, z: 46, kind: 'lv33_skeleton', count: 3 },
+      { x: 46, z: 46, kind: 'lv33_skeleton', count: 3 },
       { x: -14, z: -2, kind: 'lv37_shaman', count: 3 },
       { x: 14, z: -2, kind: 'lv37_shaman', count: 3 },
-      { x: 42, z: -4, kind: 'lv37_shaman', count: 3 },
-      { x: -56, z: -16, kind: 'lv37_shaman', count: 2 },
-      { x: 56, z: 4, kind: 'lv37_shaman', count: 2 },
-      { x: -34, z: -30, kind: 'lv44_spirit', count: 3 },
-      { x: 34, z: -26, kind: 'lv44_spirit', count: 3 },
+      { x: -40, z: -2, kind: 'lv37_shaman', count: 3 },
+      { x: 40, z: -2, kind: 'lv37_shaman', count: 3 },
+      { x: -64, z: -4, kind: 'lv37_shaman', count: 3 },
+      { x: 64, z: -4, kind: 'lv37_shaman', count: 3 },
+      { x: -56, z: -22, kind: 'lv37_shaman', count: 3 },
+      { x: 56, z: -22, kind: 'lv37_shaman', count: 3 },
+      { x: -34, z: -28, kind: 'lv44_spirit', count: 3 },
+      { x: 34, z: -28, kind: 'lv44_spirit', count: 3 },
+      { x: -64, z: -32, kind: 'lv44_spirit', count: 3 },
+      { x: 66, z: -32, kind: 'lv44_spirit', count: 3 },
       { x: -22, z: -52, kind: 'lv44_spirit', count: 3 },
-      { x: 18, z: -54, kind: 'lv44_spirit', count: 3 },
+      { x: 22, z: -52, kind: 'lv44_spirit', count: 3 },
+      { x: -44, z: -52, kind: 'lv44_spirit', count: 3 },
+      { x: 32, z: -64, kind: 'lv44_spirit', count: 3 },
       { x: 0, z: -62, kind: 'lv44_spirit', count: 3 },
     ],
     crystalCoords: [],
@@ -783,7 +859,7 @@ export function buildPharaohTempleMapData(): WorldMapData {
     mapId: PHARAOH_TEMPLE_MAP_ID,
     name: 'วิหารแห่งฟาโร',
     biome: 'pharaoh_temple',
-    version: 4,
+    version: 5,
     playableRadius: 56,
     terrainSize: TERRAIN_SIZE,
     playerSpawn: { x: 0, z: 33, yaw: round2(Math.PI) },
@@ -826,12 +902,55 @@ export function buildPharaohTempleMapData(): WorldMapData {
   };
 }
 
+// 6. Map 6: ดันเจี้ยนบัลลังก์จอมมาร (6-Room Timed 5-Min Instance)
+export function buildDemonDungeonMapData(): WorldMapData {
+  return {
+    mapId: DEMON_DUNGEON_MAP_ID,
+    name: 'ดันเจี้ยนบัลลังก์จอมมาร',
+    biome: 'demon_dungeon',
+    version: 3,
+    playableRadius: 220,
+    terrainSize: TERRAIN_SIZE,
+    playerSpawn: {
+      x: DEMON_DUNGEON_PLAYER_SPAWN.x,
+      z: DEMON_DUNGEON_PLAYER_SPAWN.z,
+      yaw: DEMON_DUNGEON_PLAYER_SPAWN.yaw,
+    },
+    bossSpawn: {
+      x: DEMON_DUNGEON_BOSS_CONFIG.x,
+      z: DEMON_DUNGEON_BOSS_CONFIG.z,
+      name: DEMON_DUNGEON_BOSS_CONFIG.name,
+      level: DEMON_DUNGEON_BOSS_CONFIG.level,
+    },
+    shrineCenter: {
+      x: DEMON_DUNGEON_BOSS_CONFIG.x,
+      z: DEMON_DUNGEON_BOSS_CONFIG.z,
+    },
+    castlePos: { x: 0, y: 80, z: -160 },
+    portals: [],
+    guardSpawns: [],
+    landmarks: [],
+    monsterSpawns: DEMON_DUNGEON_GUARDIANS.map((g) => ({
+      x: g.x,
+      y: g.y,
+      z: g.z,
+      kind: g.kind,
+      count: 1,
+      respawnSec: 99999,
+    })),
+    crystalCoords: [],
+    treeCoords: [],
+    rockCoords: [],
+  };
+}
+
 export const WORLD_MAPS_REGISTRY: Record<string, WorldMapData> = {
   [VILLAGE_MAP_ID]: buildVillageStaminaMapData(),
   [HEAVEN_FOREST_MAP_ID]: buildHeavenForestMapData(),
   [DEMON_CAVE_MAP_ID]: buildDemonCaveMapData(),
   [GHOST_WASTELAND_MAP_ID]: buildGhostWastelandMapData(),
   [PHARAOH_TEMPLE_MAP_ID]: buildPharaohTempleMapData(),
+  [DEMON_DUNGEON_MAP_ID]: buildDemonDungeonMapData(),
 };
 
 export const ALL_DEFAULT_MAPS: WorldMapData[] = [
@@ -840,6 +959,7 @@ export const ALL_DEFAULT_MAPS: WorldMapData[] = [
   WORLD_MAPS_REGISTRY[DEMON_CAVE_MAP_ID],
   WORLD_MAPS_REGISTRY[GHOST_WASTELAND_MAP_ID],
   WORLD_MAPS_REGISTRY[PHARAOH_TEMPLE_MAP_ID],
+  WORLD_MAPS_REGISTRY[DEMON_DUNGEON_MAP_ID],
 ];
 
 export const DEFAULT_WORLD_MAP: WorldMapData = WORLD_MAPS_REGISTRY[ACTIVE_MAP_ID];

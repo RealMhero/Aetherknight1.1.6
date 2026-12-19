@@ -1888,6 +1888,449 @@ export function evaluateSkillChoreography(
         emitBeat('seraph_orb_judgement_end', 2);
       }
     }
+  } else if (state.skillKit === 'normal_dagger') {
+    state.targetCombatForwardSpeed = 0;
+    const preset = state.posePreset ?? `ass_slot_${state.skillSlot}`;
+    const coilIn = (endT: number) =>
+      p < endT ? smoothEnvelope(p / endT) : 1 - smoothEnvelope(Math.max(0, (p - endT) / 0.14));
+
+    if (preset === 'ass_shadow_jab' || preset === 'ass_slot_1') {
+      const coil = coilIn(0.24);
+      const thrust = p >= 0.20 ? Math.sin(Math.min(1, (p - 0.20) / 0.42) * Math.PI) : 0;
+      const follow = p >= 0.56 ? Math.sin(Math.min(1, (p - 0.56) / 0.32) * Math.PI) : 0;
+      state.pelvisYaw = -0.34 * coil + 0.48 * thrust;
+      state.spineTwistY = -0.56 * coil + 0.78 * thrust;
+      state.spineLeanX = -0.10 * coil + 0.34 * thrust;
+      state.leftHipX = -0.52 * thrust;
+      state.rightHipX = 0.32 * thrust;
+      state.leftKneeSwing = 0.86 * thrust;
+      state.rightKneeSwing = 0.42 * thrust;
+      state.rightShoulderX = -0.45 * coil - 1.54 * thrust;
+      state.rightShoulderZ = 0.26 * coil + 0.12 * thrust;
+      state.rightShoulderY = -0.28 * coil + 0.24 * thrust;
+      state.rightElbowX = -1.32 * coil - 0.14 * thrust;
+      state.rightWristX = -0.22 * thrust;
+      state.leftShoulderX = -0.48 - 0.64 * follow;
+      state.leftShoulderZ = -0.26 - 0.24 * follow;
+      state.leftElbowX = -1.04 + 0.42 * follow;
+      if (p > 0.22 && p < 0.64) {
+        const w = Math.sin(((p - 0.22) / 0.42) * Math.PI);
+        state.bashOpacity = w * 0.58;
+        state.bashScale = 0.88 + w * 0.26;
+        state.bashProgress = (p - 0.22) / 0.42;
+        rig.bashTrailMesh.position.set(0.06, 1.18, 1.24);
+        rig.slashLight.color.setHex(0xe11d48);
+        state.targetSlashLight = w * 2.8;
+      }
+      if (state.skillBeatsFired === 0 && p >= 0.34) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_shadow_jab', 0);
+      }
+    } else if (preset === 'ass_crimson_step' || preset === 'ass_slot_2') {
+      const crouch = coilIn(0.24);
+      const cutR = p >= 0.20 && p < 0.58 ? Math.sin(((p - 0.20) / 0.38) * Math.PI) : 0;
+      const cutL = p >= 0.48 ? Math.sin(Math.min(1, (p - 0.48) / 0.42) * Math.PI) : 0;
+      state.customPelvisYOverride = THREE.MathUtils.lerp(0.92, 0.72, Math.max(crouch, cutR * 0.75));
+      state.pelvisYaw = -0.28 * crouch + 0.42 * cutR - 0.44 * cutL;
+      state.spineTwistY = -0.46 * crouch + 0.72 * cutR - 0.78 * cutL;
+      state.spineLeanX = 0.26 * (cutR + cutL);
+      state.rightShoulderX = -1.78 * crouch + 0.08 * cutR;
+      state.rightShoulderZ = 0.68 * crouch - 0.38 * cutR;
+      state.rightElbowX = -1.24 * crouch - 0.20 * cutR;
+      state.leftShoulderX = -0.62 - 1.56 * cutL;
+      state.leftShoulderZ = -0.58 + 0.44 * cutL;
+      state.leftElbowX = -0.96 * (1 - cutL * 0.65);
+      if (p > 0.22 && p < 0.86) {
+        const w = Math.max(cutR, cutL);
+        state.slashOpacity = cutR * 0.62;
+        state.slashScale = 1.18;
+        state.slashProgress = smoothEnvelope(Math.min(1, (p - 0.22) / 0.34));
+        state.leftSlashOpacity = cutL * 0.62;
+        state.leftSlashScale = 1.22;
+        state.leftSlashProgress = smoothEnvelope(Math.max(0, Math.min(1, (p - 0.48) / 0.38)));
+        if (rig.slashTrailMesh.geometry !== slashCrescentGeo) rig.slashTrailMesh.geometry = slashCrescentGeo;
+        if (rig.leftSlashTrailMesh.geometry !== slashCrescentGeo) rig.leftSlashTrailMesh.geometry = slashCrescentGeo;
+        rig.slashTrailMesh.position.set(0.08, 1.18, 0.46);
+        rig.slashTrailMesh.rotation.set(Math.PI * 0.44, -0.65, 0.34);
+        rig.leftSlashTrailMesh.position.set(-0.08, 1.24, 0.48);
+        rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.44, 0.65, -0.34);
+        rig.slashLight.color.setHex(0xdc2626);
+        state.targetSlashLight = w * 3.4;
+      }
+      if (state.skillBeatsFired === 0 && p >= 0.28) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_crimson_step', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.56) {
+        state.skillBeatsFired = 2;
+        emitBeat('ass_crimson_cut', 1);
+      }
+    } else if (preset === 'ass_fang_cross' || preset === 'ass_slot_3') {
+      const coil = coilIn(0.28);
+      const cross = p >= 0.26 ? Math.sin(Math.min(1, (p - 0.26) / 0.50) * Math.PI) : 0;
+      state.spineLeanX = -0.18 * coil + 0.38 * cross;
+      state.leftHipX = -0.56 * cross;
+      state.rightHipX = 0.34 * cross;
+      state.leftKneeSwing = 0.94 * cross;
+      state.rightKneeSwing = 0.42 * cross;
+      state.rightShoulderX = -1.98 * coil + 0.14 * cross;
+      state.rightShoulderZ = 0.88 * coil - 0.62 * cross;
+      state.rightShoulderY = -0.52 * coil + 0.82 * cross;
+      state.rightElbowX = -1.26 * coil - 0.18 * cross;
+      state.leftShoulderX = -1.94 * coil + 0.14 * cross;
+      state.leftShoulderZ = -0.88 * coil + 0.62 * cross;
+      state.leftShoulderY = 0.52 * coil - 0.82 * cross;
+      state.leftElbowX = -1.26 * coil - 0.18 * cross;
+      if (p > 0.26 && p < 0.78) {
+        const w = cross;
+        state.slashOpacity = w * 0.68;
+        state.leftSlashOpacity = w * 0.68;
+        state.slashScale = 1.24;
+        state.leftSlashScale = 1.24;
+        state.slashProgress = smoothEnvelope((p - 0.26) / 0.52);
+        state.leftSlashProgress = state.slashProgress;
+        if (rig.slashTrailMesh.geometry !== slashCrescentGeo) rig.slashTrailMesh.geometry = slashCrescentGeo;
+        if (rig.leftSlashTrailMesh.geometry !== slashCrescentGeo) rig.leftSlashTrailMesh.geometry = slashCrescentGeo;
+        rig.slashTrailMesh.position.set(0.06, 1.22, 0.52);
+        rig.slashTrailMesh.rotation.set(Math.PI * 0.34, -0.78, 0.52);
+        rig.leftSlashTrailMesh.position.set(-0.06, 1.22, 0.52);
+        rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.34, 0.78, -0.52);
+        rig.slashLight.color.setHex(0xe11d48);
+        state.targetSlashLight = w * 3.8;
+      }
+      if (state.skillBeatsFired === 0 && p >= 0.36) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_fang_cross', 0);
+      }
+    } else if (preset === 'ass_phantom_feint' || preset === 'ass_slot_4') {
+      const spinT = THREE.MathUtils.clamp((p - 0.16) / 0.58, 0, 1);
+      const spinActive = p > 0.16 && p < 0.80 ? Math.sin(((p - 0.16) / 0.64) * Math.PI) : 0;
+      state.spinYawAdditive = -Math.PI * 2 * smoothEnvelope(spinT);
+      state.spineLeanX = 0.28 * spinActive;
+      state.rightShoulderX = -1.36 * spinActive;
+      state.rightShoulderZ = 1.04 * spinActive;
+      state.rightElbowX = -0.28;
+      state.leftShoulderX = -1.28 * spinActive;
+      state.leftShoulderZ = -1.04 * spinActive;
+      state.leftElbowX = -0.28;
+      if (spinActive > 0.02) {
+        state.slashOpacity = spinActive * 0.66;
+        state.leftSlashOpacity = spinActive * 0.64;
+        state.slashScale = 1.38;
+        state.leftSlashScale = 1.34;
+        state.slashProgress = spinT;
+        state.leftSlashProgress = (spinT + 0.5) % 1;
+        rig.slashTrailMesh.position.set(0, 1.18, 0.22);
+        rig.slashTrailMesh.rotation.set(Math.PI * 0.5, 0.16, -spinT * Math.PI * 2);
+        rig.leftSlashTrailMesh.position.set(0, 1.34, 0.22);
+        rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.5, -0.16, -spinT * Math.PI * 2 + Math.PI);
+        rig.slashLight.color.setHex(0xbe123c);
+        state.targetSlashLight = spinActive * 4.0;
+      }
+      if (state.skillBeatsFired === 0 && p >= 0.24) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_phantom_feint_1', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.58) {
+        state.skillBeatsFired = 2;
+        emitBeat('ass_phantom_feint_2', 1);
+      }
+    } else if (preset === 'ass_blood_crescent') {
+      const coil = coilIn(0.28);
+      const sweep = p >= 0.26 ? Math.sin(Math.min(1, (p - 0.26) / 0.54) * Math.PI) : 0;
+      state.pelvisYaw = -0.40 * coil + 0.58 * sweep;
+      state.spineTwistY = -0.68 * coil + 0.94 * sweep;
+      state.spineLeanX = -0.14 * coil + 0.34 * sweep;
+      state.rightShoulderX = -1.68 * coil - 0.12 * sweep;
+      state.rightShoulderZ = 1.06 * coil - 0.62 * sweep;
+      state.rightShoulderY = -0.78 * coil + 1.02 * sweep;
+      state.rightElbowX = -1.16 * coil - 0.14 * sweep;
+      state.leftShoulderX = -0.64 * coil - 1.36 * sweep;
+      state.leftShoulderZ = -0.76 * coil + 0.34 * sweep;
+      state.leftElbowX = -0.88 * coil - 0.22 * sweep;
+      if (sweep > 0.02) {
+        state.slashOpacity = sweep * 0.78;
+        state.leftSlashOpacity = sweep * 0.68;
+        state.slashScale = 1.48;
+        state.leftSlashScale = 1.38;
+        state.slashProgress = smoothEnvelope((p - 0.26) / 0.54);
+        state.leftSlashProgress = state.slashProgress;
+        if (rig.slashTrailMesh.geometry !== slashCrescentGeo) rig.slashTrailMesh.geometry = slashCrescentGeo;
+        if (rig.leftSlashTrailMesh.geometry !== slashCrescentGeo) rig.leftSlashTrailMesh.geometry = slashCrescentGeo;
+        rig.slashTrailMesh.position.set(0.0, 1.24, 0.52);
+        rig.slashTrailMesh.rotation.set(Math.PI * 0.46, -0.34, 0.28);
+        rig.leftSlashTrailMesh.position.set(0.0, 1.32, 0.48);
+        rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.46, 0.34, -0.28);
+        rig.slashLight.color.setHex(0xe11d48);
+        state.targetSlashLight = sweep * 4.6;
+      }
+      if (state.skillBeatsFired === 0 && p >= 0.38) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_blood_crescent', 0);
+      }
+    } else if (preset === 'ass_wolf_blink') {
+      const crouch = p < 0.24 ? smoothEnvelope(p / 0.24) : 1 - smoothEnvelope((p - 0.24) / 0.14);
+      const lunge = p >= 0.22 && p < 0.56 ? Math.sin(((p - 0.22) / 0.34) * Math.PI) : 0;
+      const cross = p >= 0.50 ? Math.sin(Math.min(1, (p - 0.50) / 0.42) * Math.PI) : 0;
+      state.customPelvisYOverride = THREE.MathUtils.lerp(0.92, 0.60, crouch);
+      state.spineLeanX = 0.42 * crouch + 0.34 * cross;
+      state.leftHipX = -0.74 * Math.max(lunge, cross);
+      state.rightHipX = 0.48 * Math.max(lunge, cross);
+      state.leftKneeSwing = 1.08 * Math.max(crouch, lunge);
+      state.rightKneeSwing = 0.96 * crouch + 0.38 * cross;
+      state.rightShoulderX = 0.62 * crouch - 1.74 * cross;
+      state.rightShoulderZ = 0.36 * crouch + 0.56 * cross;
+      state.leftShoulderX = 0.62 * crouch - 1.74 * cross;
+      state.leftShoulderZ = -0.36 * crouch - 0.56 * cross;
+      state.rightElbowX = -0.46 * crouch - 0.18 * cross;
+      state.leftElbowX = -0.46 * crouch - 0.18 * cross;
+      state.transformAuraBoost = Math.max(lunge, cross) * 0.95;
+      state.targetSlashLight = Math.max(lunge, cross) * 4.8;
+      rig.slashLight.color.setHex(0xdc2626);
+      if (state.skillBeatsFired === 0 && p >= 0.26) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_wolf_blink_dash', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.56) {
+        state.skillBeatsFired = 2;
+        emitBeat('ass_wolf_blink_strike', 1);
+      }
+    } else if (preset === 'ass_umbral_flurry') {
+      const flurryW = p < 0.14 ? smoothEnvelope(p / 0.14) : p > 0.84 ? 1 - smoothEnvelope((p - 0.84) / 0.16) : 1;
+      const alt = Math.sin(p * Math.PI * 10);
+      state.spineLeanX = 0.28 * flurryW;
+      state.spineTwistY = alt * 0.56 * flurryW;
+      state.leftHipX = -0.48 * flurryW;
+      state.rightHipX = 0.32 * flurryW;
+      state.leftKneeSwing = 0.78 * flurryW;
+      state.rightKneeSwing = 0.42 * flurryW;
+      state.rightShoulderX = (-1.18 + alt * 0.58) * flurryW;
+      state.rightShoulderZ = (0.54 - alt * 0.36) * flurryW;
+      state.rightElbowX = -0.32 - Math.max(0, -alt) * 0.72;
+      state.leftShoulderX = (-1.18 - alt * 0.58) * flurryW;
+      state.leftShoulderZ = (-0.54 - alt * 0.36) * flurryW;
+      state.leftElbowX = -0.32 - Math.max(0, alt) * 0.72;
+      state.slashOpacity = flurryW * 0.64;
+      state.leftSlashOpacity = flurryW * 0.64;
+      state.slashScale = 1.24;
+      state.leftSlashScale = 1.24;
+      state.slashProgress = (p * 4) % 1;
+      state.leftSlashProgress = (p * 4 + 0.5) % 1;
+      if (rig.slashTrailMesh.geometry !== slashCrescentGeo) rig.slashTrailMesh.geometry = slashCrescentGeo;
+      if (rig.leftSlashTrailMesh.geometry !== slashCrescentGeo) rig.leftSlashTrailMesh.geometry = slashCrescentGeo;
+      rig.slashTrailMesh.position.set(0.10, 1.24, 0.48);
+      rig.slashTrailMesh.rotation.set(Math.PI * 0.42, -0.58, alt * 0.55);
+      rig.leftSlashTrailMesh.position.set(-0.10, 1.24, 0.48);
+      rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.42, 0.58, -alt * 0.55);
+      rig.slashLight.color.setHex(0xbe123c);
+      state.targetSlashLight = flurryW * 4.6;
+      const marks = [0.20, 0.36, 0.52, 0.68];
+      while (state.skillBeatsFired < marks.length && p >= marks[state.skillBeatsFired]) {
+        const bIdx = state.skillBeatsFired++;
+        emitBeat('ass_umbral_hit', bIdx);
+      }
+    } else if (preset === 'ass_eclipse_exec') {
+      const hover = p < 0.42 ? smoothEnvelope(p / 0.24) : 1 - smoothEnvelope((p - 0.42) / 0.16);
+      const exec = p >= 0.46 ? Math.sin(Math.min(1, (p - 0.46) / 0.44) * Math.PI) : 0;
+      state.customPelvisYOverride = 0.92 + hover * 0.24 - exec * 0.24;
+      state.pelvisPitchFlip = -0.18 * hover + 0.24 * exec;
+      state.spineLeanX = -0.22 * hover + 0.48 * exec;
+      state.rightShoulderX = -2.48 * hover + 0.20 * exec;
+      state.rightShoulderZ = 0.72 * hover - 0.56 * exec;
+      state.leftShoulderX = -2.48 * hover + 0.20 * exec;
+      state.leftShoulderZ = -0.72 * hover + 0.56 * exec;
+      state.rightElbowX = -0.72 * hover - 0.14 * exec;
+      state.leftElbowX = -0.72 * hover - 0.14 * exec;
+      state.transformAuraBoost = (hover * 0.6 + exec * 1.15);
+      state.targetSlashLight = (hover * 0.5 + exec * 1.4) * 4.4;
+      rig.slashLight.color.setHex(0xe11d48);
+      if (exec > 0.02) {
+        state.slashOpacity = exec * 0.76;
+        state.leftSlashOpacity = exec * 0.76;
+        state.slashScale = 1.56;
+        state.leftSlashScale = 1.56;
+        state.slashProgress = smoothEnvelope((p - 0.46) / 0.44);
+        state.leftSlashProgress = state.slashProgress;
+        if (rig.slashTrailMesh.geometry !== slashCrescentGeo) rig.slashTrailMesh.geometry = slashCrescentGeo;
+        if (rig.leftSlashTrailMesh.geometry !== slashCrescentGeo) rig.leftSlashTrailMesh.geometry = slashCrescentGeo;
+        rig.slashTrailMesh.position.set(0.08, 1.18, 0.56);
+        rig.slashTrailMesh.rotation.set(Math.PI * 0.34, -0.82, 0.56);
+        rig.leftSlashTrailMesh.position.set(-0.08, 1.18, 0.56);
+        rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.34, 0.82, -0.56);
+      }
+      if (state.skillBeatsFired === 0 && p >= 0.22) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_eclipse_mark', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.58) {
+        state.skillBeatsFired = 2;
+        emitBeat('ass_eclipse_cleave', 1);
+      }
+    } else {
+      // ass_sovereign_shadows (Lv.50 Ultimate)
+      const domain = p < 0.26 ? smoothEnvelope(p / 0.26) : 1 - smoothEnvelope((p - 0.26) / 0.14);
+      const rifts = p >= 0.26 && p < 0.74 ? Math.sin(((p - 0.26) / 0.48) * Math.PI) : 0;
+      const fin = p >= 0.72 ? Math.sin(Math.min(1, (p - 0.72) / 0.26) * Math.PI) : 0;
+      state.customPelvisYOverride = THREE.MathUtils.lerp(0.92, 0.58, domain * 0.7 + fin * 0.9);
+      state.spinYawAdditive = rifts > 0 ? -Math.PI * 4 * ((p - 0.26) / 0.48) : 0;
+      state.spineLeanX = 0.24 * domain + 0.18 * rifts + 0.42 * fin;
+      state.rightShoulderX = -1.62 * rifts - 2.18 * fin - 0.45 * domain;
+      state.rightShoulderZ = 1.16 * rifts + 0.44 * fin;
+      state.leftShoulderX = -1.62 * rifts - 2.18 * fin - 0.45 * domain;
+      state.leftShoulderZ = -1.16 * rifts - 0.44 * fin;
+      state.transformAuraBoost = Math.max(domain, rifts, fin) * 1.45;
+      state.targetSlashLight = Math.max(domain * 0.7, rifts, fin * 1.4) * 5.2;
+      rig.slashLight.color.setHex(0xbe123c);
+      if (state.skillBeatsFired === 0 && p >= 0.18) {
+        state.skillBeatsFired = 1;
+        emitBeat('ass_sovereign_domain', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.44) {
+        state.skillBeatsFired = 2;
+        emitBeat('ass_sovereign_rift', 1);
+      }
+      if (state.skillBeatsFired === 2 && p >= 0.62) {
+        state.skillBeatsFired = 3;
+        emitBeat('ass_sovereign_rift', 2);
+      }
+      if (state.skillBeatsFired === 3 && p >= 0.82) {
+        state.skillBeatsFired = 4;
+        emitBeat('ass_sovereign_finisher', 3);
+      }
+    }
+  } else if (state.skillKit === 'seraph_dagger') {
+    state.targetCombatForwardSpeed = 0;
+    const preset = state.posePreset ?? `wolf_slot_${state.skillSlot}`;
+    state.wingBurstSpread = 0;
+
+    if (preset === 'wolf_savage_rend' || preset === 'wolf_slot_1') {
+      const rSwipe = p < 0.48 ? Math.sin((p / 0.48) * Math.PI) : 0;
+      const lSwipe = p >= 0.40 ? Math.sin(Math.min(1, (p - 0.40) / 0.54) * Math.PI) : 0;
+      state.customPelvisYOverride = THREE.MathUtils.lerp(0.92, 0.70, Math.max(rSwipe, lSwipe) * 0.85);
+      state.pelvisYaw = 0.46 * rSwipe - 0.52 * lSwipe;
+      state.spineTwistY = 0.76 * rSwipe - 0.84 * lSwipe;
+      state.spineLeanX = 0.36 * Math.max(rSwipe, lSwipe);
+      state.rightShoulderX = -1.64 * rSwipe - 0.25;
+      state.rightShoulderZ = 0.92 * rSwipe - 0.45 * lSwipe;
+      state.rightElbowX = -0.34;
+      state.leftShoulderX = -0.32 - 1.64 * lSwipe;
+      state.leftShoulderZ = -0.92 * lSwipe + 0.36 * rSwipe;
+      state.leftElbowX = -0.34;
+      state.transformAuraBoost = Math.max(rSwipe, lSwipe) * 1.1;
+      state.targetSlashLight = Math.max(rSwipe, lSwipe) * 4.8;
+      rig.slashLight.color.setHex(0xdc2626);
+      if (rSwipe > 0.02) {
+        state.slashOpacity = rSwipe * 0.74;
+        state.slashScale = 1.38;
+        state.slashProgress = smoothEnvelope(p / 0.48);
+        if (rig.slashTrailMesh.geometry !== slashCrescentGeo) rig.slashTrailMesh.geometry = slashCrescentGeo;
+        rig.slashTrailMesh.position.set(0.06, 1.16, 0.52);
+        rig.slashTrailMesh.rotation.set(Math.PI * 0.40, -0.78, 0.42);
+      }
+      if (lSwipe > 0.02) {
+        state.leftSlashOpacity = lSwipe * 0.74;
+        state.leftSlashScale = 1.38;
+        state.leftSlashProgress = smoothEnvelope((p - 0.40) / 0.54);
+        if (rig.leftSlashTrailMesh.geometry !== slashCrescentGeo) rig.leftSlashTrailMesh.geometry = slashCrescentGeo;
+        rig.leftSlashTrailMesh.position.set(-0.06, 1.20, 0.52);
+        rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.40, 0.78, -0.42);
+      }
+      if (state.skillBeatsFired === 0 && p >= 0.24) {
+        state.skillBeatsFired = 1;
+        emitBeat('wolf_rend_r', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.54) {
+        state.skillBeatsFired = 2;
+        emitBeat('wolf_rend_l', 1);
+      }
+    } else if (preset === 'wolf_dire_pounce' || preset === 'wolf_slot_2') {
+      const crouch = p < 0.22 ? smoothEnvelope(p / 0.22) : 1 - smoothEnvelope((p - 0.22) / 0.14);
+      const leap = p >= 0.18 && p < 0.56 ? Math.sin(((p - 0.18) / 0.38) * Math.PI) : 0;
+      const slam = p >= 0.46 ? Math.sin(Math.min(1, (p - 0.46) / 0.44) * Math.PI) : 0;
+      state.customPelvisYOverride = 0.92 - 0.30 * crouch + 0.52 * leap - 0.34 * slam;
+      state.spineLeanX = 0.44 * crouch - 0.14 * leap + 0.54 * slam;
+      state.leftHipX = -0.82 * Math.max(crouch, slam);
+      state.rightHipX = 0.44 * slam - 0.56 * crouch;
+      state.leftKneeSwing = 1.28 * Math.max(crouch, slam);
+      state.rightKneeSwing = 1.22 * crouch + 0.48 * slam;
+      state.rightShoulderX = -2.26 * leap + 0.22 * slam;
+      state.rightShoulderZ = 0.76 * leap - 0.48 * slam;
+      state.leftShoulderX = -2.26 * leap + 0.22 * slam;
+      state.leftShoulderZ = -0.76 * leap + 0.48 * slam;
+      state.transformAuraBoost = Math.max(leap, slam) * 1.25;
+      state.targetSlashLight = Math.max(leap, slam) * 5.2;
+      rig.slashLight.color.setHex(0xe11d48);
+      if (state.skillBeatsFired === 0 && p >= 0.20) {
+        state.skillBeatsFired = 1;
+        emitBeat('wolf_pounce_leap', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.52) {
+        state.skillBeatsFired = 2;
+        emitBeat('wolf_pounce_slam', 1);
+      }
+    } else if (preset === 'wolf_claw_vortex' || preset === 'wolf_slot_3') {
+      const spinT = THREE.MathUtils.clamp((p - 0.10) / 0.72, 0, 1);
+      const active = p > 0.10 && p < 0.86 ? Math.sin(((p - 0.10) / 0.76) * Math.PI) : 0;
+      const fin = p >= 0.76 ? Math.sin(Math.min(1, (p - 0.76) / 0.24) * Math.PI) : 0;
+      state.customPelvisYOverride = THREE.MathUtils.lerp(0.92, 0.72, active * 0.85);
+      state.spinYawAdditive = -Math.PI * 4 * smoothEnvelope(spinT);
+      state.spineLeanX = 0.34 * active;
+      state.rightShoulderX = -1.36 * active;
+      state.rightShoulderZ = 1.18 * active;
+      state.leftShoulderX = -1.36 * active;
+      state.leftShoulderZ = -1.18 * active;
+      state.transformAuraBoost = Math.max(active, fin) * 1.4;
+      state.targetSlashLight = Math.max(active, fin) * 5.8;
+      rig.slashLight.color.setHex(0xbe123c);
+      if (active > 0.02) {
+        state.slashOpacity = active * 0.78;
+        state.leftSlashOpacity = active * 0.78;
+        state.slashScale = 1.62;
+        state.leftSlashScale = 1.62;
+        state.slashProgress = (spinT * 2) % 1;
+        state.leftSlashProgress = (spinT * 2 + 0.5) % 1;
+        rig.slashTrailMesh.position.set(0, 1.12, 0.24);
+        rig.slashTrailMesh.rotation.set(Math.PI * 0.5, 0.22, -spinT * Math.PI * 4);
+        rig.leftSlashTrailMesh.position.set(0, 1.28, 0.24);
+        rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.5, -0.22, -spinT * Math.PI * 4 + Math.PI);
+      }
+      const pullMarks = [0.24, 0.44, 0.64];
+      while (state.skillBeatsFired < pullMarks.length && p >= pullMarks[state.skillBeatsFired]) {
+        const bIdx = state.skillBeatsFired++;
+        emitBeat('wolf_vortex_pull', bIdx);
+      }
+      if (state.skillBeatsFired === 3 && p >= 0.80) {
+        state.skillBeatsFired = 4;
+        emitBeat('wolf_vortex_hit', 3);
+      }
+    } else {
+      // wolf_fenrir_roar (slot 4)
+      const crouch = p < 0.28 ? smoothEnvelope(p / 0.24) : 1 - smoothEnvelope((p - 0.28) / 0.14);
+      const howl = p >= 0.26 && p < 0.84 ? Math.sin(((p - 0.26) / 0.58) * Math.PI) : 0;
+      state.customPelvisYOverride = THREE.MathUtils.lerp(0.92, 0.66, crouch * 0.9);
+      state.spineLeanX = 0.34 * crouch - 0.32 * howl;
+      state.rightShoulderX = 0.42 * crouch - 0.88 * howl;
+      state.rightShoulderZ = 1.24 * howl + 0.26 * crouch;
+      state.leftShoulderX = 0.42 * crouch - 0.88 * howl;
+      state.leftShoulderZ = -1.24 * howl - 0.26 * crouch;
+      state.rightElbowX = -0.36;
+      state.leftElbowX = -0.36;
+      state.transformAuraBoost = Math.max(crouch * 0.6, howl * 1.75);
+      state.targetSlashLight = Math.max(crouch * 0.7, howl * 1.6) * 5.2;
+      rig.slashLight.color.setHex(0xe11d48);
+      if (state.skillBeatsFired === 0 && p >= 0.22) {
+        state.skillBeatsFired = 1;
+        emitBeat('wolf_roar_moon', 0);
+      }
+      if (state.skillBeatsFired === 1 && p >= 0.48) {
+        state.skillBeatsFired = 2;
+        emitBeat('wolf_roar_burst', 1);
+      }
+      if (state.skillBeatsFired === 2 && p >= 0.76) {
+        state.skillBeatsFired = 3;
+        emitBeat('wolf_roar_aftershock', 2);
+      }
+    }
   }
 
   if (p >= 1) {

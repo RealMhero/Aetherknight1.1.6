@@ -98,6 +98,7 @@ export interface SkillHotbarsConfig {
   knight: ClassSkillHotbar;
   elf: ClassSkillHotbar;
   mage: ClassSkillHotbar;
+  assassin: ClassSkillHotbar;
 }
 
 export function getDefaultSkillHotbars(): SkillHotbarsConfig {
@@ -114,6 +115,10 @@ export function getDefaultSkillHotbars(): SkillHotbarsConfig {
       normal: Array.from({ length: 9 }, (_, i) => `mage_orb_${i + 1}`),
       seraph: Array.from({ length: 4 }, (_, i) => `mage_seraph_${i + 1}`),
     },
+    assassin: {
+      normal: Array.from({ length: 9 }, (_, i) => `assassin_dagger_${i + 1}`),
+      seraph: Array.from({ length: 4 }, (_, i) => `assassin_wolf_${i + 1}`),
+    },
   };
 }
 
@@ -125,6 +130,8 @@ const VALID_ELF_NORMAL_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.elf.normal);
 const VALID_ELF_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.elf.seraph);
 const VALID_MAGE_NORMAL_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.mage.normal);
 const VALID_MAGE_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.mage.seraph);
+const VALID_ASSASSIN_NORMAL_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.assassin.normal);
+const VALID_ASSASSIN_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.assassin.seraph);
 
 function sanitizeBarSlots(
   raw: unknown,
@@ -168,6 +175,10 @@ export function sanitizeSkillHotbars(raw: unknown): SkillHotbarsConfig {
     mage: {
       normal: sanitizeBarSlots(src.mage?.normal, VALID_MAGE_NORMAL_SKILLS, d.mage.normal, 9),
       seraph: sanitizeBarSlots(src.mage?.seraph, VALID_MAGE_SERAPH_SKILLS, d.mage.seraph, 4),
+    },
+    assassin: {
+      normal: sanitizeBarSlots(src.assassin?.normal, VALID_ASSASSIN_NORMAL_SKILLS, d.assassin.normal, 9),
+      seraph: sanitizeBarSlots(src.assassin?.seraph, VALID_ASSASSIN_SERAPH_SKILLS, d.assassin.seraph, 4),
     },
   };
 }

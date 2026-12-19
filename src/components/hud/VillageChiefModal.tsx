@@ -17,7 +17,12 @@ import { makeGearPieceItemId, PIECE_SLOT_LABEL_TH } from '../../game/inventory';
 import type { CharacterClass, TransformQuestStatus } from '../../game/mapData';
 import { getClassPrimaryWeaponSlot, type GearPieceSlot } from '../../game/progression';
 import type { GuildState } from '../../shared/multiplayer';
-import { ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL } from '../../config/assetManifest';
+import {
+  ASSASSIN_CLASS_LOGO_URL,
+  ELF_CLASS_LOGO_URL,
+  KNIGHT_CLASS_LOGO_URL,
+  MAGE_CLASS_LOGO_URL,
+} from '../../config/assetManifest';
 import { BagItemIcon } from './BagItemIcon';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
@@ -74,17 +79,21 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
     }, [onClose]);
 
     const classLabel =
-      characterClass === 'mage'
-        ? 'จอมเวทอสุนีบาต (Arcane Mage)'
-        : characterClass === 'elf'
-          ? 'เอลฟ์นักธนู (Elf Archer)'
-          : 'อัศวินหลวงดาบคู่ (Royal Knight)';
+      characterClass === 'assassin'
+        ? 'แอสซาซินกริชคู่ (Shadow Assassin)'
+        : characterClass === 'mage'
+          ? 'จอมเวทอสุนีบาต (Arcane Mage)'
+          : characterClass === 'elf'
+            ? 'เอลฟ์นักธนู (Elf Archer)'
+            : 'อัศวินหลวงดาบคู่ (Royal Knight)';
     const classLogoUrl =
-      characterClass === 'mage'
-        ? MAGE_CLASS_LOGO_URL
-        : characterClass === 'elf'
-          ? ELF_CLASS_LOGO_URL
-          : KNIGHT_CLASS_LOGO_URL;
+      characterClass === 'assassin'
+        ? ASSASSIN_CLASS_LOGO_URL
+        : characterClass === 'mage'
+          ? MAGE_CLASS_LOGO_URL
+          : characterClass === 'elf'
+            ? ELF_CLASS_LOGO_URL
+            : KNIGHT_CLASS_LOGO_URL;
 
     const weaponSlot = getClassPrimaryWeaponSlot(characterClass);
     const rewardPieces: GearPieceSlot[] = ['helm', 'armor', 'arms', 'boots', 'ring', 'neck', weaponSlot];
@@ -134,7 +143,7 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
         aria-labelledby="village-chief-heading"
       >
         <div
-          className="w-[min(95vw,640px)] max-h-[92dvh]"
+          className="w-[min(96vw,760px)] max-h-[94dvh]"
           onPointerDown={(e) => e.stopPropagation()}
         >
           <OrnateModalFrame
@@ -147,7 +156,7 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
             }
             headingId="village-chief-heading"
             onClose={onClose}
-            bodyClassName="max-h-[76dvh] overflow-y-auto"
+            bodyClassName="max-h-[78dvh] overflow-y-auto"
           >
             <div className="space-y-3 px-1.5 py-1.5 text-xs text-amber-100">
               {/* Compact NPC Header Banner (always neat & minimized on main menu) */}
@@ -208,7 +217,9 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
               {view === 'menu' && (
                 <div className="space-y-3 rounded-xl border border-amber-500/35 bg-stone-950/85 p-3">
                   <p className="text-[12px] leading-relaxed text-amber-100/90">
-                    “ยินดีต้อนรับนักรบผู้กล้า! หากเจ้าต้องการก่อตั้งกิลด์เพื่อรวบรวมสหาย หรือทำภารกิจปลดล็อคพลังร่างแปลงเทพเซราฟิม สามารถเลือกหัวข้อด้านล่างได้เลย”
+                    {characterClass === 'assassin'
+                      ? '“ยินดีต้อนรับนักรบผู้กล้า! หากเจ้าต้องการก่อตั้งกิลด์เพื่อรวบรวมสหาย หรือทำภารกิจปลดล็อคพลังร่างแปลงเงาหมาป่าทมิฬ สามารถเลือกหัวข้อด้านล่างได้เลย”'
+                      : '“ยินดีต้อนรับนักรบผู้กล้า! หากเจ้าต้องการก่อตั้งกิลด์เพื่อรวบรวมสหาย หรือทำภารกิจปลดล็อคพลังร่างแปลงเทพเซราฟิม สามารถเลือกหัวข้อด้านล่างได้เลย”'}
                   </p>
 
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
@@ -219,7 +230,7 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                         setFeedback(null);
                         setView('guild_create');
                       }}
-                      className="knight-ornate-btn knight-ornate-btn-active flex flex-col items-center justify-center gap-1.5 rounded-xl border border-amber-400/75 px-4 py-3.5 text-center transition-transform hover:scale-[1.02] hover:brightness-110"
+                      className="knight-ornate-btn knight-ornate-btn-active flex flex-col items-center justify-center gap-1.5 px-5 py-4 text-center transition-transform hover:scale-[1.02]"
                     >
                       <Castle className="h-6 w-6 text-amber-300" aria-hidden="true" />
                       <span className="font-display text-sm font-black text-amber-100">
@@ -237,7 +248,7 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                         setFeedback(null);
                         setView('transform_quest');
                       }}
-                      className="knight-ornate-btn flex flex-col items-center justify-center gap-1.5 rounded-xl border border-sky-400/60 bg-sky-950/40 px-4 py-3.5 text-center transition-transform hover:scale-[1.02] hover:brightness-110"
+                      className="knight-ornate-btn flex flex-col items-center justify-center gap-1.5 px-5 py-4 text-center transition-transform hover:scale-[1.02]"
                     >
                       <Sparkles className="h-6 w-6 text-sky-300" aria-hidden="true" />
                       <span className="font-display text-sm font-black text-sky-100">
@@ -258,7 +269,7 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                     <button
                       type="button"
                       onClick={onClose}
-                      className="knight-ornate-btn flex flex-col items-center justify-center gap-1.5 rounded-xl border border-stone-500/60 bg-stone-900/80 px-4 py-3.5 text-center transition-transform hover:scale-[1.02] hover:brightness-110"
+                      className="knight-ornate-btn flex flex-col items-center justify-center gap-1.5 px-5 py-4 text-center transition-transform hover:scale-[1.02]"
                     >
                       <XCircle className="h-6 w-6 text-stone-300" aria-hidden="true" />
                       <span className="font-display text-sm font-black text-stone-200">
@@ -408,7 +419,11 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 font-display text-xs font-black text-sky-200">
                       <Sparkles className="h-4 w-4 text-sky-300" aria-hidden="true" />
-                      <span>ภารกิจปลดล็อคพลังเทพเซราฟิม (Lv.30)</span>
+                      <span>
+                        {characterClass === 'assassin'
+                          ? 'ภารกิจปลดล็อคพลังเงาหมาป่าทมิฬ (Lv.30)'
+                          : 'ภารกิจปลดล็อคพลังเทพเซราฟิม (Lv.30)'}
+                      </span>
                     </div>
                     <button
                       type="button"
@@ -427,13 +442,17 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                   <div className="space-y-2.5 rounded-xl border border-amber-500/35 bg-stone-950/85 p-3">
                     <p className="text-[12px] leading-relaxed text-amber-100/90">
                       {transformUnlocked || questStatus === 'completed'
-                        ? '“เจ้าผ่านบททดสอบแห่งป่าร้างวิญญาณได้อย่างสง่างาม พลังแห่งเทพเซราฟิมในกายเจ้าได้ตื่นขึ้นอย่างสมบูรณ์แล้ว!”'
+                        ? characterClass === 'assassin'
+                          ? '“เจ้าผ่านบททดสอบแห่งป่าร้างวิญญาณได้อย่างสง่างาม พลังแห่งเงาหมาป่าทมิฬในกายเจ้าได้ตื่นขึ้นอย่างสมบูรณ์แล้ว!”'
+                          : '“เจ้าผ่านบททดสอบแห่งป่าร้างวิญญาณได้อย่างสง่างาม พลังแห่งเทพเซราฟิมในกายเจ้าได้ตื่นขึ้นอย่างสมบูรณ์แล้ว!”'
                         : questStatus === 'active'
                           ? canComplete
                             ? '“ยอดเยี่ยมมาก! เจ้ากำจัดมอนสเตอร์ Lv.33 ครบ 50 ตัวแล้ว รีบรับรางวัลและปลดล็อคโหมดแปลงร่างของเจ้าได้เลย!”'
                             : '“จงมุ่งหน้าไปยัง ป่าร้างวิญญาณ แล้วกำจัดมอนสเตอร์ Lv.33 ให้ครบ 50 ตัว จากนั้นกลับมาพบข้าที่นี่”'
                           : playerLevel < 30
-                            ? `“พลังแปลงร่างเซราฟิมยังถูกผนึกอยู่ เจ้าต้องฝึกฝนให้ถึง Lv.30 เสียก่อน (ปัจจุบัน Lv.${playerLevel}/30) แล้วค่อยกลับมาคุยรับภารกิจกับข้า”`
+                            ? characterClass === 'assassin'
+                              ? `“พลังแปลงร่างเงาหมาป่าทมิฬยังถูกผนึกอยู่ เจ้าต้องฝึกฝนให้ถึง Lv.30 เสียก่อน (ปัจจุบัน Lv.${playerLevel}/30) แล้วค่อยกลับมาคุยรับภารกิจกับข้า”`
+                              : `“พลังแปลงร่างเซราฟิมยังถูกผนึกอยู่ เจ้าต้องฝึกฝนให้ถึง Lv.30 เสียก่อน (ปัจจุบัน Lv.${playerLevel}/30) แล้วค่อยกลับมาคุยรับภารกิจกับข้า”`
                             : '“ในที่สุดเจ้าก็ก้าวมาถึง Lv.30 แล้ว! ข้ามีภารกิจทดสอบสุดท้าย: จงไปกำจัดมอนสเตอร์ Lv.33 จำนวน 50 ตัว แล้วกลับมาส่งเควสเพื่อปลดล็อคโหมดแปลงร่าง”'}
                     </p>
 
@@ -495,7 +514,11 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                         </div>
                         <div>
                           <div className="text-[11.5px] font-extrabold text-amber-200">ใบคัมภีร์แปลงร่าง ×30</div>
-                          <div className="text-[10px] text-amber-100/75">ใช้สำหรับแปลงร่างเทพเซราฟิม</div>
+                          <div className="text-[10px] text-amber-100/75">
+                            {characterClass === 'assassin'
+                              ? 'ใช้สำหรับแปลงร่างเงาหมาป่าทมิฬ'
+                              : 'ใช้สำหรับแปลงร่างเทพเซราฟิม'}
+                          </div>
                         </div>
                       </div>
                     </div>

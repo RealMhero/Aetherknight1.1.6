@@ -205,6 +205,17 @@ export function buildSkyAndClouds(
       return;
     }
 
+    if (biome === 'demon_dungeon') {
+      skyUniforms.uTopColor.value.set('#0d0708');
+      skyUniforms.uHorizonColor.value.set('#2c120d');
+      skyUniforms.uBottomColor.value.set('#180806');
+      if (scene.fog instanceof THREE.FogExp2) {
+        scene.fog.color.set('#1a0c0a');
+        scene.fog.density = 0.0072;
+      }
+      return;
+    }
+
     if (mode === 'day') {
       skyUniforms.uTopColor.value.set(biome === 'village' ? '#2c76b8' : '#255b8a');
       skyUniforms.uHorizonColor.value.set(biome === 'village' ? '#d7f0df' : '#bfe3d5');

@@ -8,6 +8,9 @@ export const JSDELIVR_CDN_BASE = `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${
 export const TRANSFORM_SCROLL_ICON_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEg3yJdDTk5ZzPogEnEIddBiGH_hiCNZ37UyoMx6cX7lXddMfPi3erp_-AQB1E8vhv4s41Cs553QJ-QTXd5WnN0T_cqFsLy656-0jrpGq0HCr4xg3W_y8JH1T9HOVEwKyhxrCUyZckmgOI6VsLt_ApCybRuo57rJf0PQwgcIgC9kdejxBwlZyHSs8Y-wh73T/s2304/3806.png';
 
+export const DUNGEON_TICKET_ICON_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgZPKCGaSlo9lDkshEK0xVk8vtSxz94X-ChQMEbGgKtS7J6RR665j5AQxdF3wy8nyWw-pAdIv0Zxlmv5F1t7AK6zzRJ6hr3i1TRK2_xv1rp7HA57mrMQpAZGp9BcIZ0uVqFulpmZDbCspxleCTn_BMuoYz-j1Q4WGmjwgapf-AuFxg-kRjxYm6lUO1Q6wIL/s2048/5302.png';
+
 export const DIVINE_ELIXIR_ICON_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhWg2D2L832MK6CXFuiVRdiuQeyX8CO84BqB_lEmA56biqGQgK-l7p5k4Ju7kUHLSqa5E_2uuUp_Ju9cEnekmrT056jpQNUZO59yb38yULCLbMJWJl5VmbPNTTrItU4zENPIoB90KRH6-WERTjH22GQVGps5JsFupTCuNYTMvr7LK9FfuaWMmtg_lMFeLb_/s2048/3804.png';
 
@@ -28,6 +31,18 @@ export const MAGE_SKILL_SHEET_URL =
 
 export const MAGE_CLASS_LOGO_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgrhVtID8gYo5_wxhSz4SWLqpukhaJlZe-L3TpgcysZSCEvFUSEOiQEM5aeVJUilH-q7v8uhgCT-pkU7RZhQwk48HkrgcQYkG0goqjszB0pAYXzAb43mcP9uXGREFI5ob_NcNXzAPBQgkrIdNc1KdXObB9r1gJ4GSDdmdrSbCQ56gznCd9ZFSYSn7U_iYaT/s2048/4796.png';
+
+export const ASSASSIN_CLASS_LOGO_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjViFu1k0RsoqeA4lnPqoDbZ4fwCc9a6P29YSuJnWO5Q3RUbA_9GNhIxN-rzhqztJDgg2cwmj4QBUA0_mnTUiPSOdCJ7D2E6XmItoYcDCV4GhkQddLNA5YUfNXDC05UejoZkowZQX-_kUm9HjyRXppg9EyA_w7GpRvh4zKHP-J9VWYO6iuQEUzCjbIbSKzr/s2048/5129.png';
+
+export const ASSASSIN_SKILL_SHEET_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgULrRNB6TdWeaMR2KqhMIQaCGBsj2q3TusgOlPuD8KMZkjAL_bMSkQ7aHkGH-ddrJsZwUHcjHBR7hlZSoIxzIgILwtpYqju-3aqgkQneAYSJeuEsCPgDFLuOrh32SyoSTySDi79t_FeQXjeQkRIl_d5NE1P03EKChSi9TbsWShFzhO9rbkAcnXA3NupzqC/s2048/5147.jpg';
+
+export const ASSASSIN_WOLF_SKILL_SHEET_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgNaEYx0pI4j3LxbpN2exXYqJ2Zt-uVYe1kIUFrh84HXxlm4k1mmjusKyId_6XJJ2f3U5GbItXdHxoPliyZ05gnb6-VFsPdpsWLKxpeWlsJ9RdnsI_I-_cfc_aqN7_MIYNXbGhcGFqXeDOtg13xFtBcfEQJ1IGCltLLjwYYbN_zS_SCDd8ppOvqVY5zk52k/s2048/5131.jpg';
+
+export const ASSASSIN_EQUIP_SHEET_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgyfKncM5xPc8G_wbw-pzn12a8s8ERU4s99EknBdoarrSDa06srX-RO41mXfVDCTHVmCIWxdYZJDWW1vdvQSErfR1gTWo66LPoiywGokI-thKnyIPaHJgnD-LgJhKoHuvGiA2-oyhbRossu_6D6O74bobtyjUnFIZqcBe4fpmOJQest8f1VkWJE83TzATrm/s2048/5133.png';
 
 export const ORNATE_BUTTON_BG_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhiuKjTG_3YLfH0NrP78Izm46J0n8_SJQnyGCdbgyKrpJPjPHD2DJ02pqx5WXmxOnex6S6o7f1GyNRJMo7raT_b8KVToSvMEWARYCmvp0pRFbZC9PdBrlDAyItvs4P2dmnFlOVL74N9Hftcjg3guZZzwPKvTQmdIUiuB1HZ7Tlzjp6vn7i6U_DR75pvNG8g/s2688/4458.png';
@@ -390,6 +405,118 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     label: 'คฑาเวท Lv.50 (orblv50.glb)',
     approxBytes: 2800000,
   },
+  '/models/ass-hero-v1.glb': {
+    logicalPath: '/models/ass-hero-v1.glb',
+    repoPath: 'public/models/ass-hero-v1.glb',
+    category: 'model',
+    label: 'ตัวละคร Assassin พื้นฐาน (ass-hero-v1.glb)',
+    approxBytes: 12000000,
+  },
+  '/models/asslv1-v1.glb': {
+    logicalPath: '/models/asslv1-v1.glb',
+    repoPath: 'public/models/asslv1-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะ Assassin Lv.1 (asslv1-v1.glb)',
+    approxBytes: 12500000,
+  },
+  '/models/asslv10-v1.glb': {
+    logicalPath: '/models/asslv10-v1.glb',
+    repoPath: 'public/models/asslv10-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะ Assassin Lv.10 (asslv10-v1.glb)',
+    approxBytes: 13500000,
+  },
+  '/models/asslv20-v1.glb': {
+    logicalPath: '/models/asslv20-v1.glb',
+    repoPath: 'public/models/asslv20-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะ Assassin Lv.20 (asslv20-v1.glb)',
+    approxBytes: 14500000,
+  },
+  '/models/asslv30-v1.glb': {
+    logicalPath: '/models/asslv30-v1.glb',
+    repoPath: 'public/models/asslv30-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะ Assassin Lv.30 (asslv30-v1.glb)',
+    approxBytes: 15500000,
+  },
+  '/models/asslv40-v1.glb': {
+    logicalPath: '/models/asslv40-v1.glb',
+    repoPath: 'public/models/asslv40-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะ Assassin Lv.40 (asslv40-v1.glb)',
+    approxBytes: 16500000,
+  },
+  '/models/asslv50-v1.glb': {
+    logicalPath: '/models/asslv50-v1.glb',
+    repoPath: 'public/models/asslv50-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะ Assassin Lv.50 (asslv50-v1.glb)',
+    approxBytes: 17500000,
+  },
+  '/models/kitlv1.glb': {
+    logicalPath: '/models/kitlv1.glb',
+    repoPath: 'public/models/kitlv1.glb',
+    category: 'model',
+    label: 'กริชคู่ Lv.1 (kitlv1.glb)',
+    approxBytes: 2400000,
+  },
+  '/models/kitlv10.glb': {
+    logicalPath: '/models/kitlv10.glb',
+    repoPath: 'public/models/kitlv10.glb',
+    category: 'model',
+    label: 'กริชคู่ Lv.10 (kitlv10.glb)',
+    approxBytes: 2400000,
+  },
+  '/models/kitlv20.glb': {
+    logicalPath: '/models/kitlv20.glb',
+    repoPath: 'public/models/kitlv20.glb',
+    category: 'model',
+    label: 'กริชคู่ Lv.20 (kitlv20.glb)',
+    approxBytes: 2400000,
+  },
+  '/models/kitlv30.glb': {
+    logicalPath: '/models/kitlv30.glb',
+    repoPath: 'public/models/kitlv30.glb',
+    category: 'model',
+    label: 'กริชคู่ Lv.30 (kitlv30.glb)',
+    approxBytes: 2400000,
+  },
+  '/models/kitlv40.glb': {
+    logicalPath: '/models/kitlv40.glb',
+    repoPath: 'public/models/kitlv40.glb',
+    category: 'model',
+    label: 'กริชคู่ Lv.40 (kitlv40.glb)',
+    approxBytes: 2400000,
+  },
+  '/models/kitlv50.glb': {
+    logicalPath: '/models/kitlv50.glb',
+    repoPath: 'public/models/kitlv50.glb',
+    category: 'model',
+    label: 'กริชคู่ Lv.50 (kitlv50.glb)',
+    approxBytes: 2600000,
+  },
+  '/models/assaura-v1.glb': {
+    logicalPath: '/models/assaura-v1.glb',
+    repoPath: 'public/models/assaura-v1.glb',
+    category: 'model',
+    label: 'ออร่าและร่างแปลงเงาหมาป่า (assaura-v1.glb)',
+    approxBytes: 10000000,
+  },
+  '/models/asssword-v1.glb': {
+    logicalPath: '/models/asssword-v1.glb',
+    repoPath: 'public/models/asssword-v1.glb',
+    category: 'model',
+    label: 'อาวุธร่างแปลงเงาหมาป่า (asssword-v1.glb)',
+    approxBytes: 9960032,
+  },
+  '/models/skillass-v2.glb': {
+    logicalPath: '/models/skillass-v2.glb',
+    repoPath: 'public/models/skillass-v2.glb',
+    category: 'model',
+    label: 'เอฟเฟกต์สกิล 3 มิติ Assassin (skillass-v2.glb)',
+    approxBytes: 21121540,
+  },
   '/models/npc1-v1.glb': {
     logicalPath: '/models/npc1-v1.glb',
     repoPath: 'public/models/npc1-v1.glb',
@@ -558,10 +685,54 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     label: 'บอสมหาเทพฟาโร Lv.60 (boss60-v1.glb)',
     approxBytes: 20061220,
   },
+  '/models/dun55-v1.glb': {
+    logicalPath: '/models/dun55-v1.glb',
+    repoPath: 'public/models/dun55-v1.glb',
+    category: 'model',
+    label: 'มอนสเตอร์ดันเจี้ยน Lv.55 (dun55-v1.glb)',
+    approxBytes: 15407620,
+  },
+  '/models/dun58-v1.glb': {
+    logicalPath: '/models/dun58-v1.glb',
+    repoPath: 'public/models/dun58-v1.glb',
+    category: 'model',
+    label: 'มอนสเตอร์ดันเจี้ยน Lv.58 (dun58-v1.glb)',
+    approxBytes: 23564852,
+  },
+  '/models/dun61-v1.glb': {
+    logicalPath: '/models/dun61-v1.glb',
+    repoPath: 'public/models/dun61-v1.glb',
+    category: 'model',
+    label: 'มอนสเตอร์ดันเจี้ยน Lv.61 (dun61-v1.glb)',
+    approxBytes: 24495748,
+  },
+  '/models/dun63-v1.glb': {
+    logicalPath: '/models/dun63-v1.glb',
+    repoPath: 'public/models/dun63-v1.glb',
+    category: 'model',
+    label: 'มอนสเตอร์ดันเจี้ยน Lv.63 (dun63-v1.glb)',
+    approxBytes: 24792180,
+  },
+  '/models/bossdun1-v1.glb': {
+    logicalPath: '/models/bossdun1-v1.glb',
+    repoPath: 'public/models/bossdun1-v1.glb',
+    category: 'model',
+    label: 'มินิบอสดันเจี้ยน Lv.65 (bossdun1-v1.glb)',
+    approxBytes: 24134104,
+  },
+  '/models/bossdun2-v1.glb': {
+    logicalPath: '/models/bossdun2-v1.glb',
+    repoPath: 'public/models/bossdun2-v1.glb',
+    category: 'model',
+    label: 'บอสใหญ่ดันเจี้ยน Lv.70 (bossdun2-v1.glb)',
+    approxBytes: 23572004,
+  },
 };
 
 export const MODEL_PATH_ALIASES: Record<string, string> = {
   '/models/monlv37-v1.glb': 'public/models/mon37-v1.glb',
+  '/models/assaura-v1.gbl': 'public/models/assaura-v1.glb',
+  'assaura-v1.gbl': 'public/models/assaura-v1.glb',
 };
 
 const UI_IMAGE_LOGICAL_PATHS: readonly string[] = [
@@ -766,6 +937,7 @@ export const AUDIO_MANIFEST: Record<string, AssetManifestEntry> = {
 export const ALL_PRELOAD_IMAGE_PATHS: readonly string[] = [
   ...UI_IMAGE_LOGICAL_PATHS.filter((p) => p !== '/favicon.ico' && p !== '/src/assets/images/aetherknight_logo_1796748595418.jpg'),
   TRANSFORM_SCROLL_ICON_URL,
+  DUNGEON_TICKET_ICON_URL,
   DIVINE_ELIXIR_ICON_URL,
   NAMEPLATE_BANNER_ICON_URL,
   KNIGHT_CLASS_LOGO_URL,
@@ -773,6 +945,10 @@ export const ALL_PRELOAD_IMAGE_PATHS: readonly string[] = [
   MAGE_CLASS_LOGO_URL,
   MAGE_CARD_URL,
   MAGE_SKILL_SHEET_URL,
+  ASSASSIN_CLASS_LOGO_URL,
+  ASSASSIN_SKILL_SHEET_URL,
+  ASSASSIN_WOLF_SKILL_SHEET_URL,
+  ASSASSIN_EQUIP_SHEET_URL,
   FRIENDS_MENU_ICON_URL,
 ];
 

@@ -99,7 +99,7 @@ export async function preparePatchCacheForVersion(
       // Ignore storage restriction
     }
   }
-  const needsFreshPatch = forceOverwrite || !hasPatchFirstDownloadCompleted();
+  const needsFreshPatch = forceOverwrite;
   forceReloadNextPass = needsFreshPatch;
   if (forceOverwrite) {
     clearPatchReadyMarker();
@@ -112,7 +112,9 @@ export async function preparePatchCacheForVersion(
           .filter((name) => name !== PATCH_CACHE_NAME && name.startsWith('aetherknight-patch-cache'))
           .map((oldName) => window.caches.delete(oldName)),
       );
-      if (needsFreshPatch) {
+      // Only wipe the active cache when the user explicitly requests a full repair.
+      // Normal patch updates keep cached files and download only new or modified assets.
+      if (forceOverwrite) {
         await window.caches.delete(PATCH_CACHE_NAME);
       }
     } catch {
@@ -128,7 +130,7 @@ export async function inspectPatchCacheSummary(): Promise<{
   allCached: boolean;
 }> {
   const totalCount = ALL_PRELOAD_MODEL_URLS.length;
-  if (forceReloadNextPass || !hasPatchFirstDownloadCompleted()) {
+  if (forceReloadNextPass) {
     return { cachedCount: 0, totalCount, allCached: false };
   }
   if (typeof window === 'undefined' || !('caches' in window)) {
@@ -452,7 +454,24 @@ export async function fetchArrayBufferWithProgress(
       if (cachedRes && cachedRes.ok) {
         const cachedVer = cachedRes.headers.get('X-Patch-Version');
         const cachedBuf = await cachedRes.arrayBuffer();
-        if (cachedBuf.byteLength > 0 && cachedVer === PATCH_VERSION) {
+        if (cachedBuf.byteLength > 0) {
+          // Incremental update: reuse existing cached asset immediately if present
+          // without forcing a full cache clear, and refresh metadata when patch tag advances.
+          if (cachedVer !== PATCH_VERSION) {
+            void cache
+              .put(
+                logicalUrl,
+                new Response(cachedBuf.slice(0), {
+                  status: 200,
+                  headers: {
+                    'Content-Type': cachedRes.headers.get('Content-Type') || 'model/gltf-binary',
+                    'Content-Length': String(cachedBuf.byteLength),
+                    'X-Patch-Version': PATCH_VERSION,
+                  },
+                }),
+              )
+              .catch(() => {});
+          }
           clearAssetFailure(logicalUrl);
           const finalTotal = Math.max(fallbackBytes, cachedBuf.byteLength);
           onBytes?.(finalTotal, finalTotal, { fromCache: true });

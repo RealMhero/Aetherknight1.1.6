@@ -3,15 +3,29 @@ import {
   createOrbAuraVfxInstance,
   createSkillGlbGroup,
   getBowKillSkillParts,
+  getElfAuraFlyParts,
   getSwordAuraSkillParts,
+  hasAssAuraShadowVfxParts,
 } from './character/glbModels';
 import type { DemonMonster } from './monster';
 import type { QualityLevel } from './settings';
 import type { ProceduralTexturePack } from './textures';
 import type { InteractiveCrystal } from './world';
+import { getAssassinVfxBudget } from './assassinSkillConfig.js';
+import { AssassinSkillVfxPool } from './character/assassinSkillVfxPool';
+import { DireWolfAvatarBite } from './character/direWolfAvatarBite';
+import { ShadowCloneManager } from './character/shadowCloneManager';
 
 export type SkillSlot = 1 | 2 | 3 | 4;
-export type SkillKitId = 'normal_sword' | 'normal_bow' | 'seraph_sword' | 'seraph_bow' | 'normal_orb' | 'seraph_orb';
+export type SkillKitId =
+  | 'normal_sword'
+  | 'normal_bow'
+  | 'seraph_sword'
+  | 'seraph_bow'
+  | 'normal_orb'
+  | 'seraph_orb'
+  | 'normal_dagger'
+  | 'seraph_dagger';
 
 export interface PvpSkillTarget {
   id: string;
@@ -267,6 +281,71 @@ function createSoftBoltGlowShader(glowHex = 0x38bdf8): THREE.ShaderMaterial {
         vec3 col = mix(deepRim, midCol, smoothstep(0.08, 0.62, crossFeather));
         col = mix(col, hotCore, coreLine * 0.72);
         gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), alpha);
+      }
+    `,
+  });
+}
+
+function createDimensionalClawRiftShader(isVoidCore: boolean): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uOpacity: { value: 1 },
+      uProgress: { value: 0 },
+      uTime: { value: 0 },
+      uEdgeColor: { value: new THREE.Color(0xdc2626) },
+      uHotColor: { value: new THREE.Color(0xf43f5e) },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: isVoidCore ? THREE.NormalBlending : THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      uniform float uProgress;
+      uniform float uTime;
+      uniform vec3 uEdgeColor;
+      uniform vec3 uHotColor;
+      varying vec2 vUv;
+
+      void main() {
+        if (uOpacity <= 0.004) discard;
+        // Swipe reveal along U (vUv.x from 0 to 1)
+        float sweepFront = smoothstep(0.0, 0.22, uProgress * 1.25 - vUv.x + 0.18);
+        float tipTaper = sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265);
+        float taperPow = pow(max(tipTaper, 0.0), 0.62);
+
+        // Jagged spatial fracture distortion perpendicular to the claw arc
+        float crack = sin(vUv.x * 26.0 + uTime * 16.0) * 0.12 + sin(vUv.x * 52.0 - uTime * 24.0) * 0.06;
+        float dist = abs((vUv.y - 0.5) * 2.0 + crack * (1.0 - taperPow * 0.35));
+
+        ${
+          isVoidCore
+            ? `
+        float coreMask = (1.0 - smoothstep(0.18 * taperPow, 0.48 * taperPow + 0.02, dist)) * sweepFront;
+        float edgeCrimson = smoothstep(0.24 * taperPow, 0.50 * taperPow, dist) * (1.0 - smoothstep(0.50 * taperPow, 0.68 * taperPow, dist)) * sweepFront;
+        vec3 col = mix(vec3(0.008, 0.002, 0.005), uEdgeColor * 0.72, edgeCrimson);
+        float alpha = clamp((coreMask * 0.96 + edgeCrimson * 0.65) * uOpacity * tipTaper, 0.0, 0.96);
+        if (alpha <= 0.005) discard;
+        gl_FragColor = vec4(col, alpha);
+        `
+            : `
+        float outerGlow = exp(-dist * dist * 2.6) * (1.0 - smoothstep(0.25, 1.0, dist)) * sweepFront;
+        float _dRim = (dist - 0.34 * taperPow) / max(0.18, 0.28 * taperPow);
+        float riftRim = exp(-_dRim * _dRim) * sweepFront;
+        float centerHaze = exp(-dist * dist * 9.5) * sweepFront;
+        vec3 col = uEdgeColor * (outerGlow * 0.68 + riftRim * 0.92) + uHotColor * (centerHaze * 0.72 + riftRim * 0.32);
+        float alpha = clamp((outerGlow * 0.44 + riftRim * 0.56 + centerHaze * 0.42) * uOpacity * pow(max(tipTaper, 1e-4), 0.92), 0.0, 0.78);
+        if (alpha <= 0.004) discard;
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.2)), alpha);
+        `
+        }
       }
     `,
   });
@@ -568,6 +647,283 @@ function createSoftConeShader(
   });
 }
 
+function createSoftBloodMoonShader(edgeHex = 0xdc2626, hotHex = 0xf43f5e): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0.78 },
+      uEdgeColor: { value: new THREE.Color(edgeHex) },
+      uHotColor: { value: new THREE.Color(hotHex) },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uEdgeColor;
+      uniform vec3 uHotColor;
+      varying vec2 vUv;
+      void main() {
+        if (uOpacity <= 0.005) discard;
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r >= 1.0) discard;
+        // Soft crescent cutout offset so the moon arc has zero sharp geometry edges
+        float innerCut = length(p - vec2(0.18, 0.14));
+        float _dHalo = (r - 0.52) / 0.24;
+        float outerHalo = exp(-_dHalo * _dHalo) * (1.0 - smoothstep(0.58, 1.0, r));
+        float crescent = smoothstep(0.32, 0.58, innerCut) * (1.0 - smoothstep(0.42, 0.84, r));
+        float ang = atan(p.y, p.x);
+        float wisp = 0.80 + 0.20 * sin(ang * 4.0 - uTime * 3.2 + r * 5.0);
+        float tipFeather = smoothstep(-0.2, 0.85, sin(ang * 1.1 + 0.4) * 0.5 + 0.5);
+        float corona = pow(max(1e-4, 1.0 - r), 2.1) * 0.34;
+        float mask = (outerHalo * 0.42 + crescent * 0.72 * tipFeather + corona) * wisp;
+        vec3 col = mix(uEdgeColor * 0.88, uHotColor * 1.05, smoothstep(0.28, 0.90, crescent));
+        float a = clamp(mask * uOpacity * 0.78, 0.0, 0.78);
+        if (a < 0.006) discard;
+        gl_FragColor = vec4(col, a);
+      }
+    `,
+  });
+}
+
+function createShadowSmokeTexture(): THREE.CanvasTexture {
+  const size = 192;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const lobes = [
+      { x: 0.50, y: 0.50, r: 0.42, a: 0.62 },
+      { x: 0.36, y: 0.46, r: 0.30, a: 0.48 },
+      { x: 0.64, y: 0.44, r: 0.29, a: 0.46 },
+      { x: 0.48, y: 0.34, r: 0.28, a: 0.40 },
+      { x: 0.56, y: 0.62, r: 0.30, a: 0.42 },
+      { x: 0.40, y: 0.62, r: 0.24, a: 0.36 },
+      { x: 0.68, y: 0.58, r: 0.22, a: 0.30 },
+    ];
+    for (let i = 0; i < lobes.length; i++) {
+      const l = lobes[i];
+      const cx = l.x * size;
+      const cy = l.y * size;
+      const rad = l.r * size;
+      const g = ctx.createRadialGradient(cx, cy, rad * 0.05, cx, cy, rad);
+      g.addColorStop(0, `rgba(255,255,255,${l.a.toFixed(3)})`);
+      g.addColorStop(0.45, `rgba(235,230,245,${(l.a * 0.55).toFixed(3)})`);
+      g.addColorStop(0.78, `rgba(210,200,225,${(l.a * 0.16).toFixed(3)})`);
+      g.addColorStop(1, 'rgba(200,190,220,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Multiply subtle outer radial mask so edges reach zero cleanly
+    ctx.globalCompositeOperation = 'destination-in';
+    const mask = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.06, size * 0.5, size * 0.5, size * 0.49);
+    mask.addColorStop(0, 'rgba(255,255,255,1)');
+    mask.addColorStop(0.65, 'rgba(255,255,255,0.72)');
+    mask.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = mask;
+    ctx.fillRect(0, 0, size, size);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const SHADOW_NOISE_GLSL = `
+  float sHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+  float sNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = sHash(i);
+    float b = sHash(i + vec2(1.0, 0.0));
+    float c = sHash(i + vec2(0.0, 1.0));
+    float d = sHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  }
+  float sFbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 3; i++) {
+      v += a * sNoise(p);
+      p = p * 2.05 + vec2(3.7, 1.9);
+      a *= 0.5;
+    }
+    return v;
+  }
+`;
+
+function createShadowBlinkCoreShader(edgeHex = 0x991b1b): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0.78 },
+      uEdgeColor: { value: new THREE.Color(edgeHex) },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec3 vLocalPos;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      uniform float uTime;
+      void main() {
+        vLocalPos = position;
+        float ripple = sin(position.y * 4.5 - uTime * 4.6) * cos(position.x * 4.2 + uTime * 3.4) * 0.09;
+        vec3 displaced = position + normal * ripple;
+        vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
+        vec3 n = normalMatrix * normal;
+        vNormalView = dot(n, n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+        vViewDir = dot(mvPos.xyz, mvPos.xyz) > 1e-6 ? normalize(-mvPos.xyz) : vec3(0.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uEdgeColor;
+      varying vec3 vLocalPos;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      ${SHADOW_NOISE_GLSL}
+      void main() {
+        if (uOpacity <= 0.008) discard;
+        vec3 nv = dot(vNormalView, vNormalView) > 1e-6 ? normalize(vNormalView) : vec3(0.0, 1.0, 0.0);
+        vec3 vd = dot(vViewDir, vViewDir) > 1e-6 ? normalize(vViewDir) : vec3(0.0, 0.0, 1.0);
+        float ndv = abs(dot(nv, vd));
+        // Soft billowing cloud fade toward silhouette edge — zero hard ball outline
+        float softSphere = pow(clamp(ndv, 1e-4, 1.0), 1.65);
+        float n1 = sFbm(vLocalPos.xy * 2.4 + vec2(uTime * 0.65, -uTime * 1.15));
+        float n2 = sFbm(vLocalPos.zy * 2.8 - vec2(uTime * 0.55, uTime * 0.95));
+        float mist = smoothstep(0.18, 0.88, n1 * 0.56 + n2 * 0.44);
+        float halo = smoothstep(0.08, 0.68, mist) * smoothstep(0.0, 0.42, ndv);
+        vec3 col = mix(vec3(0.016, 0.012, 0.028), uEdgeColor * 0.78, smoothstep(0.32, 0.92, (1.0 - ndv) * 0.62 + mist * 0.46));
+        float alpha = clamp((softSphere * (0.36 + mist * 0.58) + halo * 0.24) * uOpacity * 0.82, 0.0, 0.78);
+        if (alpha < 0.008) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+function createShadowBlinkPlumeShader(edgeHex = 0x581c87): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0.74 },
+      uEdgeColor: { value: new THREE.Color(edgeHex) },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      uniform float uTime;
+      void main() {
+        vUv = uv;
+        float sway = sin(uv.y * 5.0 - uTime * 3.8 + uv.x * 12.5663) * 0.08 * uv.y;
+        vec3 displaced = position + normal * sway;
+        vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
+        vec3 n = normalMatrix * normal;
+        vNormalView = dot(n, n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+        vViewDir = dot(mvPos.xyz, mvPos.xyz) > 1e-6 ? normalize(-mvPos.xyz) : vec3(0.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uEdgeColor;
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+      ${SHADOW_NOISE_GLSL}
+      void main() {
+        if (uOpacity <= 0.008) discard;
+        float vMask = smoothstep(0.0, 0.28, vUv.y) * (1.0 - smoothstep(0.10, 1.0, vUv.y));
+        float seamlessX = sin(vUv.x * 6.2831853) * 1.45;
+        float seamlessZ = cos(vUv.x * 6.2831853) * 1.45;
+        float n1 = sFbm(vec2(seamlessX + uTime * 0.55, vUv.y * 3.1 - uTime * 1.35));
+        float n2 = sFbm(vec2(seamlessZ - uTime * 0.42, vUv.y * 2.6 - uTime * 0.92));
+        float swirl = smoothstep(0.22, 0.86, n1 * 0.55 + n2 * 0.45);
+        vec3 nv = dot(vNormalView, vNormalView) > 1e-6 ? normalize(vNormalView) : vec3(0.0, 1.0, 0.0);
+        vec3 vd = dot(vViewDir, vViewDir) > 1e-6 ? normalize(vViewDir) : vec3(0.0, 0.0, 1.0);
+        float soft = pow(clamp(abs(dot(nv, vd)), 1e-4, 1.0), 1.45);
+        vec3 col = mix(vec3(0.014, 0.010, 0.024), uEdgeColor * 0.86, pow(max(swirl, 1e-4), 1.8) * 0.42);
+        float alpha = clamp(vMask * swirl * soft * uOpacity * 0.68, 0.0, 0.72);
+        if (alpha < 0.008) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+function createShadowBlinkGroundShader(edgeHex = 0x991b1b): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0.76 },
+      uEdgeColor: { value: new THREE.Color(edgeHex) },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uEdgeColor;
+      varying vec2 vUv;
+      ${SHADOW_NOISE_GLSL}
+      void main() {
+        if (uOpacity <= 0.008) discard;
+        vec2 p = (vUv - 0.5) * 2.0;
+        float r = length(p);
+        if (r > 1.0) discard;
+        float swirlN = sFbm(p * 2.6 + vec2(uTime * 0.42, -uTime * 0.36));
+        float poolMask = pow(max(1e-4, 1.0 - r), 1.95) * (0.58 + 0.52 * swirlN);
+        float _dBand = (r - 0.58) / 0.24;
+        float rimBand = exp(-_dBand * _dBand) * (1.0 - smoothstep(0.68, 1.0, r)) * swirlN;
+        vec3 col = mix(vec3(0.012, 0.009, 0.020), uEdgeColor * 0.92, clamp(rimBand * 1.15, 0.0, 0.85));
+        float alpha = clamp((poolMask * 0.68 + rimBand * 0.34) * uOpacity, 0.0, 0.78);
+        if (alpha < 0.008) discard;
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
 interface TransientBolt {
   meshCore: THREE.Mesh;
   meshGlow: THREE.Mesh;
@@ -615,6 +971,8 @@ interface BoomerangShield {
 
 interface SwordEnergyWave {
   group: THREE.Group;
+  origin: THREE.Vector3;
+  maxRange: number;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   age: number;
@@ -635,6 +993,7 @@ interface SkyArrowRain {
   runeMat: THREE.MeshBasicMaterial;
   targetMonster: DemonMonster | null;
   center: THREE.Vector3;
+  aoeRadius: number;
   age: number;
   maxAge: number;
   shotsFired: number;
@@ -667,6 +1026,7 @@ interface GodSwordDrop {
   groundRuneMat: THREE.MeshBasicMaterial;
   extraMats: THREE.MeshStandardMaterial[];
   targetPos: THREE.Vector3;
+  aoeRadius: number;
   startY: number;
   age: number;
   impactAge: number;
@@ -705,8 +1065,10 @@ interface ActivePhantomSword extends PhantomSwordPoolSlot {
 
 interface WingBurstEffect {
   group: THREE.Group;
-  matSky: THREE.MeshBasicMaterial;
-  matGold: THREE.MeshBasicMaterial;
+  materials: { mat: THREE.Material; baseOpacity: number }[];
+  leftPivot?: THREE.Group;
+  rightPivot?: THREE.Group;
+  baseScale: number;
   age: number;
   maxAge: number;
 }
@@ -717,6 +1079,7 @@ interface LightningCageEffect {
   runeMat: THREE.MeshBasicMaterial;
   pillars: TransientBolt[];
   center: THREE.Vector3;
+  maxRadius: number;
   groundY: number;
   age: number;
   compressStart: number;
@@ -762,6 +1125,9 @@ interface MageOrbPoolSlot {
 
 interface MageOrbProjectile extends MageOrbPoolSlot {
   kind: MageProjectileKind;
+  origin: THREE.Vector3;
+  maxRange: number;
+  chainRadius: number;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   speed: number;
@@ -1033,6 +1399,77 @@ export class SkillVFXManager {
   private mageMeteorRockGeo: THREE.DodecahedronGeometry;
   private mageMeteorCrystalGeo: THREE.OctahedronGeometry;
   private mageMeteorTailGeo: THREE.ConeGeometry;
+  private wolfShadowBodyGeo: THREE.ConeGeometry;
+  private wolfShadowEarGeo: THREE.ConeGeometry;
+  private wolfShadowEyeGeo: THREE.BoxGeometry;
+  private bloodMoonArcGeo: THREE.PlaneGeometry;
+  private dimClawGeo: THREE.PlaneGeometry;
+  private dimClaws: Array<{
+    group: THREE.Group;
+    voidMat: THREE.ShaderMaterial;
+    glowMat: THREE.ShaderMaterial;
+    age: number;
+    maxAge: number;
+    startScale: number;
+    endScale: number;
+    driftDir: THREE.Vector3;
+  }> = [];
+  private dimClawPool: Array<{
+    group: THREE.Group;
+    voidMat: THREE.ShaderMaterial;
+    glowMat: THREE.ShaderMaterial;
+  }> = [];
+  private wolfEchoes: Array<{
+    group: THREE.Group;
+    mats: Array<THREE.MeshBasicMaterial | THREE.ShaderMaterial>;
+    age: number;
+    maxAge: number;
+    driftDir: THREE.Vector3;
+    driftSpeed: number;
+    startScale: number;
+    endScale: number;
+  }> = [];
+  private shadowSmokeTex: THREE.CanvasTexture;
+  private shadowSmokePuffs: Array<{
+    sprite: THREE.Sprite;
+    mat: THREE.SpriteMaterial;
+    vel: THREE.Vector3;
+    rotSpeed: number;
+    age: number;
+    maxAge: number;
+    startScale: number;
+    endScale: number;
+    baseOpacity: number;
+  }> = [];
+  private shadowSmokePool: Array<{ sprite: THREE.Sprite; mat: THREE.SpriteMaterial }> = [];
+  private shadowBlinkSphereGeo: THREE.SphereGeometry;
+  private shadowBlinkDomeGeo: THREE.CylinderGeometry;
+  private shadowBlinkRingGeo: THREE.PlaneGeometry;
+  private shadowBlinkVfx: Array<{
+    group: THREE.Group;
+    coreMesh: THREE.Mesh;
+    plumeMesh: THREE.Mesh;
+    groundMesh: THREE.Mesh;
+    coreMat: THREE.ShaderMaterial;
+    plumeMat: THREE.ShaderMaterial;
+    groundMat: THREE.ShaderMaterial;
+    phase: 'vanish' | 'blink' | 'return';
+    age: number;
+    maxAge: number;
+    baseScale: number;
+  }> = [];
+  private shadowBlinkPool: Array<{
+    group: THREE.Group;
+    coreMesh: THREE.Mesh;
+    plumeMesh: THREE.Mesh;
+    groundMesh: THREE.Mesh;
+    coreMat: THREE.ShaderMaterial;
+    plumeMat: THREE.ShaderMaterial;
+    groundMat: THREE.ShaderMaterial;
+  }> = [];
+  private assassinGlbPool: AssassinSkillVfxPool;
+  private shadowCloneManager: ShadowCloneManager;
+  private direWolfBite: DireWolfAvatarBite;
 
   // Static pre-allocated PointLights (prevents ALL Three.js shader recompilation freezes!)
   private skillLights: THREE.PointLight[] = [];
@@ -1078,6 +1515,9 @@ export class SkillVFXManager {
   constructor(scene: THREE.Scene, textures: ProceduralTexturePack) {
     this.scene = scene;
     this.textures = textures;
+    this.assassinGlbPool = new AssassinSkillVfxPool(scene);
+    this.shadowCloneManager = new ShadowCloneManager(scene);
+    this.direWolfBite = new DireWolfAvatarBite(scene);
 
     // 6 permanent zero-shadow PointLights for diffused atmospheric skill VFX lighting (never added/removed mid-game)
     for (let i = 0; i < 6; i++) {
@@ -1222,6 +1662,32 @@ export class SkillVFXManager {
     this.mageMeteorRockGeo = new THREE.DodecahedronGeometry(0.44, 1);
     this.mageMeteorCrystalGeo = new THREE.OctahedronGeometry(0.68, 0);
     this.mageMeteorTailGeo = new THREE.ConeGeometry(0.48, 2.8, 6, 1, true);
+    this.wolfShadowBodyGeo = new THREE.ConeGeometry(0.62, 1.85, 6);
+    this.wolfShadowEarGeo = new THREE.ConeGeometry(0.16, 0.56, 4);
+    this.wolfShadowEyeGeo = new THREE.BoxGeometry(0.14, 0.045, 0.08);
+    this.bloodMoonArcGeo = new THREE.PlaneGeometry(5.1, 5.1);
+
+    // Curved spatial-tear blade plane for Black-Red Dimensional Rift Claw slashes
+    this.dimClawGeo = new THREE.PlaneGeometry(1.65, 0.34, 16, 2);
+    const dimPos = this.dimClawGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < dimPos.count; i++) {
+      const x = dimPos.getX(i);
+      const y = dimPos.getY(i);
+      const normX = x / 0.825;
+      // Curve arc slightly toward attacker and arch cleanly like curved talon rifts
+      const curveY = (1 - normX * normX) * 0.14;
+      const curveZ = -normX * normX * 0.18;
+      dimPos.setXYZ(i, x, y + curveY, curveZ);
+    }
+    dimPos.needsUpdate = true;
+    this.dimClawGeo.computeVertexNormals();
+
+    this.shadowSmokeTex = createShadowSmokeTexture();
+    this.shadowBlinkSphereGeo = new THREE.SphereGeometry(0.96, 18, 14);
+    this.shadowBlinkDomeGeo = new THREE.CylinderGeometry(0.68, 1.08, 2.35, 20, 4, true);
+    this.shadowBlinkDomeGeo.translate(0, 1.15, 0);
+    this.shadowBlinkRingGeo = new THREE.PlaneGeometry(3.2, 3.2);
+    this.shadowBlinkRingGeo.rotateX(-Math.PI * 0.5);
 
     this.instSparkGeo = new THREE.OctahedronGeometry(0.11, 0);
     this.instSparkMat = new THREE.MeshBasicMaterial({
@@ -1268,6 +1734,9 @@ export class SkillVFXManager {
     // Pre-populate lightning bolt pool so first cast uses ready VBOs/materials!
     for (let i = 0; i < 16; i++) {
       this.boltPool.push(this.createBoltInstance());
+    }
+    for (let i = 0; i < 6; i++) {
+      this.shadowBlinkPool.push(this.createShadowBlinkSlot());
     }
 
     // Tiny hidden warmup cluster so renderer.compile compiles all skill shader variants at startup
@@ -1361,6 +1830,8 @@ export class SkillVFXManager {
 
   public setQuality(quality: QualityLevel): void {
     this.quality = quality;
+    this.shadowCloneManager.setQuality(quality);
+    this.direWolfBite.setQuality(quality);
   }
 
   public spawnSoftGlowFlash(
@@ -1721,7 +2192,7 @@ export class SkillVFXManager {
   public launchSwordWave(
     origin: THREE.Vector3,
     forwardDir: THREE.Vector3,
-    opts?: { visualOnly?: boolean; outerHex?: number; coreHex?: number },
+    opts?: { visualOnly?: boolean; outerHex?: number; coreHex?: number; maxRange?: number },
   ): void {
     const outerHex = opts?.outerHex ?? 0x0369a1;
     const coreHex = opts?.coreHex ?? 0x0ea5e9;
@@ -1774,6 +2245,8 @@ export class SkillVFXManager {
 
     this.swordWaves.push({
       group,
+      origin: origin.clone(),
+      maxRange: Math.max(2, opts?.maxRange ?? 16),
       pos: origin.clone(),
       vel: dir.clone().multiplyScalar(23.5),
       age: 0,
@@ -1792,7 +2265,7 @@ export class SkillVFXManager {
   public spawnSkyArrowRain(
     center: THREE.Vector3,
     targetMonster: DemonMonster | null,
-    opts?: { visualOnly?: boolean },
+    opts?: { visualOnly?: boolean; aoeRadius?: number },
   ): void {
     const runeMat = new THREE.MeshBasicMaterial({
       map: this.textures.magicRuneRing,
@@ -1822,6 +2295,7 @@ export class SkillVFXManager {
       runeMat,
       targetMonster,
       center: center.clone(),
+      aoeRadius: Math.max(1.2, opts?.aoeRadius ?? 3.2),
       age: 0,
       maxAge: 1.55,
       shotsFired: 0,
@@ -1850,7 +2324,7 @@ export class SkillVFXManager {
       const mats: THREE.MeshStandardMaterial[] = [];
 
       if (bowKillParts.length > 0) {
-        const built = createSkillGlbGroup(bowKillParts, ring === 0 ? 0x7dd3fc : 0x38bdf8, 1.65);
+        const built = createSkillGlbGroup(bowKillParts, ring === 0 ? 0x7dd3fc : 0x38bdf8, 1.12);
         built.group.scale.setScalar(2.05);
         // Normalized bowkill tip points +Z; rotateX(-PI/2) points sharp arrowhead straight UP (+Y)
         built.group.rotation.x = -Math.PI * 0.5;
@@ -1881,11 +2355,15 @@ export class SkillVFXManager {
         erupted: false,
       });
     }
-    this.flashSkillLight(center, 0x7dd3fc, 9.6, 17);
+    this.flashSkillLight(center, 0x7dd3fc, 5.4, 15);
   }
 
   /** Seraph Sword Skill 4 / Dual Judgement & Seraph Bow Skill 2 / Bow Apocalypse: Colossal swordaura.glb or bowkill.glb Sky Drop */
-  public spawnGodDrop(targetPos: THREE.Vector3, isArrow: boolean, opts?: { visualOnly?: boolean }): void {
+  public spawnGodDrop(
+    targetPos: THREE.Vector3,
+    isArrow: boolean,
+    opts?: { visualOnly?: boolean; aoeRadius?: number },
+  ): void {
     const group = new THREE.Group();
     const skyY = targetPos.y + 16.5;
     const extraMats: THREE.MeshStandardMaterial[] = [];
@@ -1916,7 +2394,7 @@ export class SkillVFXManager {
     } else {
       const bowKillParts = getBowKillSkillParts();
       if (bowKillParts.length > 0) {
-        const built = createSkillGlbGroup(bowKillParts, 0x7dd3fc, 1.8);
+        const built = createSkillGlbGroup(bowKillParts, 0x7dd3fc, 1.15);
         // Normalized bowkill tip is +Z -> rotateX(+PI/2) points tip straight DOWN (-Y); center shaft cleanly above y=0
         built.group.scale.setScalar(6.2);
         built.group.rotation.x = Math.PI * 0.5;
@@ -1985,6 +2463,7 @@ export class SkillVFXManager {
       groundRuneMat,
       extraMats,
       targetPos: targetPos.clone(),
+      aoeRadius: Math.max(2.0, opts?.aoeRadius ?? (isArrow ? 6.5 : 7.2)),
       startY: skyY,
       age: 0,
       impactAge: 0.28,
@@ -1995,67 +2474,203 @@ export class SkillVFXManager {
     });
   }
 
-  /** Radiant Avian / Phoenix Wing Projection behind arrow strike */
+  private wingSoftAuraTex: THREE.CanvasTexture | null = null;
+
+  private getWingSoftAuraTex(): THREE.CanvasTexture {
+    if (this.wingSoftAuraTex) return this.wingSoftAuraTex;
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    const half = size * 0.5;
+    const g = ctx.createRadialGradient(half, half, 0, half, half, half);
+    // Smooth Gaussian falloff with zero harsh inner edge
+    g.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+    g.addColorStop(0.14, 'rgba(240,253,248,0.68)');
+    g.addColorStop(0.32, 'rgba(209,250,229,0.36)');
+    g.addColorStop(0.55, 'rgba(167,243,208,0.14)');
+    g.addColorStop(0.78, 'rgba(110,231,183,0.04)');
+    g.addColorStop(1.0, 'rgba(52,211,153,0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    this.wingSoftAuraTex = tex;
+    return tex;
+  }
+
+  /** Radiant Avian / Phoenix Wing Projection using effaurafly-v1.glb with soft diffused aura bloom */
   public spawnWingBurst(
     origin: THREE.Vector3,
     forwardDir: THREE.Vector3,
-    primaryHex = 0x0284c7,
-    secondaryHex = 0xd97706,
+    primaryHex = 0x34d399,
+    secondaryHex = 0x6ee7b7,
     scale = 1.0,
   ): void {
     const group = new THREE.Group();
     group.position.copy(origin);
-    const dir = _vDir.copy(forwardDir).setY(0).normalize();
+    const dir = _vDir.copy(forwardDir).setY(0);
+    if (dir.lengthSq() < 0.0001) dir.set(0, 0, 1);
+    dir.normalize();
     _vEnd.copy(origin).add(dir);
     _lookMat.lookAt(origin, _vEnd, _up);
     _lookQuat.setFromRotationMatrix(_lookMat);
     group.quaternion.copy(_lookQuat);
     group.rotateY(Math.PI);
-    group.scale.setScalar(scale);
 
-    const matSky = new THREE.MeshBasicMaterial({
-      map: this.textures.featherVane,
+    const materials: { mat: THREE.Material; baseOpacity: number }[] = [];
+    const wingParts = getElfAuraFlyParts();
+    const softTex = this.getWingSoftAuraTex();
+
+    // Soft velvety radial mist backing sprites for natural diffused aura bloom
+    const outerMistMat = new THREE.SpriteMaterial({
+      map: softTex,
       color: primaryHex,
       transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+      opacity: 0.0,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    const matGold = new THREE.MeshBasicMaterial({
-      map: this.textures.featherVane,
+    const outerMist = new THREE.Sprite(outerMistMat);
+    outerMist.position.set(0, 0.28, -0.22);
+    outerMist.scale.set(5.4, 3.2, 1);
+    group.add(outerMist);
+    materials.push({ mat: outerMistMat, baseOpacity: 0.34 });
+
+    const innerMistMat = new THREE.SpriteMaterial({
+      map: softTex,
       color: secondaryHex,
       transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+      opacity: 0.0,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
+    const innerMist = new THREE.Sprite(innerMistMat);
+    innerMist.position.set(0, 0.24, -0.14);
+    innerMist.scale.set(3.2, 2.0, 1);
+    group.add(innerMist);
+    materials.push({ mat: innerMistMat, baseOpacity: 0.26 });
 
-    for (const side of [-1, 1]) {
-      for (let f = 0; f < 6; f++) {
-        const feather = new THREE.Mesh(this.unitQuadGeo, f % 2 === 0 ? matSky : matGold);
-        feather.scale.set(0.95 - f * 0.08, 2.9 - f * 0.22, 1);
-        feather.position.set(side * (1.25 + f * 0.42), 0.35 + f * 0.14, -0.35 - f * 0.12);
-        feather.rotation.z = side * (-0.52 - f * 0.16);
-        feather.rotation.y = side * -0.22;
-        feather.frustumCulled = false;
-        group.add(feather);
+    let leftPivot: THREE.Group | undefined;
+    let rightPivot: THREE.Group | undefined;
+    const baseScale = scale * 1.38;
+
+    if (wingParts.left || wingParts.right) {
+      const mountWing = (
+        part: NonNullable<typeof wingParts.left>,
+        side: -1 | 1,
+      ): THREE.Group => {
+        const pivot = new THREE.Group();
+        pivot.position.set(side * 0.14, 0.18, -0.24);
+
+        // 1. Core effaurafly-v1.glb wing keeping original feather texture with gentle additive glow
+        const coreMat = part.material.clone();
+        coreMat.transparent = true;
+        coreMat.opacity = 0.0;
+        coreMat.depthWrite = false;
+        coreMat.side = THREE.DoubleSide;
+        coreMat.blending = THREE.AdditiveBlending;
+        coreMat.color.lerp(new THREE.Color(primaryHex), 0.45);
+        coreMat.emissive.setHex(primaryHex);
+        coreMat.emissiveIntensity = 0.72;
+        const coreMesh = new THREE.Mesh(part.geometry, coreMat);
+        coreMesh.castShadow = false;
+        coreMesh.receiveShadow = false;
+        coreMesh.frustumCulled = false;
+        pivot.add(coreMesh);
+        materials.push({ mat: coreMat, baseOpacity: 0.64 });
+
+        // 2. Soft outer diffused aura shell wrapping the wing for realistic dreamy bloom
+        const haloMat = new THREE.MeshBasicMaterial({
+          map: part.material.map ?? null,
+          color: secondaryHex,
+          transparent: true,
+          opacity: 0.0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        const haloMesh = new THREE.Mesh(part.geometry, haloMat);
+        haloMesh.scale.set(1.09, 1.09, 1.09);
+        haloMesh.castShadow = false;
+        haloMesh.receiveShadow = false;
+        haloMesh.frustumCulled = false;
+        pivot.add(haloMesh);
+        materials.push({ mat: haloMat, baseOpacity: 0.24 });
+
+        // Slight spread angle for heroic silhouette
+        pivot.rotation.y = side * -0.22;
+        pivot.rotation.z = side * 0.12;
+        return pivot;
+      };
+
+      if (wingParts.left) {
+        leftPivot = mountWing(wingParts.left, -1);
+        group.add(leftPivot);
+      }
+      if (wingParts.right) {
+        rightPivot = mountWing(wingParts.right, 1);
+        group.add(rightPivot);
+      }
+    } else {
+      // Softened feather-quad fallback only while effaurafly-v1.glb is still streaming
+      const matSky = new THREE.MeshBasicMaterial({
+        map: this.textures.featherVane,
+        color: primaryHex,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const matGold = new THREE.MeshBasicMaterial({
+        map: this.textures.featherVane,
+        color: secondaryHex,
+        transparent: true,
+        opacity: 0.0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      materials.push(
+        { mat: matSky, baseOpacity: 0.46 },
+        { mat: matGold, baseOpacity: 0.42 },
+      );
+
+      for (const side of [-1, 1]) {
+        for (let f = 0; f < 6; f++) {
+          const feather = new THREE.Mesh(this.unitQuadGeo, f % 2 === 0 ? matSky : matGold);
+          feather.scale.set(0.95 - f * 0.08, 2.9 - f * 0.22, 1);
+          feather.position.set(side * (1.25 + f * 0.42), 0.35 + f * 0.14, -0.35 - f * 0.12);
+          feather.rotation.z = side * (-0.52 - f * 0.16);
+          feather.rotation.y = side * -0.22;
+          feather.frustumCulled = false;
+          group.add(feather);
+        }
       }
     }
 
+    group.scale.setScalar(baseScale * 0.72);
     this.scene.add(group);
     this.wingBursts.push({
       group,
-      matSky,
-      matGold,
+      materials,
+      leftPivot,
+      rightPivot,
+      baseScale,
       age: 0,
-      maxAge: 0.72,
+      maxAge: 0.88,
     });
   }
 
   /** Seraph Bow Skill 4: Ground + Sky Rune Circles & Compressing Lightning Prison Cage */
-  public spawnLightningCage(center: THREE.Vector3, groundY: number, opts?: { visualOnly?: boolean }): void {
+  public spawnLightningCage(
+    center: THREE.Vector3,
+    groundY: number,
+    opts?: { visualOnly?: boolean; maxRadius?: number },
+  ): void {
     const runeMat = new THREE.MeshBasicMaterial({
       map: this.textures.magicRuneRing,
       color: 0x0284c7,
@@ -2101,6 +2716,7 @@ export class SkillVFXManager {
       runeMat,
       pillars,
       center: center.clone(),
+      maxRadius: Math.max(2.5, opts?.maxRadius ?? 6.8),
       groundY,
       age: 0,
       compressStart: 1.02,
@@ -3256,7 +3872,7 @@ export class SkillVFXManager {
       if (m.state === 'dead') continue;
       if (Math.abs(m.position.y - groundY) > 6.2) continue;
       const d = Math.hypot(m.position.x - center.x, m.position.z - center.z);
-      if (d <= radius + m.stats.bodyRadius) {
+      if (d <= radius) {
         _vA.set(m.position.x, m.position.y + m.stats.hpBarHeight * 0.5, m.position.z);
         this.spawnLightningBolt(_vA, bhCenter, {
           maxAge: 0.24,
@@ -3369,6 +3985,8 @@ export class SkillVFXManager {
       pierce?: boolean;
       spiralBolts?: boolean;
       kind?: MageProjectileKind;
+      maxRange?: number;
+      chainRadius?: number;
       pvpTarget?: PvpSkillTarget | null;
     },
   ): void {
@@ -3430,6 +4048,9 @@ export class SkillVFXManager {
     this.mageOrbs.push({
       ...slot,
       kind,
+      origin: origin.clone(),
+      maxRange: Math.max(2, opts?.maxRange ?? (kind === 'basic' ? 20 : 18)),
+      chainRadius: Math.max(1.5, opts?.chainRadius ?? 4.5),
       pos: origin.clone(),
       vel: dir.clone().multiplyScalar(speed),
       speed,
@@ -3469,6 +4090,7 @@ export class SkillVFXManager {
       getRightHandPos?: (out: THREE.Vector3) => THREE.Vector3;
       damageScale?: number;
       aoeRadius?: number;
+      range?: number;
       baseDamage?: number;
       targetMonster?: DemonMonster | null;
       pvpTarget?: PvpSkillTarget | null;
@@ -3483,6 +4105,8 @@ export class SkillVFXManager {
     const visualOnly = Boolean(opts?.visualOnly);
     const baseDmg = opts?.baseDamage ?? Math.round(48 * (opts?.damageScale ?? 1.0));
     const aoeRadius = opts?.aoeRadius ?? 4.8;
+
+    const skillRange = Math.max(2, opts?.range ?? 17);
 
     const resolveTargetDir = (from: THREE.Vector3, out: THREE.Vector3) => {
       out.set(targetPos.x - from.x, targetPos.y + 1.15 - from.y, targetPos.z - from.z);
@@ -3516,6 +4140,7 @@ export class SkillVFXManager {
         scale: 1.45,
         damage: baseDmg,
         hitRadius: 1.45,
+        maxRange: skillRange,
         colorHex: 0x4338ca,
         coreHex: 0x0ea5e9,
         spiralBolts: true,
@@ -3540,6 +4165,8 @@ export class SkillVFXManager {
         scale: 1.58,
         damage: baseDmg,
         hitRadius: 1.55,
+        maxRange: skillRange,
+        chainRadius: aoeRadius,
         colorHex: 0x6d28d9,
         coreHex: 0xd97706,
         chainCount: 3,
@@ -3575,6 +4202,7 @@ export class SkillVFXManager {
         maxAge: 0.56,
         damage: baseDmg,
         hitRadius: 1.95,
+        maxRange: opts?.range ?? 18,
         colorHex: 0x4c1d95,
         coreHex: 0x0284c7,
         pierce: true,
@@ -3792,11 +4420,13 @@ export class SkillVFXManager {
           speed: 45,
           scale: off === 0 ? 1.52 : 1.28,
           damage: Math.round(baseDmg * (off === 0 ? 0.58 : 0.36)),
+          maxRange: opts?.range ?? 18,
           colorHex: 0x86198f,
           coreHex: 0xd97706,
           spiralBolts: off === 0,
           noHoming: visualOnly || off !== 0,
           visualOnly,
+          pvpTarget: off === 0 ? (opts?.pvpTarget ?? null) : null,
         });
       }
       this.spawnInstancedSparks(origin, 18, 0xa21caf, 8.6, 1.15);
@@ -3883,6 +4513,899 @@ export class SkillVFXManager {
     }
   }
 
+  private createShadowBlinkSlot(): {
+    group: THREE.Group;
+    coreMesh: THREE.Mesh;
+    plumeMesh: THREE.Mesh;
+    groundMesh: THREE.Mesh;
+    coreMat: THREE.ShaderMaterial;
+    plumeMat: THREE.ShaderMaterial;
+    groundMat: THREE.ShaderMaterial;
+  } {
+    const group = new THREE.Group();
+    group.name = 'BlackShadowBlinkVfx';
+
+    const coreMat = createShadowBlinkCoreShader(0x991b1b);
+    const coreMesh = new THREE.Mesh(this.shadowBlinkSphereGeo, coreMat);
+    coreMesh.position.y = 0.96;
+    coreMesh.renderOrder = 4;
+
+    const plumeMat = createShadowBlinkPlumeShader(0x581c87);
+    const plumeMesh = new THREE.Mesh(this.shadowBlinkDomeGeo, plumeMat);
+    plumeMesh.position.y = 0.02;
+    plumeMesh.renderOrder = 3;
+
+    const groundMat = createShadowBlinkGroundShader(0x991b1b);
+    const groundMesh = new THREE.Mesh(this.shadowBlinkRingGeo, groundMat);
+    groundMesh.position.y = 0.04;
+    groundMesh.renderOrder = 2;
+
+    group.add(groundMesh, plumeMesh, coreMesh);
+    group.frustumCulled = false;
+    return { group, coreMesh, plumeMesh, groundMesh, coreMat, plumeMat, groundMat };
+  }
+
+  private spawnShadowSmokePuff(
+    pos: THREE.Vector3,
+    velX: number,
+    velY: number,
+    velZ: number,
+    colorHex: number,
+    startScale: number,
+    endScale: number,
+    maxAge: number,
+    baseOpacity: number,
+    additive = false,
+  ): void {
+    const maxPuffs = this.quality === 'low' ? 18 : this.quality === 'medium' ? 32 : 48;
+    if (this.shadowSmokePuffs.length >= maxPuffs) {
+      const oldest = this.shadowSmokePuffs.shift();
+      if (oldest) {
+        this.scene.remove(oldest.sprite);
+        if (this.shadowSmokePool.length < 48) {
+          this.shadowSmokePool.push({ sprite: oldest.sprite, mat: oldest.mat });
+        } else {
+          oldest.mat.dispose();
+        }
+      }
+    }
+    let slot = this.shadowSmokePool.pop();
+    if (!slot) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.shadowSmokeTex,
+        color: colorHex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.frustumCulled = false;
+      sprite.renderOrder = additive ? 3 : 4;
+      slot = { sprite, mat };
+    }
+    slot.mat.color.setHex(colorHex);
+    slot.mat.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
+    slot.mat.rotation = Math.random() * Math.PI * 2;
+    slot.mat.opacity = 0;
+    slot.sprite.position.copy(pos);
+    slot.sprite.scale.setScalar(startScale);
+    slot.sprite.renderOrder = additive ? 3 : 4;
+    this.scene.add(slot.sprite);
+
+    this.shadowSmokePuffs.push({
+      sprite: slot.sprite,
+      mat: slot.mat,
+      vel: new THREE.Vector3(velX, velY, velZ),
+      rotSpeed: (Math.random() - 0.5) * 1.45,
+      age: 0,
+      maxAge,
+      startScale,
+      endScale,
+      baseOpacity,
+    });
+  }
+
+  /**
+   * Spawns a 3D multi-layered soft black shadow smoke vortex & billowing wispy mist burst
+   * for vanish/blink/return steps, paired with an `assaura-v1.glb` shadow afterimage.
+   */
+  public spawnBlackShadowBlinkVfx(
+    pos: THREE.Vector3,
+    yaw: number,
+    scale = 1.0,
+    phase: 'vanish' | 'blink' | 'return' = 'blink',
+    targetLookPos?: THREE.Vector3,
+  ): void {
+    const budget = getAssassinVfxBudget(this.quality);
+    if (this.shadowBlinkVfx.length >= 10) {
+      const oldest = this.shadowBlinkVfx.shift();
+      if (oldest) {
+        this.scene.remove(oldest.group);
+        this.shadowBlinkPool.push({
+          group: oldest.group,
+          coreMesh: oldest.coreMesh,
+          plumeMesh: oldest.plumeMesh,
+          groundMesh: oldest.groundMesh,
+          coreMat: oldest.coreMat,
+          plumeMat: oldest.plumeMat,
+          groundMat: oldest.groundMat,
+        });
+      }
+    }
+
+    const slot = this.shadowBlinkPool.pop() ?? this.createShadowBlinkSlot();
+    const edgeHex = phase === 'return' ? 0xc81e4b : phase === 'vanish' ? 0x581c87 : 0x7f1d1d;
+    const plumeEdgeHex = phase === 'blink' ? 0x4c1d95 : 0x6b172c;
+
+    (slot.coreMat.uniforms.uEdgeColor.value as THREE.Color).setHex(edgeHex);
+    (slot.plumeMat.uniforms.uEdgeColor.value as THREE.Color).setHex(plumeEdgeHex);
+    (slot.groundMat.uniforms.uEdgeColor.value as THREE.Color).setHex(edgeHex);
+    slot.coreMat.uniforms.uTime.value = 0;
+    slot.plumeMat.uniforms.uTime.value = 0;
+    slot.groundMat.uniforms.uTime.value = 0;
+    slot.coreMat.uniforms.uOpacity.value = 0.78;
+    slot.plumeMat.uniforms.uOpacity.value = 0.72;
+    slot.groundMat.uniforms.uOpacity.value = 0.76;
+    slot.plumeMesh.visible = this.quality !== 'low';
+
+    slot.group.position.copy(pos);
+    slot.group.rotation.set(0, yaw, 0);
+    slot.group.scale.setScalar(scale);
+    this.scene.add(slot.group);
+
+    this.shadowBlinkVfx.push({
+      ...slot,
+      phase,
+      age: 0,
+      maxAge: phase === 'return' ? 0.88 : phase === 'vanish' ? 0.80 : 0.58,
+      baseScale: scale,
+    });
+
+    if (phase === 'vanish' || phase === 'blink') {
+      this.shadowCloneManager.spawnBlinkAfterimage(
+        pos,
+        yaw,
+        targetLookPos,
+        phase === 'vanish' ? 0.62 : 0.48,
+        scale * 0.98,
+      );
+    }
+
+    // Multi-layered wispy billowing black shadow smoke puffs + subtle ambient haze
+    const basePuffs = phase === 'return' ? 9 : phase === 'vanish' ? 8 : 5;
+    const puffCount = Math.max(3, Math.round(basePuffs * (this.quality === 'low' ? 0.5 : this.quality === 'medium' ? 0.8 : 1.0)));
+    for (let i = 0; i < puffCount; i++) {
+      const ang = (i / puffCount) * Math.PI * 2 + Math.random() * 0.55;
+      const rad = (0.18 + Math.random() * 0.42) * scale;
+      const py = pos.y + 0.28 + Math.random() * 1.18;
+      _vB.set(pos.x + Math.cos(ang) * rad, py, pos.z + Math.sin(ang) * rad);
+      const speedOut = phase === 'return' ? 0.85 + Math.random() * 0.95 : 0.42 + Math.random() * 0.68;
+      const velY = 0.45 + Math.random() * 0.95;
+      const darkTone = i % 3 === 0 ? 0x050308 : i % 3 === 1 ? 0x0f0816 : 0x1c0814;
+      const puffAge = (phase === 'vanish' ? 0.66 : phase === 'return' ? 0.78 : 0.52) + Math.random() * 0.26;
+      this.spawnShadowSmokePuff(
+        _vB,
+        Math.cos(ang) * speedOut,
+        velY,
+        Math.sin(ang) * speedOut,
+        darkTone,
+        (0.95 + Math.random() * 0.45) * scale,
+        (2.35 + Math.random() * 1.05) * scale,
+        puffAge,
+        0.54 + Math.random() * 0.16,
+        false,
+      );
+    }
+
+    // Soft colored ambient mist halo behind the dark smoke
+    _vA.set(pos.x, pos.y + 0.96, pos.z);
+    this.spawnSoftGlowFlash(_vA, edgeHex, (phase === 'return' ? 3.4 : 2.6) * scale, phase === 'return' ? 0.68 : 0.56, phase === 'return' ? 0.26 : 0.20);
+
+    this.spawnInstancedSparks(_vA, Math.round((phase === 'return' ? 14 : 9) * budget.particleMult), 0x050408, 3.8, 1.15);
+    this.spawnInstancedSparks(_vA, Math.round((phase === 'return' ? 10 : 6) * budget.particleMult), edgeHex, 4.4, 1.02);
+    if (phase === 'return' && budget.allowPointLights) {
+      this.flashSkillLight(_vA, 0x991b1b, 3.8, 11);
+    }
+  }
+
+  private spawnWolfShadowEcho(
+    origin: THREE.Vector3,
+    yaw: number,
+    driftDir: THREE.Vector3,
+    opts?: {
+      maxAge?: number;
+      startScale?: number;
+      endScale?: number;
+      driftSpeed?: number;
+      tintHex?: number;
+      eyeHex?: number;
+      yOffset?: number;
+    },
+  ): void {
+    if (hasAssAuraShadowVfxParts()) {
+      _vA.set(origin.x, origin.y + (opts?.yOffset ?? 0), origin.z);
+      this.shadowCloneManager.spawnBlinkAfterimage(
+        _vA,
+        yaw,
+        undefined,
+        opts?.maxAge ?? 0.44,
+        opts?.startScale ?? 1.02,
+        driftDir,
+        opts?.driftSpeed ?? 2.2,
+      );
+      return;
+    }
+
+    const budget = getAssassinVfxBudget(this.quality);
+    if (this.wolfEchoes.length >= Math.max(4, budget.maxAfterimages * 3)) {
+      const oldest = this.wolfEchoes.shift();
+      if (oldest) {
+        this.scene.remove(oldest.group);
+        for (let k = 0; k < oldest.mats.length; k++) oldest.mats[k].dispose();
+      }
+    }
+
+    const group = new THREE.Group();
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: opts?.tintHex ?? 0x18181b,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const rimMat = new THREE.MeshBasicMaterial({
+      color: 0x991b1b,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const eyeMat = new THREE.MeshBasicMaterial({
+      color: opts?.eyeHex ?? 0xf43f5e,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    const torso = new THREE.Mesh(this.wolfShadowBodyGeo, shadowMat);
+    torso.position.set(0, 0.92, 0);
+    torso.rotation.x = Math.PI * 0.14;
+    const auraShell = new THREE.Mesh(this.wolfShadowBodyGeo, rimMat);
+    auraShell.position.copy(torso.position);
+    auraShell.rotation.copy(torso.rotation);
+    auraShell.scale.setScalar(1.12);
+
+    const earL = new THREE.Mesh(this.wolfShadowEarGeo, shadowMat);
+    earL.position.set(-0.24, 1.88, 0.12);
+    earL.rotation.z = 0.24;
+    const earR = new THREE.Mesh(this.wolfShadowEarGeo, shadowMat);
+    earR.position.set(0.24, 1.88, 0.12);
+    earR.rotation.z = -0.24;
+
+    const eyeL = new THREE.Mesh(this.wolfShadowEyeGeo, eyeMat);
+    eyeL.position.set(-0.12, 1.56, 0.34);
+    eyeL.rotation.z = -0.18;
+    const eyeR = new THREE.Mesh(this.wolfShadowEyeGeo, eyeMat);
+    eyeR.position.set(0.12, 1.56, 0.34);
+    eyeR.rotation.z = 0.18;
+
+    group.add(torso, auraShell, earL, earR, eyeL, eyeR);
+    group.position.set(origin.x, origin.y + (opts?.yOffset ?? 0), origin.z);
+    group.rotation.y = yaw;
+    const startScale = opts?.startScale ?? 0.95;
+    group.scale.setScalar(startScale);
+    group.frustumCulled = false;
+    this.scene.add(group);
+
+    this.wolfEchoes.push({
+      group,
+      mats: [shadowMat, rimMat, eyeMat],
+      age: 0,
+      maxAge: opts?.maxAge ?? 0.42,
+      driftDir: driftDir.clone().normalize(),
+      driftSpeed: opts?.driftSpeed ?? 2.4,
+      startScale,
+      endScale: opts?.endScale ?? startScale * 1.18,
+    });
+  }
+
+  private spawnBloodMoonArc(
+    origin: THREE.Vector3,
+    yaw: number,
+    scale = 1.65,
+    maxAge = 1.15,
+  ): void {
+    const group = new THREE.Group();
+    const moonMat = createSoftBloodMoonShader(0xc81e4b, 0xfb7185);
+    const outerMesh = new THREE.Mesh(this.bloodMoonArcGeo, moonMat);
+    outerMesh.renderOrder = 3;
+
+    const haloMat = createSoftBloodMoonShader(0x881337, 0xd946ef);
+    const haloMesh = new THREE.Mesh(this.bloodMoonArcGeo, haloMat);
+    haloMesh.scale.setScalar(1.36);
+    haloMesh.position.z = -0.06;
+    haloMesh.renderOrder = 2;
+
+    group.add(haloMesh, outerMesh);
+    group.position.set(origin.x, origin.y + 3.25, origin.z);
+    group.rotation.set(0, yaw, Math.PI * 0.12);
+    group.scale.setScalar(scale * 0.65);
+    group.frustumCulled = false;
+    this.scene.add(group);
+
+    this.spawnSoftGlowFlash(group.position, 0xc81e4b, scale * 3.8, maxAge * 0.96, 0.28);
+
+    this.wolfEchoes.push({
+      group,
+      mats: [moonMat, haloMat],
+      age: 0,
+      maxAge,
+      driftDir: new THREE.Vector3(0, 1, 0),
+      driftSpeed: 0.48,
+      startScale: scale * 0.65,
+      endScale: scale * 1.38,
+    });
+  }
+
+  private acquireDimClawInstance(): {
+    group: THREE.Group;
+    voidMat: THREE.ShaderMaterial;
+    glowMat: THREE.ShaderMaterial;
+  } {
+    const recycled = this.dimClawPool.pop();
+    if (recycled) return recycled;
+
+    const group = new THREE.Group();
+    const voidMat = createDimensionalClawRiftShader(true);
+    const glowMat = createDimensionalClawRiftShader(false);
+
+    // 4 parallel layered claw spatial tears (pitch-black core + crimson-rose dimensional glow)
+    const offsets = [
+      { y: 0.24, z: -0.02, sx: 0.88, sy: 0.88, rotZ: 0.04 },
+      { y: 0.08, z: 0.02, sx: 1.04, sy: 1.02, rotZ: 0.01 },
+      { y: -0.08, z: 0.02, sx: 1.0, sy: 1.0, rotZ: -0.01 },
+      { y: -0.24, z: -0.02, sx: 0.84, sy: 0.86, rotZ: -0.04 },
+    ];
+    for (let i = 0; i < offsets.length; i++) {
+      const o = offsets[i];
+      const glowMesh = new THREE.Mesh(this.dimClawGeo, glowMat);
+      glowMesh.position.set(0, o.y, o.z - 0.005);
+      glowMesh.scale.set(o.sx * 1.04, o.sy * 1.18, 1);
+      glowMesh.rotation.z = o.rotZ;
+      glowMesh.renderOrder = 5;
+
+      const voidMesh = new THREE.Mesh(this.dimClawGeo, voidMat);
+      voidMesh.position.set(0, o.y, o.z);
+      voidMesh.scale.set(o.sx, o.sy, 1);
+      voidMesh.rotation.z = o.rotZ;
+      voidMesh.renderOrder = 6;
+
+      group.add(glowMesh, voidMesh);
+    }
+    group.frustumCulled = false;
+    return { group, voidMat, glowMat };
+  }
+
+  private spawnDimensionalClawRift(
+    origin: THREE.Vector3,
+    yaw: number,
+    pitch: number,
+    roll: number,
+    forwardDir: THREE.Vector3,
+    startScale = 0.88,
+    endScale = 1.48,
+    maxAge = 0.34,
+    edgeHex = 0xdc2626,
+    hotHex = 0xf43f5e,
+  ): void {
+    if (this.dimClaws.length >= 16) {
+      const oldest = this.dimClaws.shift();
+      if (oldest) {
+        this.scene.remove(oldest.group);
+        this.dimClawPool.push({
+          group: oldest.group,
+          voidMat: oldest.voidMat,
+          glowMat: oldest.glowMat,
+        });
+      }
+    }
+    const inst = this.acquireDimClawInstance();
+    inst.voidMat.uniforms.uEdgeColor.value.setHex(edgeHex);
+    inst.glowMat.uniforms.uEdgeColor.value.setHex(edgeHex);
+    inst.glowMat.uniforms.uHotColor.value.setHex(hotHex);
+    inst.voidMat.uniforms.uOpacity.value = 1;
+    inst.glowMat.uniforms.uOpacity.value = 1;
+    inst.voidMat.uniforms.uProgress.value = 0.08;
+    inst.glowMat.uniforms.uProgress.value = 0.08;
+
+    inst.group.position.copy(origin);
+    inst.group.rotation.set(pitch, yaw, roll, 'YXZ');
+    inst.group.scale.setScalar(startScale);
+    this.scene.add(inst.group);
+
+    this.dimClaws.push({
+      ...inst,
+      age: 0,
+      maxAge,
+      startScale,
+      endScale,
+      driftDir: forwardDir.clone().normalize(),
+    });
+  }
+
+  public spawnWolfClawImpactVfx(
+    step: number,
+    origin: THREE.Vector3,
+    forwardDir: THREE.Vector3,
+    charPos: THREE.Vector3,
+    opts?: {
+      groundY?: number;
+      spawnShockwave?: (pos: THREE.Vector3, hex: number) => void;
+    },
+  ): void {
+    const budget = getAssassinVfxBudget(this.quality);
+    const dir = _vDir.copy(forwardDir);
+    if (dir.lengthSq() < 0.0001) dir.set(0, 0, 1);
+    dir.normalize();
+    const yaw = Math.atan2(dir.x, dir.z);
+    const groundY = opts?.groundY ?? charPos.y;
+    const strikePos = _vA.copy(origin);
+
+    if (step === 1) {
+      // Beat 1: Right diagonal downward black-red dimensional rift claw tear
+      this.spawnDimensionalClawRift(strikePos, yaw, 0.14, -0.58, dir, 0.86, 1.38, 0.30, 0xdc2626, 0xfb7185);
+      _vB.copy(strikePos).addScaledVector(dir, -0.35);
+      _vB.y += 0.28;
+      _vC.copy(strikePos).addScaledVector(dir, 0.45);
+      _vC.y -= 0.28;
+      this.spawnLightningBolt(_vB, _vC, {
+        maxAge: 0.16,
+        jag: 0.18,
+        width: 0.038,
+        branches: 1,
+        glowHex: 0xdc2626,
+      });
+      this.spawnInstancedSparks(strikePos, Math.round(14 * budget.particleMult), 0xdc2626, 8.6, 0.96);
+      this.spawnInstancedSparks(strikePos, Math.round(8 * budget.particleMult), 0x18181b, 6.8, 0.92);
+    } else if (step === 2) {
+      // Beat 2: Left diagonal upward counter black-red dimensional rift claw tear
+      this.spawnDimensionalClawRift(strikePos, yaw, -0.14, 0.56, dir, 0.92, 1.48, 0.32, 0xe11d48, 0xfda4af);
+      _vB.copy(strikePos).addScaledVector(dir, -0.35);
+      _vB.y -= 0.28;
+      _vC.copy(strikePos).addScaledVector(dir, 0.48);
+      _vC.y += 0.32;
+      this.spawnLightningBolt(_vB, _vC, {
+        maxAge: 0.18,
+        jag: 0.20,
+        width: 0.042,
+        branches: 1,
+        glowHex: 0xf43f5e,
+      });
+      this.spawnInstancedSparks(strikePos, Math.round(22 * budget.particleMult), 0xf43f5e, 9.8, 1.15);
+      this.spawnInstancedSparks(strikePos, Math.round(10 * budget.particleMult), 0x09090b, 7.2, 0.96);
+    } else {
+      // Beat 3: X-cross dual black-red dimensional rift claw rupture + spatial ground crack
+      this.spawnDimensionalClawRift(strikePos, yaw, 0.18, -0.52, dir, 1.02, 1.72, 0.36, 0xdc2626, 0xfda4af);
+      this.spawnDimensionalClawRift(strikePos, yaw, 0.18, 0.52, dir, 1.02, 1.72, 0.36, 0x991b1b, 0xf43f5e);
+      this.spawnGroundFissure(strikePos, yaw, groundY, 0x090407, 0xdc2626, 1.55, 0.52);
+      _vB.set(strikePos.x, groundY + 0.08, strikePos.z);
+      opts?.spawnShockwave?.(_vB, 0xdc2626);
+      this.spawnRadialLightningBurst(
+        strikePos,
+        1.65,
+        Math.max(3, Math.round(5 * budget.boltCountMult)),
+        0xdc2626,
+      );
+      this.spawnInstancedSparks(strikePos, Math.round(28 * budget.particleMult), 0xf43f5e, 10.8, 1.28);
+      this.spawnInstancedSparks(strikePos, Math.round(14 * budget.particleMult), 0x09090b, 8.2, 1.1);
+      if (budget.allowPointLights) {
+        this.flashSkillLight(strikePos, 0xdc2626, 6.4, 14);
+      }
+    }
+  }
+
+  public spawnAssassinSkillVfx(
+    skillId: string,
+    beat: string,
+    origin: THREE.Vector3,
+    forwardDir: THREE.Vector3,
+    targetPos: THREE.Vector3,
+    opts?: {
+      visualOnly?: boolean;
+      groundY?: number;
+      slopePitch?: number;
+      beatIndex?: number;
+      aoeRadius?: number;
+      getLeftHandPos?: (out: THREE.Vector3) => THREE.Vector3;
+      getRightHandPos?: (out: THREE.Vector3) => THREE.Vector3;
+      onCameraShake?: (amount: number) => void;
+      onTriggerHitStop?: (durationSec: number) => void;
+    },
+  ): void {
+    const budget = getAssassinVfxBudget(this.quality);
+    const dir = _vDir.copy(forwardDir);
+    if (dir.lengthSq() < 0.0001) dir.set(0, 0, 1);
+    dir.normalize();
+    const yaw = Math.atan2(dir.x, dir.z);
+    const groundY = opts?.groundY ?? targetPos.y;
+    const beatIdx = opts?.beatIndex ?? 0;
+    const aoeRadius = opts?.aoeRadius ?? 4.2;
+    const strikePos = _vA.copy(origin).addScaledVector(dir, 1.25);
+    strikePos.y = Math.max(groundY + 1.15, origin.y);
+    const backDir = _vTmp.copy(dir).multiplyScalar(-1);
+
+    // Spawn pooled Shadow Clones (dash_swap / repeat_strike / surround / hybrid)
+    this.shadowCloneManager.spawnForSkill(skillId, beat, origin, dir, targetPos, groundY);
+
+    // Trigger Giant Dire Wolf Avatar Bite (Lv.40 & Lv.50 + Wolf bursts); yield GLB pool on bite beats
+    const spawnedBite = this.direWolfBite.spawnIfEnabled(skillId, beat, origin, targetPos, {
+      visualOnly: opts?.visualOnly,
+      groundY,
+      slopePitch: opts?.slopePitch,
+      onCameraShake: opts?.onCameraShake,
+      onTriggerHitStop: opts?.onTriggerHitStop,
+      onSpawnHighlightLight: (pos, colorHex, intensity, radius) => {
+        this.flashSkillLight(pos, colorHex, intensity, radius);
+      },
+      onSpawnShadowEmbers: (pos, count, colorHex) => {
+        this.spawnInstancedSparks(pos, count, colorHex, 10.6, 1.32);
+      },
+    });
+
+    if (!spawnedBite) {
+      // Spawn cached & Object-Pooled skillass-v2.glb 3D VFX (with procedural fallback & Low/Med/High scaling)
+      this.assassinGlbPool.spawn(skillId, beat, origin, targetPos, dir, groundY, beatIdx, this.quality, {
+        visualOnly: opts?.visualOnly,
+        onSpawnHighlightLight: (pos, colorHex, intensity, radius) => {
+          this.flashSkillLight(pos, colorHex, intensity, radius);
+        },
+        onSpawnShadowEmbers: (pos, count, colorHex) => {
+          this.spawnInstancedSparks(pos, count, colorHex, 9.6, 1.22);
+        },
+        onCameraShake: opts?.onCameraShake,
+      });
+    }
+
+    const spawnDimAirSlash = (
+      atPos: THREE.Vector3,
+      pitch: number,
+      roll: number,
+      startS: number,
+      endS: number,
+      ageSec: number,
+      edgeHex = 0xdc2626,
+      hotHex = 0xf43f5e,
+      yawOffset = 0,
+    ) => {
+      this.spawnDimensionalClawRift(atPos, yaw + yawOffset, pitch, roll, dir, startS, endS, ageSec, edgeHex, hotHex);
+      this.spawnSlashCrescentBurst(
+        atPos,
+        yaw + yawOffset,
+        pitch,
+        roll,
+        0x090205,
+        hotHex,
+        startS * 0.72,
+        endS * 1.18,
+        ageSec * 0.82,
+        (roll >= 0 ? 1 : -1) * 13.5,
+      );
+    };
+
+    // 1. Shadow Jab (Lv.1): snappy black-crimson dimensional puncture tear
+    if (beat === 'ass_shadow_jab' || skillId === 'assassin_dagger_1') {
+      const sgn = beatIdx % 2 === 0 ? 1 : -1;
+      spawnDimAirSlash(strikePos, 0.08, sgn * 0.42, 0.72, 1.24, 0.24, 0xdc2626, 0xf43f5e);
+      this.spawnInstancedSparks(strikePos, Math.round(12 * budget.particleMult), 0x09090b, 7.6, 0.95);
+      this.spawnInstancedSparks(strikePos, Math.round(10 * budget.particleMult), 0xdc2626, 6.8, 0.90);
+      return;
+    }
+
+    // 2. Crimson Step (Lv.10): red-black air-tear dash wake + horizontal spatial cleave
+    if (beat === 'ass_crimson_step' || beat === 'ass_crimson_cut' || skillId === 'assassin_dagger_2') {
+      if (beat === 'ass_crimson_step') {
+        _vB.set(origin.x, groundY + 1.05, origin.z);
+        this.spawnDimensionalClawRift(_vB, yaw, 0.14, 0.24, backDir, 0.78, 1.32, 0.28, 0x991b1b, 0xf43f5e);
+        this.spawnInstancedSparks(_vB, Math.round(14 * budget.particleMult), 0x09090b, 8.2, 1.0);
+        this.spawnInstancedSparks(_vB, Math.round(14 * budget.particleMult), 0xdc2626, 9.2, 1.05);
+      } else {
+        spawnDimAirSlash(strikePos, 0.06, 0.22, 0.88, 1.56, 0.28, 0xdc2626, 0xfb7185);
+        this.spawnInstancedSparks(strikePos, Math.round(20 * budget.particleMult), 0xf43f5e, 9.4, 1.08);
+      }
+      return;
+    }
+
+    // 3. Fang Cross (Lv.15): twin X-cross red-black dimensional air rips
+    if (beat === 'ass_fang_cross' || skillId === 'assassin_dagger_3') {
+      spawnDimAirSlash(strikePos, 0.20, 0.66, 0.92, 1.66, 0.30, 0xdc2626, 0xfb7185);
+      spawnDimAirSlash(strikePos, 0.20, -0.66, 0.92, 1.66, 0.30, 0x991b1b, 0xf43f5e);
+      this.spawnInstancedSparks(strikePos, Math.round(22 * budget.particleMult), 0xdc2626, 9.8, 1.12);
+      this.spawnInstancedSparks(strikePos, Math.round(12 * budget.particleMult), 0x09090b, 7.6, 1.0);
+      if (budget.allowPointLights) this.flashSkillLight(strikePos, 0xdc2626, 5.8, 13);
+      return;
+    }
+
+    // 4. Phantom Feint (Lv.20): spatial afterimage crack + dual dimensional air slice
+    if (beat === 'ass_phantom_feint_1' || beat === 'ass_phantom_feint_2' || skillId === 'assassin_dagger_4') {
+      if (beat === 'ass_phantom_feint_1') {
+        _vB.set(origin.x, groundY + 1.08, origin.z);
+        this.spawnDimensionalClawRift(_vB, yaw, -0.18, 0.45, backDir, 0.85, 1.42, 0.32, 0x991b1b, 0xf43f5e);
+        this.spawnInstancedSparks(_vB, Math.round(16 * budget.particleMult), 0x09090b, 7.4, 1.05);
+        this.spawnInstancedSparks(_vB, Math.round(10 * budget.particleMult), 0xdc2626, 8.0, 0.95);
+      } else {
+        spawnDimAirSlash(strikePos, 0.14, 0.46, 0.94, 1.72, 0.30, 0xdc2626, 0xfb7185);
+        spawnDimAirSlash(strikePos, -0.14, -0.46, 0.94, 1.72, 0.30, 0x991b1b, 0xf43f5e);
+        this.spawnInstancedSparks(strikePos, Math.round(24 * budget.particleMult), 0xf43f5e, 9.6, 1.15);
+      }
+      return;
+    }
+
+    // 5. Blood Crescent (Lv.25): sweeping red-black horizon air rupture + jagged spatial fracture
+    if (beat === 'ass_blood_crescent' || skillId === 'assassin_dagger_5') {
+      spawnDimAirSlash(strikePos, 0.08, 0.16, 1.08, 2.02, 0.34, 0xdc2626, 0xfda4af);
+      spawnDimAirSlash(strikePos, -0.08, -0.16, 1.0, 1.88, 0.32, 0x991b1b, 0xf43f5e);
+      _vB.copy(strikePos).addScaledVector(dir, -0.6);
+      _vC.copy(strikePos).addScaledVector(dir, 1.2);
+      this.spawnLightningBolt(_vB, _vC, {
+        maxAge: 0.24,
+        jag: 0.28,
+        width: 0.048,
+        branches: Math.max(1, Math.round(2 * budget.boltCountMult)),
+        glowHex: 0xdc2626,
+      });
+      this.spawnInstancedSparks(strikePos, Math.round(26 * budget.particleMult), 0xdc2626, 10.4, 1.25);
+      this.spawnInstancedSparks(strikePos, Math.round(14 * budget.particleMult), 0x09090b, 8.2, 1.05);
+      if (budget.allowPointLights) this.flashSkillLight(strikePos, 0xdc2626, 6.8, 15);
+      return;
+    }
+
+    // 6. Wolf Blink Strike (Lv.30): dimensional shadow crack dash -> crossing red-black spatial execution
+    if (beat === 'ass_wolf_blink_dash' || beat === 'ass_wolf_blink_strike' || skillId === 'assassin_dagger_6') {
+      if (beat === 'ass_wolf_blink_dash') {
+        _vB.set(origin.x, groundY + 1.08, origin.z);
+        spawnDimAirSlash(_vB, 0.12, -0.44, 0.88, 1.48, 0.28, 0xdc2626, 0xf43f5e);
+        this.spawnInstancedSparks(_vB, Math.round(18 * budget.particleMult), 0x09090b, 8.4, 1.05);
+        this.spawnInstancedSparks(_vB, Math.round(14 * budget.particleMult), 0xdc2626, 9.8, 1.05);
+      } else {
+        _vB.set(targetPos.x, groundY + 1.22, targetPos.z);
+        spawnDimAirSlash(_vB, 0.22, 0.56, 1.08, 1.98, 0.36, 0xdc2626, 0xfda4af);
+        spawnDimAirSlash(_vB, -0.18, -0.56, 1.08, 1.98, 0.36, 0x991b1b, 0xf43f5e);
+        this.spawnLightningBolt(origin, _vB, {
+          maxAge: 0.24,
+          jag: 0.32,
+          width: 0.056,
+          branches: Math.max(1, Math.round(2 * budget.boltCountMult)),
+          glowHex: 0xdc2626,
+          withLight: budget.allowPointLights,
+        });
+        this.spawnInstancedSparks(_vB, Math.round(28 * budget.particleMult), 0xf43f5e, 11.2, 1.3);
+        this.spawnInstancedSparks(_vB, Math.round(14 * budget.particleMult), 0x09090b, 8.4, 1.15);
+      }
+      return;
+    }
+
+    // 7. Umbral Flurry (Lv.35): rapid criss-crossing red-black air dimension rips (zero geometric cylinder bands)
+    if (beat === 'ass_umbral_hit' || skillId === 'assassin_dagger_7') {
+      const sgn = beatIdx % 2 === 0 ? 1 : -1;
+      const yawOff = (beatIdx - 1.5) * 0.32;
+      spawnDimAirSlash(strikePos, 0.16 * sgn, sgn * 0.58, 0.88, 1.62, 0.26, 0xdc2626, 0xf43f5e, yawOff);
+      this.spawnInstancedSparks(strikePos, Math.round(14 * budget.particleMult), 0xf43f5e, 10.0, 1.05);
+      this.spawnInstancedSparks(strikePos, Math.round(10 * budget.particleMult), 0x09090b, 7.6, 0.98);
+      return;
+    }
+
+    // 8. Eclipse Execution (Lv.40): target mark rift -> devastating multi-angle dimensional air shatter
+    if (beat === 'ass_eclipse_mark' || beat === 'ass_eclipse_cleave' || skillId === 'assassin_dagger_8') {
+      if (beat === 'ass_eclipse_mark') {
+        _vB.set(origin.x, groundY + 1.05, origin.z);
+        this.spawnDimensionalClawRift(_vB, yaw, 0.08, -0.35, dir, 0.78, 1.28, 0.26, 0x991b1b, 0xf43f5e);
+        this.spawnInstancedSparks(_vB, Math.round(16 * budget.particleMult), 0xdc2626, 8.8, 1.1);
+      } else {
+        _vB.set(targetPos.x, groundY + 1.22, targetPos.z);
+        spawnDimAirSlash(_vB, 0.22, 0.62, 1.25, 2.38, 0.42, 0xdc2626, 0xfda4af, 0.25);
+        spawnDimAirSlash(_vB, -0.18, -0.62, 1.25, 2.38, 0.42, 0x991b1b, 0xf43f5e, -0.25);
+        spawnDimAirSlash(_vB, 0.06, 0.04, 1.18, 2.24, 0.38, 0xe11d48, 0xfb7185, 0.95);
+        this.spawnRadialLightningBurst(
+          _vB,
+          aoeRadius * 0.92,
+          Math.max(4, Math.round(8 * budget.boltCountMult)),
+          0xdc2626,
+        );
+        this.spawnInstancedSparks(_vB, Math.round(36 * budget.particleMult), 0xf43f5e, 12.0, 1.45);
+        this.spawnInstancedSparks(_vB, Math.round(18 * budget.particleMult), 0x09090b, 9.2, 1.25);
+        if (budget.allowPointLights) this.flashSkillLight(_vB, 0xdc2626, 7.6, 17);
+      }
+      return;
+    }
+
+    // 9. Sovereign of Shadows (Lv.50): pure red-black dimensional space sundering (no spheres or torus rings)
+    if (
+      beat === 'ass_sovereign_domain' ||
+      beat === 'ass_sovereign_rift' ||
+      beat === 'ass_sovereign_finisher' ||
+      skillId === 'assassin_dagger_9'
+    ) {
+      if (beat === 'ass_sovereign_domain') {
+        _vB.set(origin.x, groundY + 1.18, origin.z);
+        spawnDimAirSlash(_vB, 0.14, 0.46, 1.18, 2.15, 0.44, 0x991b1b, 0xf43f5e, 0.35);
+        spawnDimAirSlash(_vB, -0.14, -0.46, 1.18, 2.15, 0.44, 0xdc2626, 0xfb7185, -0.35);
+        this.spawnInstancedSparks(_vB, Math.round(24 * budget.particleMult), 0x09090b, 9.0, 1.25);
+        this.spawnInstancedSparks(_vB, Math.round(18 * budget.particleMult), 0xdc2626, 10.2, 1.2);
+      } else if (beat === 'ass_sovereign_rift') {
+        const sgn = beatIdx % 2 === 0 ? 1 : -1;
+        spawnDimAirSlash(strikePos, 0.16 * sgn, sgn * 0.54, 1.05, 1.92, 0.30, 0xdc2626, 0xfda4af, (beatIdx - 1.5) * 0.45);
+        this.spawnLightningBolt(origin, _vB.copy(origin).addScaledVector(dir, 5.2), {
+          maxAge: 0.24,
+          jag: 0.36,
+          width: 0.056,
+          branches: Math.max(1, Math.round(2 * budget.boltCountMult)),
+          glowHex: 0xf43f5e,
+        });
+        this.spawnInstancedSparks(strikePos, Math.round(20 * budget.particleMult), 0xdc2626, 11.4, 1.3);
+      } else {
+        _vB.set(targetPos.x, groundY + 1.32, targetPos.z);
+        for (let k = 0; k < 4; k++) {
+          const ang = (k / 4) * Math.PI + 0.32;
+          const sgn = k % 2 === 0 ? 1 : -1;
+          spawnDimAirSlash(_vB, 0.22 * sgn, sgn * (0.42 + (k % 2) * 0.32), 1.34, 2.58, 0.46, 0xdc2626, 0xfda4af, ang);
+        }
+        this.spawnRadialLightningBurst(
+          _vB,
+          aoeRadius * 1.08,
+          Math.max(5, Math.round(10 * budget.boltCountMult)),
+          0xf43f5e,
+        );
+        this.spawnInstancedSparks(_vB, Math.round(44 * budget.particleMult), 0xdc2626, 13.0, 1.6);
+        this.spawnInstancedSparks(_vB, Math.round(24 * budget.particleMult), 0x09090b, 10.2, 1.45);
+        if (budget.allowPointLights) this.flashSkillLight(_vB, 0xdc2626, 8.4, 19);
+      }
+      return;
+    }
+
+    // 10. Wolf Slot 1: Savage Rend — fierce red-black dimensional claw slashes
+    if (beat === 'wolf_rend_r' || beat === 'wolf_rend_l' || skillId === 'assassin_wolf_1') {
+      const sgn = beat === 'wolf_rend_l' ? 1 : -1;
+      spawnDimAirSlash(strikePos, 0.16 * sgn, sgn * 0.56, 0.98, 1.82, 0.32, 0xdc2626, 0xfda4af);
+      this.spawnInstancedSparks(strikePos, Math.round(22 * budget.particleMult), 0xf43f5e, 9.8, 1.2);
+      this.spawnInstancedSparks(strikePos, Math.round(12 * budget.particleMult), 0x09090b, 7.8, 1.05);
+      return;
+    }
+
+    // 11. Wolf Slot 2: Dire Pounce — spatial shadow tear leap & X-cross dimensional slam
+    if (beat === 'wolf_pounce_leap' || beat === 'wolf_pounce_slam' || skillId === 'assassin_wolf_2') {
+      if (beat === 'wolf_pounce_leap') {
+        _vB.set(origin.x, groundY + 1.05, origin.z);
+        this.spawnDimensionalClawRift(_vB, yaw, -0.16, 0.42, backDir, 0.88, 1.48, 0.30, 0x991b1b, 0xf43f5e);
+        this.spawnInstancedSparks(_vB, Math.round(16 * budget.particleMult), 0x09090b, 8.6, 1.1);
+        this.spawnInstancedSparks(_vB, Math.round(16 * budget.particleMult), 0xdc2626, 9.4, 1.1);
+      } else {
+        _vB.set(targetPos.x, groundY + 1.18, targetPos.z);
+        spawnDimAirSlash(_vB, 0.24, 0.62, 1.14, 2.08, 0.36, 0xdc2626, 0xfda4af);
+        spawnDimAirSlash(_vB, 0.24, -0.62, 1.14, 2.08, 0.36, 0x991b1b, 0xf43f5e);
+        this.spawnInstancedSparks(_vB, Math.round(28 * budget.particleMult), 0xf43f5e, 11.0, 1.35);
+        this.spawnInstancedSparks(_vB, Math.round(16 * budget.particleMult), 0x09090b, 8.6, 1.2);
+        if (budget.allowPointLights) this.flashSkillLight(_vB, 0xdc2626, 6.8, 15);
+      }
+      return;
+    }
+
+    // 12. Wolf Slot 3: Crimson Claw Vortex — spiraling omni-angle dimensional air slashes (no geometric rings)
+    if (beat === 'wolf_vortex_pull' || beat === 'wolf_vortex_hit' || skillId === 'assassin_wolf_3') {
+      _vB.set(origin.x, groundY + 1.18, origin.z);
+      if (beat === 'wolf_vortex_pull') {
+        const sgn = beatIdx % 2 === 0 ? 1 : -1;
+        spawnDimAirSlash(_vB, 0.14 * sgn, sgn * 0.44, 1.08, 1.92, 0.30, 0xdc2626, 0xf43f5e, beatIdx * 1.15);
+        this.spawnInstancedSparks(_vB, Math.round(18 * budget.particleMult), 0xdc2626, 10.2, 1.2);
+        this.spawnInstancedSparks(_vB, Math.round(12 * budget.particleMult), 0x09090b, 8.2, 1.1);
+      } else {
+        spawnDimAirSlash(_vB, 0.22, 0.64, 1.26, 2.38, 0.40, 0xdc2626, 0xfda4af, 0.4);
+        spawnDimAirSlash(_vB, -0.22, -0.64, 1.26, 2.38, 0.40, 0x991b1b, 0xf43f5e, -0.4);
+        this.spawnRadialLightningBurst(
+          _vB,
+          aoeRadius * 0.92,
+          Math.max(4, Math.round(9 * budget.boltCountMult)),
+          0xdc2626,
+        );
+        this.spawnInstancedSparks(_vB, Math.round(32 * budget.particleMult), 0xf43f5e, 11.8, 1.4);
+        this.spawnInstancedSparks(_vB, Math.round(16 * budget.particleMult), 0x09090b, 9.2, 1.25);
+      }
+      return;
+    }
+
+    // 13. Wolf Slot 4: Fenrir Roar — Soft Atmospheric Blood Moon + Diffused Crimson-Violet Bloom
+    if (beat === 'wolf_roar_moon') {
+      _vB.set(origin.x - dir.x * 1.4, groundY, origin.z - dir.z * 1.4);
+      this.spawnBloodMoonArc(_vB, yaw, 1.92, 1.28);
+      _vC.set(origin.x, groundY + 1.35, origin.z);
+      this.spawnSoftGlowFlash(_vC, 0x9f1239, 5.2, 0.72, 0.24);
+      this.spawnSoftGlowFlash(_vC, 0x581c87, 6.4, 0.85, 0.18);
+      spawnDimAirSlash(_vC, 0.14, 0.42, 1.18, 2.15, 0.52, 0xbe123c, 0xfda4af);
+      this.spawnInstancedSparks(_vC, Math.round(18 * budget.particleMult), 0xe11d48, 7.2, 1.18);
+      this.spawnInstancedSparks(_vC, Math.round(12 * budget.particleMult), 0x09090b, 5.8, 1.12);
+    } else if (beat === 'wolf_roar_burst') {
+      _vB.set(origin.x, groundY + 1.35, origin.z);
+      // Large feathered crimson-rose & deep-violet bloom clouds for soft diffused light
+      this.spawnSoftGlowFlash(_vB, 0xe11d48, 6.8, 0.88, 0.30);
+      this.spawnSoftGlowFlash(_vB, 0x7e22ce, 8.4, 1.02, 0.20);
+      for (let k = 0; k < 4; k++) {
+        const ang = (k / 4) * Math.PI + 0.28;
+        const sgn = k % 2 === 0 ? 1 : -1;
+        spawnDimAirSlash(_vB, 0.20 * sgn, sgn * 0.56, 1.32, 2.58, 0.56, 0xbe123c, 0xfda4af, ang);
+      }
+      this.spawnRadialLightningBurst(
+        _vB,
+        aoeRadius * 1.05,
+        Math.max(4, Math.round(9 * budget.boltCountMult)),
+        0xe11d48,
+      );
+      this.spawnInstancedSparks(_vB, Math.round(36 * budget.particleMult), 0xfb7185, 9.6, 1.48);
+      this.spawnInstancedSparks(_vB, Math.round(20 * budget.particleMult), 0x09090b, 7.2, 1.38);
+      if (budget.allowPointLights) this.flashSkillLight(_vB, 0xe11d48, 5.8, 19);
+    } else {
+      _vC.set(origin.x, groundY + 1.25, origin.z);
+      this.spawnSoftGlowFlash(_vC, 0xbe123c, 5.6, 0.72, 0.22);
+      const boltCount = Math.max(3, Math.round(5 * budget.boltCountMult));
+      for (let i = 0; i < boltCount; i++) {
+        const ang = (i / boltCount) * Math.PI * 2 + Math.random() * 0.4;
+        const rad = aoeRadius * (0.35 + (i % 3) * 0.24);
+        _vB.set(origin.x + Math.cos(ang) * rad, groundY + 0.08, origin.z + Math.sin(ang) * rad);
+        _vC.set(_vB.x, groundY + 13.0, _vB.z);
+        this.spawnLightningBolt(_vC, _vB, {
+          maxAge: 0.42,
+          jag: 0.42,
+          width: 0.058,
+          branches: 2,
+          glowHex: i % 2 === 0 ? 0xc81e4b : 0xfb7185,
+          withLight: budget.allowPointLights && i === 0,
+        });
+      }
+      this.spawnInstancedSparks(origin, Math.round(22 * budget.particleMult), 0xe11d48, 8.2, 1.3);
+    }
+  }
+
+  public spawnAssassinPlungeVanishVfx(pos: THREE.Vector3, forwardDir: THREE.Vector3): void {
+    const budget = getAssassinVfxBudget(this.quality);
+    const dir = _vDir.copy(forwardDir);
+    if (dir.lengthSq() < 0.0001) dir.set(0, 0, 1);
+    dir.normalize();
+    const yaw = Math.atan2(dir.x, dir.z);
+
+    _vA.set(pos.x, pos.y + 0.95, pos.z);
+    this.spawnBlackShadowBlinkVfx(pos, yaw, 0.94, 'vanish');
+    this.spawnSoftGlowFlash(_vA, 0x991b1b, 1.9, 0.24, 0.65);
+    this.spawnDimensionalClawRift(_vA, yaw, -0.35, 0.48, _up, 0.72, 1.32, 0.26, 0xdc2626, 0xf43f5e);
+    this.spawnInstancedSparks(_vA, Math.round(16 * budget.particleMult), 0xdc2626, 9.6, 1.05);
+    this.spawnInstancedSparks(_vA, Math.round(14 * budget.particleMult), 0x050408, 7.2, 1.0);
+    if (budget.allowPointLights) this.flashSkillLight(_vA, 0xdc2626, 5.2, 12);
+  }
+
+  public spawnAssassinPlungeSlamVfx(
+    impactPos: THREE.Vector3,
+    groundY: number,
+    forwardDir: THREE.Vector3,
+  ): void {
+    const budget = getAssassinVfxBudget(this.quality);
+    const dir = _vDir.copy(forwardDir);
+    if (dir.lengthSq() < 0.0001) dir.set(0, 0, 1);
+    dir.normalize();
+    const yaw = Math.atan2(dir.x, dir.z);
+
+    _vA.set(impactPos.x, groundY + 0.48, impactPos.z);
+    this.spawnDimensionalClawRift(_vA, yaw, Math.PI * 0.42, 0.35, dir, 1.05, 2.05, 0.36, 0xdc2626, 0xfda4af);
+    this.spawnDimensionalClawRift(_vA, yaw + Math.PI * 0.5, Math.PI * 0.42, -0.35, dir, 1.05, 2.05, 0.36, 0x991b1b, 0xf43f5e);
+    this.spawnRadialLightningBurst(
+      _vB.set(impactPos.x, groundY + 0.42, impactPos.z),
+      3.4,
+      Math.max(4, Math.round(8 * budget.boltCountMult)),
+      0xdc2626,
+    );
+    this.spawnInstancedSparks(_vB, Math.round(32 * budget.particleMult), 0xf43f5e, 11.4, 1.35);
+    this.spawnInstancedSparks(_vB, Math.round(16 * budget.particleMult), 0x09090b, 8.6, 1.2);
+    if (budget.allowPointLights) this.flashSkillLight(_vB, 0xdc2626, 7.2, 16);
+  }
+
   public update(
     dt: number,
     playerPos: THREE.Vector3,
@@ -3890,6 +5413,17 @@ export class SkillVFXManager {
     crystals: InteractiveCrystal[],
     cb: SkillCallbacks,
   ): void {
+    this.assassinGlbPool.update(dt);
+    this.shadowCloneManager.update(dt, {
+      onSpawnShadowParticles: (pos, count, colorHex) => {
+        this.spawnInstancedSparks(pos, count, colorHex, 7.8, 1.08);
+      },
+      onCloneStrikeArc: (pos, yaw, rollSign) => {
+        _vTmp.set(Math.sin(yaw), 0, Math.cos(yaw));
+        this.spawnDimensionalClawRift(pos, yaw, 0.14 * rollSign, 0.48 * rollSign, _vTmp, 0.65, 1.18, 0.22, 0xdc2626, 0xf43f5e);
+      },
+    });
+    this.direWolfBite.update(dt);
     // Decay static skill point lights
     for (let i = 0; i < this.skillLights.length; i++) {
       const pt = this.skillLights[i];
@@ -3999,7 +5533,7 @@ export class SkillVFXManager {
         if (hitSet.has(m)) continue;
         const mY = m.position.y + m.stats.hpBarHeight * 0.48;
         const d = Math.hypot(m.position.x - bm.pos.x, (mY - bm.pos.y) * 0.75, m.position.z - bm.pos.z);
-        if (d < 1.65 + m.stats.bodyRadius * 0.7) {
+        if (d <= 1.65) {
           hitSet.add(m);
           if (!bm.visualOnly) {
             _vDir.subVectors(m.position, playerPos).normalize();
@@ -4016,7 +5550,7 @@ export class SkillVFXManager {
       if (pvpT && !alreadyPvpHit && cb.onPvpHit) {
         const pY = pvpT.position.y + pvpT.hpBarHeight * 0.48;
         const dP = Math.hypot(pvpT.position.x - bm.pos.x, (pY - bm.pos.y) * 0.75, pvpT.position.z - bm.pos.z);
-        if (dP < 1.75 + pvpT.bodyRadius * 0.75 && Math.abs(pvpT.position.y - bm.pos.y) <= 6.2) {
+        if (dP <= 1.75 && Math.abs(pvpT.position.y - bm.pos.y) <= 6.2) {
           if (isReturning) bm.pvpReturnHit = true;
           else bm.pvpOutboundHit = true;
           if (!bm.visualOnly) {
@@ -4069,43 +5603,49 @@ export class SkillVFXManager {
         cb.spawnSparks(w.pos, _up, 4, 0x7dd3fc);
       }
 
-      for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
-        const m = monsters[mIdx];
-        if (m.state === 'dead' || w.hitSet.has(m)) continue;
-        if (Math.abs(m.position.y - w.pos.y) > 6.2) continue;
-        const d = Math.hypot(m.position.x - w.pos.x, m.position.z - w.pos.z);
-        if (d < 2.25 + m.stats.bodyRadius * 0.75) {
-          w.hitSet.add(m);
-          if (!w.visualOnly) {
-            _vDir.copy(w.vel).normalize();
-            cb.onMonsterHit(m, 76, w.pos, _vDir);
-            cb.onPlaySound?.('lightning');
+      const wDx = w.pos.x - w.origin.x;
+      const wDz = w.pos.z - w.origin.z;
+      const waveOutOfRange = wDx * wDx + wDz * wDz > w.maxRange * w.maxRange;
+
+      if (!waveOutOfRange) {
+        for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
+          const m = monsters[mIdx];
+          if (m.state === 'dead' || w.hitSet.has(m)) continue;
+          if (Math.abs(m.position.y - w.pos.y) > 6.2) continue;
+          const d = Math.hypot(m.position.x - w.pos.x, m.position.z - w.pos.z);
+          if (d <= 2.25) {
+            w.hitSet.add(m);
+            if (!w.visualOnly) {
+              _vDir.copy(w.vel).normalize();
+              cb.onMonsterHit(m, 76, w.pos, _vDir);
+              cb.onPlaySound?.('lightning');
+            }
+            cb.spawnSparks(w.pos, _up, 24, 0xfde047);
+            _vA.set(m.position.x, m.position.y + 3.2, m.position.z);
+            _vB.set(m.position.x, m.position.y + 0.3, m.position.z);
+            this.spawnLightningBolt(_vA, _vB, { maxAge: 0.25, jag: 0.28, width: 0.048, branches: 2 });
           }
-          cb.spawnSparks(w.pos, _up, 24, 0xfde047);
-          _vA.set(m.position.x, m.position.y + 3.2, m.position.z);
-          _vB.set(m.position.x, m.position.y + 0.3, m.position.z);
-          this.spawnLightningBolt(_vA, _vB, { maxAge: 0.25, jag: 0.28, width: 0.048, branches: 2 });
+        }
+
+        const pvpWaveT = cb.pvpTarget;
+        if (pvpWaveT && !w.pvpHit && cb.onPvpHit && Math.abs(pvpWaveT.position.y - w.pos.y) <= 6.2) {
+          const dP = Math.hypot(pvpWaveT.position.x - w.pos.x, pvpWaveT.position.z - w.pos.z);
+          if (dP <= 2.25) {
+            w.pvpHit = true;
+            if (!w.visualOnly) {
+              _vDir.copy(w.vel).normalize();
+              cb.onPvpHit(pvpWaveT.id, 76, w.pos, _vDir);
+              cb.onPlaySound?.('lightning');
+            }
+            cb.spawnSparks(w.pos, _up, 24, 0xfde047);
+            _vA.set(pvpWaveT.position.x, pvpWaveT.position.y + 3.2, pvpWaveT.position.z);
+            _vB.set(pvpWaveT.position.x, pvpWaveT.position.y + 0.3, pvpWaveT.position.z);
+            this.spawnLightningBolt(_vA, _vB, { maxAge: 0.25, jag: 0.28, width: 0.048, branches: 2 });
+          }
         }
       }
 
-      const pvpWaveT = cb.pvpTarget;
-      if (pvpWaveT && !w.pvpHit && cb.onPvpHit && Math.abs(pvpWaveT.position.y - w.pos.y) <= 6.2) {
-        const dP = Math.hypot(pvpWaveT.position.x - w.pos.x, pvpWaveT.position.z - w.pos.z);
-        if (dP < 2.25 + pvpWaveT.bodyRadius * 0.75) {
-          w.pvpHit = true;
-          if (!w.visualOnly) {
-            _vDir.copy(w.vel).normalize();
-            cb.onPvpHit(pvpWaveT.id, 76, w.pos, _vDir);
-            cb.onPlaySound?.('lightning');
-          }
-          cb.spawnSparks(w.pos, _up, 24, 0xfde047);
-          _vA.set(pvpWaveT.position.x, pvpWaveT.position.y + 3.2, pvpWaveT.position.z);
-          _vB.set(pvpWaveT.position.x, pvpWaveT.position.y + 0.3, pvpWaveT.position.z);
-          this.spawnLightningBolt(_vA, _vB, { maxAge: 0.25, jag: 0.28, width: 0.048, branches: 2 });
-        }
-      }
-
-      if (w.age >= w.maxAge) {
+      if (waveOutOfRange || w.age >= w.maxAge) {
         this.scene.remove(w.group);
         w.customOuterMat?.dispose();
         w.customCoreMat?.dispose();
@@ -4196,13 +5736,13 @@ export class SkillVFXManager {
               const m = monsters[mIdx];
               if (m.state === 'dead') continue;
               if (Math.abs(m.position.y - fa.pos.y) > 6.2) continue;
-              if (Math.hypot(m.position.x - fa.pos.x, m.position.z - fa.pos.z) < 3.2 + m.stats.bodyRadius * 0.7) {
+              if (Math.hypot(m.position.x - fa.pos.x, m.position.z - fa.pos.z) <= ar.aoeRadius) {
                 cb.onMonsterHit(m, 54, fa.pos, _up);
               }
             }
             const pvpRainT = cb.pvpTarget;
             if (pvpRainT && cb.onPvpHit && Math.abs(pvpRainT.position.y - fa.pos.y) <= 6.2) {
-              if (Math.hypot(pvpRainT.position.x - fa.pos.x, pvpRainT.position.z - fa.pos.z) < 3.2 + pvpRainT.bodyRadius * 0.75) {
+              if (Math.hypot(pvpRainT.position.x - fa.pos.x, pvpRainT.position.z - fa.pos.z) <= ar.aoeRadius) {
                 cb.onPvpHit(pvpRainT.id, 54, fa.pos, _up);
               }
             }
@@ -4289,20 +5829,20 @@ export class SkillVFXManager {
           }
 
           if (!gd.visualOnly) {
-            const radius = gd.isArrow ? 6.5 : 7.2;
+            const radius = gd.aoeRadius;
             const dmg = gd.isArrow ? 125 : 140;
             for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
               const m = monsters[mIdx];
               if (m.state === 'dead') continue;
               if (Math.abs(m.position.y - gd.targetPos.y) > 6.2) continue;
-              if (Math.hypot(m.position.x - gd.targetPos.x, m.position.z - gd.targetPos.z) < radius + m.stats.bodyRadius * 0.7) {
+              if (Math.hypot(m.position.x - gd.targetPos.x, m.position.z - gd.targetPos.z) <= radius) {
                 _vDir.subVectors(m.position, gd.targetPos).normalize();
                 cb.onMonsterHit(m, dmg, gd.targetPos, _vDir);
               }
             }
             const pvpGdT = cb.pvpTarget;
             if (pvpGdT && cb.onPvpHit && Math.abs(pvpGdT.position.y - gd.targetPos.y) <= 6.2) {
-              if (Math.hypot(pvpGdT.position.x - gd.targetPos.x, pvpGdT.position.z - gd.targetPos.z) < radius + pvpGdT.bodyRadius * 0.75) {
+              if (Math.hypot(pvpGdT.position.x - gd.targetPos.x, pvpGdT.position.z - gd.targetPos.z) <= radius) {
                 _vDir.subVectors(pvpGdT.position, gd.targetPos).normalize();
                 cb.onPvpHit(pvpGdT.id, dmg, gd.targetPos, _vDir);
               }
@@ -4329,23 +5869,34 @@ export class SkillVFXManager {
       }
     }
 
-    // 7. Giant Radiant Avian Wing Burst (Seraph Bow 1)
+    // 7. Giant Radiant Avian Wing Burst (effaurafly-v1.glb + soft diffused aura bloom)
     for (let i = this.wingBursts.length - 1; i >= 0; i--) {
       const wb = this.wingBursts[i];
       wb.age += dt;
       const p = wb.age / wb.maxAge;
       if (p >= 1) {
         this.scene.remove(wb.group);
-        wb.matSky.dispose();
-        wb.matGold.dispose();
+        for (let k = 0; k < wb.materials.length; k++) wb.materials[k].mat.dispose();
         this.wingBursts.splice(i, 1);
         continue;
       }
-      const expand = 0.72 + p * 1.18;
-      wb.group.scale.set(expand, expand, 1);
-      const alpha = Math.sin(p * Math.PI) * 0.92;
-      wb.matSky.opacity = alpha;
-      wb.matGold.opacity = alpha;
+      const easeOut = 1 - Math.pow(1 - p, 2);
+      const expand = wb.baseScale * (0.76 + easeOut * 0.72);
+      wb.group.scale.setScalar(expand);
+      if (wb.leftPivot && wb.rightPivot) {
+        const flap = Math.sin(p * Math.PI * 1.15) * 0.32;
+        const lift = easeOut * 0.16;
+        wb.leftPivot.rotation.y = 0.22 - flap * 0.7;
+        wb.rightPivot.rotation.y = -0.22 + flap * 0.7;
+        wb.leftPivot.rotation.z = -0.14 - lift;
+        wb.rightPivot.rotation.z = 0.14 + lift;
+      }
+      // Smooth bell curve fade-in / fade-out for airy realistic light
+      const fade = Math.pow(Math.sin(p * Math.PI), 0.78);
+      for (let k = 0; k < wb.materials.length; k++) {
+        const entry = wb.materials[k];
+        entry.mat.opacity = fade * entry.baseOpacity;
+      }
     }
 
     // 8. Dual Magic Rune + Compressing Lightning Prison Cage (Seraph Bow 4)
@@ -4421,7 +5972,7 @@ export class SkillVFXManager {
             if (m.state === 'dead') continue;
             if (Math.abs(m.position.y - cg.groundY) > 6.2) continue;
             const dist = Math.hypot(m.position.x - cg.center.x, m.position.z - cg.center.z);
-            if (dist < cageRadius + 0.8 + m.stats.bodyRadius * 0.7) {
+            if (dist <= cageRadius) {
               const pull = m.isBoss ? 0.14 : 0.35;
               m.position.x = THREE.MathUtils.lerp(m.position.x, cg.center.x, pull);
               m.position.z = THREE.MathUtils.lerp(m.position.z, cg.center.z, pull);
@@ -4431,7 +5982,7 @@ export class SkillVFXManager {
           const pvpCageTick = cb.pvpTarget;
           if (pvpCageTick && cb.onPvpHit && Math.abs(pvpCageTick.position.y - cg.groundY) <= 6.2) {
             const distP = Math.hypot(pvpCageTick.position.x - cg.center.x, pvpCageTick.position.z - cg.center.z);
-            if (distP < cageRadius + 0.8 + pvpCageTick.bodyRadius * 0.75) {
+            if (distP <= cageRadius) {
               cb.onPvpHit(pvpCageTick.id, 20, pvpCageTick.position, _up);
             }
           }
@@ -4457,19 +6008,19 @@ export class SkillVFXManager {
             const m = monsters[mIdx];
             if (m.state === 'dead') continue;
             if (Math.abs(m.position.y - cg.groundY) > 6.2) continue;
-              if (Math.hypot(m.position.x - cg.center.x, m.position.z - cg.center.z) < 6.8 + m.stats.bodyRadius * 0.7) {
-                _vDir.subVectors(m.position, _vMid).normalize();
-                cb.onMonsterHit(m, 155, _vMid, _vDir);
-              }
-            }
-            const pvpCageDet = cb.pvpTarget;
-            if (pvpCageDet && cb.onPvpHit && Math.abs(pvpCageDet.position.y - cg.groundY) <= 6.2) {
-              if (Math.hypot(pvpCageDet.position.x - cg.center.x, pvpCageDet.position.z - cg.center.z) < 6.8 + pvpCageDet.bodyRadius * 0.75) {
-                _vDir.subVectors(pvpCageDet.position, _vMid).normalize();
-                cb.onPvpHit(pvpCageDet.id, 155, _vMid, _vDir);
-              }
+            if (Math.hypot(m.position.x - cg.center.x, m.position.z - cg.center.z) <= cg.maxRadius) {
+              _vDir.subVectors(m.position, _vMid).normalize();
+              cb.onMonsterHit(m, 155, _vMid, _vDir);
             }
           }
+          const pvpCageDet = cb.pvpTarget;
+          if (pvpCageDet && cb.onPvpHit && Math.abs(pvpCageDet.position.y - cg.groundY) <= 6.2) {
+            if (Math.hypot(pvpCageDet.position.x - cg.center.x, pvpCageDet.position.z - cg.center.z) <= cg.maxRadius) {
+              _vDir.subVectors(pvpCageDet.position, _vMid).normalize();
+              cb.onPvpHit(pvpCageDet.id, 155, _vMid, _vDir);
+            }
+          }
+        }
       }
     }
 
@@ -4781,96 +6332,102 @@ export class SkillVFXManager {
         }
       }
 
-      let hitDone = false;
-      for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
-        const m = monsters[mIdx];
-        if (m.state === 'dead' || orb.hitSet.has(m)) continue;
-        if (Math.abs(m.position.y - orb.pos.y) > 5.8) continue;
-        const mY = m.position.y + m.stats.hpBarHeight * 0.48;
-        const dist = Math.hypot(m.position.x - orb.pos.x, (mY - orb.pos.y) * 0.75, m.position.z - orb.pos.z);
-        if (dist < orb.hitRadius + m.stats.bodyRadius * 0.72) {
-          orb.hitSet.add(m);
-          _vDir.copy(orb.vel).normalize();
-          if (!orb.visualOnly) {
-            cb.onMonsterHit(m, orb.damage, orb.pos, _vDir);
-            cb.onPlaySound?.('lightning');
-          }
-          cb.spawnSparks(orb.pos, _up, orb.kind === 'basic' ? 16 : 26, orb.coreHex);
-          this.flashSkillLight(orb.pos, orb.colorHex, orb.kind === 'basic' ? 7.8 : 10.2, 16);
+      const oDx = orb.pos.x - orb.origin.x;
+      const oDz = orb.pos.z - orb.origin.z;
+      const orbOutOfRange = oDx * oDx + oDz * oDz > orb.maxRange * orb.maxRange;
 
-          if (orb.chainCount > 0) {
-            let chained = 0;
-            _vA.set(m.position.x, mY, m.position.z);
-            for (let j = 0; j < monsters.length && chained < orb.chainCount; j++) {
-              const other = monsters[j];
-              if (other === m || other.state === 'dead' || orb.hitSet.has(other)) continue;
-              if (Math.abs(other.position.y - m.position.y) > 5.5) continue;
-              const cd = Math.hypot(other.position.x - m.position.x, other.position.z - m.position.z);
-              if (cd <= 9.5) {
-                orb.hitSet.add(other);
-                chained++;
-                _vB.set(other.position.x, other.position.y + other.stats.hpBarHeight * 0.48, other.position.z);
-                this.spawnLightningBolt(_vA, _vB, {
-                  maxAge: 0.28,
-                  jag: 0.36,
-                  width: 0.056,
-                  branches: 2,
-                  glowHex: orb.colorHex,
-                  withLight: chained === 1,
-                });
-                cb.spawnSparks(_vB, _up, 16, orb.coreHex);
-                if (!orb.visualOnly) {
-                  cb.onMonsterHit(other, Math.round(orb.damage * 0.72), _vB, _vDir);
+      let hitDone = orbOutOfRange;
+      if (!orbOutOfRange) {
+        for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
+          const m = monsters[mIdx];
+          if (m.state === 'dead' || orb.hitSet.has(m)) continue;
+          if (Math.abs(m.position.y - orb.pos.y) > 5.8) continue;
+          const mY = m.position.y + m.stats.hpBarHeight * 0.48;
+          const dist = Math.hypot(m.position.x - orb.pos.x, (mY - orb.pos.y) * 0.75, m.position.z - orb.pos.z);
+          if (dist <= orb.hitRadius + Math.min(0.45, m.stats.bodyRadius * 0.25)) {
+            orb.hitSet.add(m);
+            _vDir.copy(orb.vel).normalize();
+            if (!orb.visualOnly) {
+              cb.onMonsterHit(m, orb.damage, orb.pos, _vDir);
+              cb.onPlaySound?.('lightning');
+            }
+            cb.spawnSparks(orb.pos, _up, orb.kind === 'basic' ? 16 : 26, orb.coreHex);
+            this.flashSkillLight(orb.pos, orb.colorHex, orb.kind === 'basic' ? 7.8 : 10.2, 16);
+
+            if (orb.chainCount > 0) {
+              let chained = 0;
+              _vA.set(m.position.x, mY, m.position.z);
+              for (let j = 0; j < monsters.length && chained < orb.chainCount; j++) {
+                const other = monsters[j];
+                if (other === m || other.state === 'dead' || orb.hitSet.has(other)) continue;
+                if (Math.abs(other.position.y - m.position.y) > 5.5) continue;
+                const cd = Math.hypot(other.position.x - m.position.x, other.position.z - m.position.z);
+                if (cd <= orb.chainRadius) {
+                  orb.hitSet.add(other);
+                  chained++;
+                  _vB.set(other.position.x, other.position.y + other.stats.hpBarHeight * 0.48, other.position.z);
+                  this.spawnLightningBolt(_vA, _vB, {
+                    maxAge: 0.28,
+                    jag: 0.36,
+                    width: 0.056,
+                    branches: 2,
+                    glowHex: orb.colorHex,
+                    withLight: chained === 1,
+                  });
+                  cb.spawnSparks(_vB, _up, 16, orb.coreHex);
+                  if (!orb.visualOnly) {
+                    cb.onMonsterHit(other, Math.round(orb.damage * 0.72), _vB, _vDir);
+                  }
                 }
               }
             }
-          }
 
-          if (!orb.pierce) {
-            hitDone = true;
-            break;
-          } else {
-            cb.spawnShockwave(orb.pos, orb.colorHex);
-          }
-        }
-      }
-
-      const pvpOrbT = orb.pvpTarget ?? cb.pvpTarget;
-      if (!hitDone && pvpOrbT && !orb.pvpHit && cb.onPvpHit && Math.abs(pvpOrbT.position.y - orb.pos.y) <= 5.8) {
-        const pY = pvpOrbT.position.y + pvpOrbT.hpBarHeight * 0.48;
-        const distP = Math.hypot(pvpOrbT.position.x - orb.pos.x, (pY - orb.pos.y) * 0.75, pvpOrbT.position.z - orb.pos.z);
-        if (distP < orb.hitRadius + pvpOrbT.bodyRadius * 0.78) {
-          orb.pvpHit = true;
-          _vDir.copy(orb.vel).normalize();
-          if (!orb.visualOnly) {
-            cb.onPvpHit(pvpOrbT.id, orb.damage, orb.pos, _vDir);
-            cb.onPlaySound?.('lightning');
-          }
-          cb.spawnSparks(orb.pos, _up, orb.kind === 'basic' ? 16 : 26, orb.coreHex);
-          this.flashSkillLight(orb.pos, orb.colorHex, orb.kind === 'basic' ? 7.8 : 10.2, 16);
-          if (!orb.pierce) {
-            hitDone = true;
-          } else {
-            cb.spawnShockwave(orb.pos, orb.colorHex);
-          }
-        }
-      }
-
-      if (!hitDone && crystals.length > 0 && cb.onCrystalHit) {
-        for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
-          const c = crystals[cIdx];
-          if (orb.crystalHitSet.has(c)) continue;
-          const distC = Math.hypot(c.position.x - orb.pos.x, c.position.z - orb.pos.z);
-          if (distC < orb.hitRadius + 0.85 && Math.abs(c.position.y - orb.pos.y) < 3.6) {
-            orb.crystalHitSet.add(c);
-            _vDir.copy(orb.vel).normalize();
-            if (!orb.visualOnly) {
-              cb.onCrystalHit(c, orb.pos, _vDir);
-            }
-            cb.spawnSparks(orb.pos, _up, 14, orb.coreHex);
             if (!orb.pierce) {
               hitDone = true;
               break;
+            } else {
+              cb.spawnShockwave(orb.pos, orb.colorHex);
+            }
+          }
+        }
+
+        const pvpOrbT = orb.pvpTarget ?? cb.pvpTarget;
+        if (!hitDone && pvpOrbT && !orb.pvpHit && cb.onPvpHit && Math.abs(pvpOrbT.position.y - orb.pos.y) <= 5.8) {
+          const pY = pvpOrbT.position.y + pvpOrbT.hpBarHeight * 0.48;
+          const distP = Math.hypot(pvpOrbT.position.x - orb.pos.x, (pY - orb.pos.y) * 0.75, pvpOrbT.position.z - orb.pos.z);
+          if (distP <= orb.hitRadius + Math.min(0.45, pvpOrbT.bodyRadius * 0.25)) {
+            orb.pvpHit = true;
+            _vDir.copy(orb.vel).normalize();
+            if (!orb.visualOnly) {
+              cb.onPvpHit(pvpOrbT.id, orb.damage, orb.pos, _vDir);
+              cb.onPlaySound?.('lightning');
+            }
+            cb.spawnSparks(orb.pos, _up, orb.kind === 'basic' ? 16 : 26, orb.coreHex);
+            this.flashSkillLight(orb.pos, orb.colorHex, orb.kind === 'basic' ? 7.8 : 10.2, 16);
+            if (!orb.pierce) {
+              hitDone = true;
+            } else {
+              cb.spawnShockwave(orb.pos, orb.colorHex);
+            }
+          }
+        }
+
+        if (!hitDone && crystals.length > 0 && cb.onCrystalHit) {
+          for (let cIdx = 0; cIdx < crystals.length; cIdx++) {
+            const c = crystals[cIdx];
+            if (orb.crystalHitSet.has(c)) continue;
+            const distC = Math.hypot(c.position.x - orb.pos.x, c.position.z - orb.pos.z);
+            if (distC < orb.hitRadius + 0.85 && Math.abs(c.position.y - orb.pos.y) < 3.6) {
+              orb.crystalHitSet.add(c);
+              _vDir.copy(orb.vel).normalize();
+              if (!orb.visualOnly) {
+                cb.onCrystalHit(c, orb.pos, _vDir);
+              }
+              cb.spawnSparks(orb.pos, _up, 14, orb.coreHex);
+              if (!orb.pierce) {
+                hitDone = true;
+                break;
+              }
             }
           }
         }
@@ -5144,7 +6701,7 @@ export class SkillVFXManager {
           const dx = bh.center.x - m.position.x;
           const dz = bh.center.z - m.position.z;
           const dist = Math.hypot(dx, dz);
-          if (dist <= bh.radius + m.stats.bodyRadius && dist > 0.65) {
+          if (dist <= bh.radius && dist > 0.65) {
             const pullScale = m.isBoss ? 0.35 : 1.0;
             const step = Math.min(dist - 0.55, 7.6 * pullScale * dt);
             m.position.x += (dx / dist) * step;
@@ -5163,7 +6720,7 @@ export class SkillVFXManager {
             const dx = bh.center.x - m.position.x;
             const dz = bh.center.z - m.position.z;
             const dist = Math.hypot(dx, dz);
-            if (dist <= bh.radius * 0.88 + m.stats.bodyRadius) {
+            if (dist <= bh.radius) {
               _vA.set(m.position.x, m.position.y + m.stats.hpBarHeight * 0.48, m.position.z);
               _vDir.copy(bh.center).sub(_vA);
               if (_vDir.lengthSq() < 0.0001) _vDir.set(0, 1, 0);
@@ -5184,7 +6741,7 @@ export class SkillVFXManager {
             const dx = bh.center.x - pvpBhT.position.x;
             const dz = bh.center.z - pvpBhT.position.z;
             const dist = Math.hypot(dx, dz);
-            if (dist <= bh.radius * 0.92 + pvpBhT.bodyRadius) {
+            if (dist <= bh.radius) {
               _vA.set(pvpBhT.position.x, pvpBhT.position.y + pvpBhT.hpBarHeight * 0.48, pvpBhT.position.z);
               _vDir.copy(bh.center).sub(_vA);
               if (_vDir.lengthSq() < 0.0001) _vDir.set(0, 1, 0);
@@ -5210,6 +6767,147 @@ export class SkillVFXManager {
         this.spawnRadialLightningBurst(bh.center, bh.radius * 0.9, 10, 0xc084fc);
         this.flashSkillLight(bh.center, 0xc084fc, 8.8, 20);
       }
+    }
+
+    // 10b. Wolf Shadow Echoes & Blood Moon Crescents
+    for (let i = this.wolfEchoes.length - 1; i >= 0; i--) {
+      const we = this.wolfEchoes[i];
+      we.age += dt;
+      const p = we.age / we.maxAge;
+      if (p >= 1) {
+        this.scene.remove(we.group);
+        for (let k = 0; k < we.mats.length; k++) we.mats[k].dispose();
+        this.wolfEchoes.splice(i, 1);
+        continue;
+      }
+      we.group.position.addScaledVector(we.driftDir, we.driftSpeed * dt);
+      we.group.scale.setScalar(THREE.MathUtils.lerp(we.startScale, we.endScale, p));
+      const fadeIn = Math.min(1, p / 0.14);
+      const fadeOut = Math.pow(Math.max(0, 1 - p), 1.38);
+      const fade = fadeIn * fadeOut;
+      for (let k = 0; k < we.mats.length; k++) {
+        const m = we.mats[k];
+        if (m instanceof THREE.ShaderMaterial) {
+          if (m.uniforms.uTime) m.uniforms.uTime.value = we.age;
+          const baseOp = k === 0 ? 0.78 : 0.46;
+          if (m.uniforms.uOpacity) m.uniforms.uOpacity.value = baseOp * fade;
+        } else {
+          const baseOp = k === 0 ? 0.72 : k === 1 ? 0.52 : 0.92;
+          m.opacity = baseOp * fade;
+        }
+      }
+    }
+
+    // 10b-1. Pooled Billowing Soft Black Shadow Smoke Puffs
+    for (let i = this.shadowSmokePuffs.length - 1; i >= 0; i--) {
+      const pf = this.shadowSmokePuffs[i];
+      pf.age += dt;
+      const p = pf.age / pf.maxAge;
+      if (p >= 1) {
+        this.scene.remove(pf.sprite);
+        if (this.shadowSmokePool.length < 48) {
+          this.shadowSmokePool.push({ sprite: pf.sprite, mat: pf.mat });
+        } else {
+          pf.mat.dispose();
+        }
+        this.shadowSmokePuffs.splice(i, 1);
+        continue;
+      }
+      const damp = 1 - p * 0.65;
+      pf.sprite.position.addScaledVector(pf.vel, damp * dt);
+      pf.mat.rotation += pf.rotSpeed * dt;
+      const easeOut = 1 - Math.pow(1 - p, 2.0);
+      pf.sprite.scale.setScalar(THREE.MathUtils.lerp(pf.startScale, pf.endScale, easeOut));
+      const fadeIn = Math.min(1, p / 0.16);
+      const fadeOut = Math.pow(Math.max(0, 1 - p), 1.48);
+      pf.mat.opacity = pf.baseOpacity * fadeIn * fadeOut;
+    }
+
+    // 10b-2. Pooled 3D Black Shadow Vanish-Blink-Return Vortexes
+    for (let i = this.shadowBlinkVfx.length - 1; i >= 0; i--) {
+      const sb = this.shadowBlinkVfx[i];
+      sb.age += dt;
+      const p = sb.age / sb.maxAge;
+      if (p >= 1) {
+        this.scene.remove(sb.group);
+        if (this.shadowBlinkPool.length < 10) {
+          this.shadowBlinkPool.push({
+            group: sb.group,
+            coreMesh: sb.coreMesh,
+            plumeMesh: sb.plumeMesh,
+            groundMesh: sb.groundMesh,
+            coreMat: sb.coreMat,
+            plumeMat: sb.plumeMat,
+            groundMat: sb.groundMat,
+          });
+        } else {
+          sb.coreMat.dispose();
+          sb.plumeMat.dispose();
+          sb.groundMat.dispose();
+        }
+        this.shadowBlinkVfx.splice(i, 1);
+        continue;
+      }
+
+      const easeOut = 1 - Math.pow(1 - p, 2.1);
+      const fadeIn = Math.min(1, p / 0.12);
+      const fade = fadeIn * Math.pow(Math.max(0, 1 - p), 1.42);
+
+      sb.coreMat.uniforms.uTime.value = sb.age;
+      sb.plumeMat.uniforms.uTime.value = sb.age;
+      sb.groundMat.uniforms.uTime.value = sb.age;
+
+      if (sb.phase === 'vanish') {
+        // Billow softly outward & lift into thin air as character disappears into mist
+        const coreS = THREE.MathUtils.lerp(0.82, 1.56, easeOut);
+        sb.coreMesh.scale.setScalar(coreS);
+        sb.plumeMesh.scale.set(0.95 + easeOut * 0.45, 0.85 + easeOut * 0.72, 0.95 + easeOut * 0.45);
+        sb.groundMesh.scale.setScalar(0.92 + easeOut * 0.35);
+      } else if (sb.phase === 'return') {
+        // Soft billowing expansion lifting upward as player re-emerges
+        const burstS = THREE.MathUtils.lerp(0.55, 1.72, easeOut);
+        sb.coreMesh.scale.setScalar(burstS);
+        sb.plumeMesh.scale.set(0.88 + easeOut * 0.68, 0.76 + easeOut * 0.78, 0.88 + easeOut * 0.68);
+        sb.groundMesh.scale.setScalar(THREE.MathUtils.lerp(0.62, 1.52, easeOut));
+      } else {
+        // Soft swirling shadow veil at blink waypoints
+        sb.coreMesh.scale.set(0.88 + easeOut * 0.52, 0.96 + easeOut * 0.42, 0.88 + easeOut * 0.52);
+        sb.plumeMesh.scale.setScalar(0.86 + easeOut * 0.42);
+        sb.groundMesh.scale.setScalar(0.80 + easeOut * 0.46);
+      }
+
+      sb.plumeMesh.rotation.y += dt * (sb.phase === 'vanish' ? -2.8 : 2.8);
+      sb.groundMesh.rotation.y -= dt * 2.1;
+      sb.coreMat.uniforms.uOpacity.value = 0.78 * fade;
+      sb.plumeMat.uniforms.uOpacity.value = 0.72 * fade;
+      sb.groundMat.uniforms.uOpacity.value = 0.76 * fade;
+    }
+
+    // 10c. Pooled Black-Red Dimensional Rift Claw Tears
+    for (let i = this.dimClaws.length - 1; i >= 0; i--) {
+      const dc = this.dimClaws[i];
+      dc.age += dt;
+      const p = dc.age / dc.maxAge;
+      if (p >= 1) {
+        this.scene.remove(dc.group);
+        this.dimClawPool.push({
+          group: dc.group,
+          voidMat: dc.voidMat,
+          glowMat: dc.glowMat,
+        });
+        this.dimClaws.splice(i, 1);
+        continue;
+      }
+      const easeOut = 1 - Math.pow(1 - p, 2.2);
+      dc.group.position.addScaledVector(dc.driftDir, 1.15 * (1 - p * 0.65) * dt);
+      dc.group.scale.setScalar(THREE.MathUtils.lerp(dc.startScale, dc.endScale, easeOut));
+      const fade = p < 0.16 ? p / 0.16 : Math.pow(Math.max(0, (1 - p) / 0.84), 1.35);
+      dc.voidMat.uniforms.uProgress.value = Math.min(1, p * 2.4);
+      dc.glowMat.uniforms.uProgress.value = Math.min(1, p * 2.4);
+      dc.voidMat.uniforms.uTime.value = dc.age;
+      dc.glowMat.uniforms.uTime.value = dc.age;
+      dc.voidMat.uniforms.uOpacity.value = fade * 0.96;
+      dc.glowMat.uniforms.uOpacity.value = fade;
     }
 
     // 11. InstancedMesh Zero-Allocation Spark Shards
@@ -5312,10 +7010,13 @@ export class SkillVFXManager {
 
     for (const wb of this.wingBursts) {
       this.scene.remove(wb.group);
-      wb.matSky.dispose();
-      wb.matGold.dispose();
+      for (let k = 0; k < wb.materials.length; k++) wb.materials[k].mat.dispose();
     }
     this.wingBursts.length = 0;
+    if (this.wingSoftAuraTex) {
+      this.wingSoftAuraTex.dispose();
+      this.wingSoftAuraTex = null;
+    }
 
     for (const cg of this.cages) {
       this.scene.remove(cg.groundRune, cg.skyRune);
@@ -5466,6 +7167,57 @@ export class SkillVFXManager {
       gf.mat.dispose();
     }
     this.glowFlashPool.length = 0;
+
+    for (const we of this.wolfEchoes) {
+      this.scene.remove(we.group);
+      for (let k = 0; k < we.mats.length; k++) we.mats[k].dispose();
+    }
+    this.wolfEchoes.length = 0;
+    for (const dc of this.dimClaws) {
+      this.scene.remove(dc.group);
+      dc.voidMat.dispose();
+      dc.glowMat.dispose();
+    }
+    this.dimClaws.length = 0;
+    for (const dc of this.dimClawPool) {
+      dc.voidMat.dispose();
+      dc.glowMat.dispose();
+    }
+    this.dimClawPool.length = 0;
+    for (const sb of this.shadowBlinkVfx) {
+      this.scene.remove(sb.group);
+      sb.coreMat.dispose();
+      sb.plumeMat.dispose();
+      sb.groundMat.dispose();
+    }
+    this.shadowBlinkVfx.length = 0;
+    for (const sb of this.shadowBlinkPool) {
+      sb.coreMat.dispose();
+      sb.plumeMat.dispose();
+      sb.groundMat.dispose();
+    }
+    this.shadowBlinkPool.length = 0;
+    for (const pf of this.shadowSmokePuffs) {
+      this.scene.remove(pf.sprite);
+      pf.mat.dispose();
+    }
+    this.shadowSmokePuffs.length = 0;
+    for (const pf of this.shadowSmokePool) {
+      pf.mat.dispose();
+    }
+    this.shadowSmokePool.length = 0;
+    this.shadowSmokeTex.dispose();
+    this.shadowBlinkSphereGeo.dispose();
+    this.shadowBlinkDomeGeo.dispose();
+    this.shadowBlinkRingGeo.dispose();
+    this.assassinGlbPool.dispose();
+    this.shadowCloneManager.dispose();
+    this.direWolfBite.dispose();
+    this.wolfShadowBodyGeo.dispose();
+    this.wolfShadowEarGeo.dispose();
+    this.wolfShadowEyeGeo.dispose();
+    this.bloodMoonArcGeo.dispose();
+    this.dimClawGeo.dispose();
 
     this.scene.remove(this.instSparkMesh);
     this.instSparkMesh.dispose();

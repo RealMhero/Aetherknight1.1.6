@@ -12,7 +12,7 @@ import {
   type MonsterKind,
   SPECIAL_OPTION_RARITY_META,
 } from '../../game/progression';
-import { ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL, resolveAssetUrl } from '../../config/assetManifest';
+import { ASSASSIN_CLASS_LOGO_URL, ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL, resolveAssetUrl } from '../../config/assetManifest';
 import { BagItemIcon } from './BagItemIcon';
 import { KnightCrestIcon, OrnateModalFrame } from './OrnateModalFrame';
 
@@ -93,9 +93,11 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
           : isMaxLevel
             ? 'drop-shadow-[0_0_16px_rgba(251,191,36,0.72)]'
             : isDivine
-              ? 'drop-shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+              ? characterClass === 'assassin'
+                ? 'drop-shadow-[0_0_12px_rgba(244,63,94,0.55)]'
+                : 'drop-shadow-[0_0_12px_rgba(56,189,248,0.45)]'
               : 'drop-shadow-[0_6px_14px_rgba(0,0,0,0.75)]'
-      } portrait:w-[clamp(146px,44vw,248px)] landscape:w-[clamp(162px,22vw,348px)]`}
+      } w-[calc(194*var(--hud-u))]`}
     >
       <div className="relative aspect-[1280/416] w-full">
         <img
@@ -113,9 +115,19 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
                 ? MAGE_CLASS_LOGO_URL
                 : characterClass === 'elf'
                   ? ELF_CLASS_LOGO_URL
-                  : KNIGHT_CLASS_LOGO_URL
+                  : characterClass === 'assassin'
+                    ? ASSASSIN_CLASS_LOGO_URL
+                    : KNIGHT_CLASS_LOGO_URL
             }
-            alt={characterClass === 'mage' ? 'Mage' : characterClass === 'elf' ? 'Elf' : 'Knight'}
+            alt={
+              characterClass === 'mage'
+                ? 'Mage'
+                : characterClass === 'elf'
+                  ? 'Elf'
+                  : characterClass === 'assassin'
+                    ? 'Assassin'
+                    : 'Knight'
+            }
             referrerPolicy="no-referrer"
             draggable={false}
             className="pointer-events-none h-full w-full scale-[1.16] select-none object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
@@ -125,7 +137,7 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
             className="pointer-events-none absolute inset-x-0 bottom-0 h-[44%] bg-gradient-to-t from-black/85 via-black/45 to-transparent"
           />
           <span
-            className={`font-display pointer-events-none absolute inset-x-0 bottom-[6%] text-center text-[clamp(9.5px,1.2vw,14.5px)] font-black leading-none tracking-tight tabular-nums ${
+            className={`font-display pointer-events-none absolute inset-x-0 bottom-[6%] text-center text-[calc(10.5*var(--hud-u))] font-black leading-none tracking-tight tabular-nums ${
               isGmAccount
                 ? 'text-rose-100 [text-shadow:0_1.5px_1.5px_#000,0_-1px_1px_rgba(0,0,0,0.9),1px_0_1px_rgba(0,0,0,0.9),-1px_0_1px_rgba(0,0,0,0.9),0_0_8px_rgba(239,68,68,0.85)]'
                 : isMaxLevel
@@ -150,7 +162,7 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
           }`}
         >
           <span
-            className={`font-display truncate text-[clamp(7.5px,0.92vw,12px)] font-black tracking-wide ${
+            className={`font-display truncate text-[calc(8.2*var(--hud-u))] font-black tracking-wide ${
               isGmAccount
                 ? 'text-red-200 drop-shadow-[0_1px_4px_rgba(127,29,29,1)]'
                 : isMaxLevel
@@ -164,7 +176,7 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
               ? `[GM] ${playerName || 'GM'}`
               : isMaxLevel
                 ? `👑 ${playerName || 'SOVEREIGN'}`
-                : playerName || (isDivine ? 'SERAPH' : 'KNIGHT')}
+                : playerName || (isDivine ? (characterClass === 'assassin' ? 'SHADOW WOLF' : 'SERAPH') : characterClass === 'assassin' ? 'ASSASSIN' : 'KNIGHT')}
           </span>
         </div>
 
@@ -181,11 +193,13 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
               background: isCriticalHp
                 ? 'linear-gradient(180deg, #fb7185 0%, #dc2626 55%, #7f1d1d 100%)'
                 : isDivine
-                  ? 'linear-gradient(180deg, #7dd3fc 0%, #0284c7 55%, #0c4a6e 100%)'
+                  ? characterClass === 'assassin'
+                    ? 'linear-gradient(180deg, #fb7185 0%, #be123c 55%, #450a0a 100%)'
+                    : 'linear-gradient(180deg, #7dd3fc 0%, #0284c7 55%, #0c4a6e 100%)'
                   : 'linear-gradient(180deg, #f87171 0%, #dc2626 52%, #7f1d1d 100%)',
             }}
           />
-          <span className="absolute inset-0 flex items-center justify-center text-[clamp(6.5px,0.78vw,10px)] font-extrabold leading-none text-white tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+          <span className="absolute inset-0 flex items-center justify-center text-[calc(7.2*var(--hud-u))] font-extrabold leading-none text-white tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
             {playerHp}/{playerMaxHp}
           </span>
         </div>
@@ -200,7 +214,7 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
               boxShadow: '0 0 6px rgba(245, 158, 11, 0.55)',
             }}
           />
-          <span className="absolute inset-0 flex items-center justify-center text-[clamp(5.5px,0.68vw,8.5px)] font-extrabold leading-none text-amber-50 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+          <span className="absolute inset-0 flex items-center justify-center text-[calc(6.2*var(--hud-u))] font-extrabold leading-none text-amber-50 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
             {isMaxLevel ? '100%' : `${expPct.toFixed(1)}%`}
           </span>
         </div>
@@ -240,7 +254,7 @@ export const LevelUpBanner: React.FC<{
               type="button"
               onPointerDown={(e) => e.stopPropagation()}
               onClick={onOpenStats}
-              className="knight-ornate-btn inline-flex items-center gap-1.5 rounded-lg border border-amber-300/80 bg-amber-950/90 px-2.5 py-1 text-[10.5px] font-extrabold text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.45)] transition-transform hover:scale-105 hover:brightness-110"
+              className="knight-ornate-btn inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-[10.5px] font-extrabold text-amber-100 transition-transform hover:scale-105"
             >
               <Sparkles className="h-3 w-3 shrink-0 text-amber-300" aria-hidden="true" />
               <span>มีแต้มสเตตัส +{availableStatPoints} แต้ม · กดเพื่ออัพ</span>
@@ -305,7 +319,7 @@ export const BossStatusFrame: React.FC<BossStatusFrameProps> = React.memo(({
 
   if (!showTarget) {
     return (
-      <div className="hidden landscape:order-2 landscape:block landscape:flex-1" />
+      <div className="order-2 flex-1" />
     );
   }
 
@@ -320,10 +334,10 @@ export const BossStatusFrame: React.FC<BossStatusFrameProps> = React.memo(({
   const labelPrefix = lockedTarget.isBoss ? `BOSS ${lockedTarget.name}` : lockedTarget.name;
 
   return (
-    <div className="flex min-w-0 flex-col items-center justify-center gap-1 portrait:order-3 portrait:basis-full portrait:pt-0.5 landscape:order-2 landscape:flex-1 landscape:items-center landscape:px-1">
+    <div className="order-2 flex min-w-0 flex-1 flex-col items-center justify-center gap-[calc(3*var(--hud-u))] px-[calc(4*var(--hud-u))]">
       {showTarget && (
         <div
-          className={`pointer-events-none relative flex max-w-full items-center gap-1.5 select-none ${
+          className={`pointer-events-none relative flex max-w-full items-center gap-[calc(5*var(--hud-u))] select-none ${
             lockedTarget.isBoss
               ? 'drop-shadow-[0_0_14px_rgba(245,158,11,0.5)]'
               : 'drop-shadow-[0_6px_14px_rgba(0,0,0,0.78)]'
@@ -333,10 +347,10 @@ export const BossStatusFrame: React.FC<BossStatusFrameProps> = React.memo(({
             kind={lockedTarget.kind}
             name={lockedTarget.name}
             isBoss={lockedTarget.isBoss}
-            className="h-7 w-7 min-[400px]:h-8 min-[400px]:w-8 landscape:h-[clamp(28px,5.5dvh,44px)] landscape:w-[clamp(28px,5.5dvh,44px)]"
+            className="h-[calc(30*var(--hud-u))] w-[calc(30*var(--hud-u))]"
           />
 
-          <div className="relative portrait:w-[clamp(148px,46vw,210px)] landscape:w-[clamp(124px,17.5vw,260px)]">
+          <div className="relative w-[calc(154*var(--hud-u))]">
             <div className="relative aspect-[670/197] w-full">
               <img
                 src={resolveAssetUrl('/ui/boss-frame.webp')}
@@ -354,14 +368,14 @@ export const BossStatusFrame: React.FC<BossStatusFrameProps> = React.memo(({
                     background: barGradient,
                   }}
                 />
-                <span className="absolute inset-0 flex items-center justify-center text-[clamp(8px,1vw,11px)] font-extrabold leading-none text-amber-50 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+                <span className="absolute inset-0 flex items-center justify-center text-[calc(8*var(--hud-u))] font-extrabold leading-none text-amber-50 tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
                   {`${lockedTarget.hp}/${lockedTarget.maxHp}`}
                 </span>
               </div>
 
               {/* Target Parchment Scroll Label */}
-              <div className="pointer-events-none absolute left-[25.5%] top-[64%] flex h-[23%] w-[44.5%] items-center justify-center px-1">
-                <span className="font-display truncate text-[clamp(7.5px,0.95vw,11px)] font-extrabold tracking-tight text-stone-900 tabular-nums">
+              <div className="pointer-events-none absolute left-[25.5%] top-[64%] flex h-[23%] w-[44.5%] items-center justify-center px-[calc(3*var(--hud-u))]">
+                <span className="font-display truncate text-[calc(7.5*var(--hud-u))] font-extrabold tracking-tight text-stone-900 tabular-nums">
                   {`${labelPrefix} Lv.${lockedTarget.level} · ${lockedTarget.distanceM.toFixed(1)}m`}
                 </span>
               </div>
@@ -503,41 +517,115 @@ export const EntryFullscreenModal: React.FC<{
 export const RespawnModal: React.FC<{
   canRespawn: boolean;
   isDivine: boolean;
+  inDungeon?: boolean;
+  dungeonReviveCost?: number;
+  dungeonRevivesUsed?: number;
+  dungeonMaxRevives?: number;
+  playerGold?: number;
   onRespawn: () => void;
-}> = React.memo(({ canRespawn, isDivine, onRespawn }) => (
-  <div
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="respawn-heading"
-    className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-3"
-    onPointerDown={(e) => e.stopPropagation()}
-  >
-    <div
-      className={`transition-all duration-300 ${
-        canRespawn ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-3 opacity-0'
-      }`}
-    >
-      <OrnateModalFrame
-        title="FALLEN · สิ้นพลัง"
-        headingId="respawn-heading"
-        className="w-[min(92vw,420px)]"
-        bodyClassName="text-center"
+  onDungeonRestart?: () => void;
+  onDungeonRevive?: () => void;
+}> = React.memo(
+  ({
+    canRespawn,
+    isDivine,
+    inDungeon = false,
+    dungeonReviveCost = 1000,
+    dungeonRevivesUsed = 0,
+    dungeonMaxRevives = 5,
+    playerGold = 0,
+    onRespawn,
+    onDungeonRestart,
+    onDungeonRevive,
+  }) => {
+    const revivesRemaining = Math.max(0, dungeonMaxRevives - dungeonRevivesUsed);
+    const hasEnoughGold = playerGold >= dungeonReviveCost;
+    const canGoldRevive = revivesRemaining > 0 && hasEnoughGold;
+
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="respawn-heading"
+        className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-3"
+        onPointerDown={(e) => e.stopPropagation()}
       >
-        <div className="mx-auto mb-1.5 flex h-10 w-10 items-center justify-center">
-          <KnightCrestIcon className="h-10 w-8 drop-shadow" divine={isDivine} />
-        </div>
-        <p className="text-xs font-semibold text-amber-100/90 sm:text-sm">
-          อัศวินล้มลงในสมรภูมิ — กลับไปฟื้นคืนพลังที่หมู่บ้านสเตมิน่า
-        </p>
-        <button
-          type="button"
-          onClick={onRespawn}
-          className="knight-btn knight-ornate-btn knight-ornate-btn-active mt-3 inline-flex min-h-[44px] min-w-fit items-center justify-center gap-2 whitespace-nowrap rounded-lg px-6 py-2 text-sm font-extrabold text-amber-100"
+        <div
+          className={`transition-all duration-300 ${
+            canRespawn ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-3 opacity-0'
+          }`}
         >
-          <RotateCcw className="h-4 w-4 text-amber-300" aria-hidden="true" />
-          <span>กลับไปเกิดใหม่ที่หมู่บ้าน</span>
-        </button>
-      </OrnateModalFrame>
-    </div>
-  </div>
-));
+          <OrnateModalFrame
+            title={inDungeon ? 'FALLEN · สิ้นพลังในดันเจี้ยน' : 'FALLEN · สิ้นพลัง'}
+            headingId="respawn-heading"
+            className={inDungeon ? 'w-[min(94vw,520px)]' : 'w-[min(92vw,420px)]'}
+            bodyClassName="text-center"
+          >
+            <div className="mx-auto mb-1.5 flex h-10 w-10 items-center justify-center">
+              <KnightCrestIcon className="h-10 w-8 drop-shadow" divine={isDivine} />
+            </div>
+            {inDungeon ? (
+              <>
+                <p className="text-xs font-semibold text-amber-100/90 sm:text-sm">
+                  เลือกกลับไปเกิดที่จุดเริ่มต้นของดันเจี้ยน หรือชุบชีวิต ณ จุดเดิม
+                </p>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-[11px] font-bold sm:text-xs">
+                  <span className="rounded-md border border-amber-400/35 bg-black/45 px-2.5 py-1 text-amber-200">
+                    ชุบชีวิตคงเหลือ: {revivesRemaining}/{dungeonMaxRevives} ครั้ง
+                  </span>
+                  <span className="rounded-md border border-amber-400/35 bg-black/45 px-2.5 py-1 text-yellow-300">
+                    ทอง: {Math.floor(playerGold).toLocaleString()} G
+                  </span>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={onDungeonRestart ?? onRespawn}
+                    className="knight-btn knight-ornate-btn inline-flex min-h-[46px] min-w-[180px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-xs font-extrabold text-amber-100 sm:text-sm"
+                  >
+                    <RotateCcw className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                    <span>กลับไปเกิดจุดเริ่มต้น</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canGoldRevive}
+                    onClick={() => onDungeonRevive?.()}
+                    className={`knight-btn inline-flex min-h-[46px] min-w-[180px] flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-4 py-2 text-xs font-extrabold transition sm:text-sm ${
+                      canGoldRevive
+                        ? 'border-yellow-300/80 bg-gradient-to-b from-amber-600/90 via-amber-700/90 to-red-950/95 text-yellow-100 shadow-[0_0_16px_rgba(251,191,36,0.35)] hover:brightness-110 active:scale-95'
+                        : 'cursor-not-allowed border-stone-600/60 bg-stone-900/75 text-stone-400 opacity-70'
+                    }`}
+                  >
+                    <Sparkles className="h-4 w-4 shrink-0 text-yellow-200" aria-hidden="true" />
+                    <span>ชุบชีวิต ({dungeonReviveCost.toLocaleString()} G)</span>
+                  </button>
+                </div>
+                {!canGoldRevive && (
+                  <p className="mt-2 text-[11px] font-semibold text-rose-300">
+                    {revivesRemaining <= 0
+                      ? `ใช้สิทธิ์ชุบชีวิตครบ ${dungeonMaxRevives} ครั้งแล้ว กรุณากลับไปเกิดที่จุดเริ่มต้น`
+                      : `ทองไม่พอ (ต้องการ ${dungeonReviveCost.toLocaleString()} G)`}
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                <p className="text-xs font-semibold text-amber-100/90 sm:text-sm">
+                  อัศวินล้มลงในสมรภูมิ — กลับไปฟื้นคืนพลังที่หมู่บ้านสเตมิน่า
+                </p>
+                <button
+                  type="button"
+                  onClick={onRespawn}
+                  className="knight-btn knight-ornate-btn knight-ornate-btn-active mt-3 inline-flex min-h-[44px] min-w-fit items-center justify-center gap-2 whitespace-nowrap rounded-lg px-6 py-2 text-sm font-extrabold text-amber-100"
+                >
+                  <RotateCcw className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                  <span>กลับไปเกิดใหม่ที่หมู่บ้าน</span>
+                </button>
+              </>
+            )}
+          </OrnateModalFrame>
+        </div>
+      </div>
+    );
+  },
+);

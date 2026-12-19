@@ -34,6 +34,10 @@ export function buildWorldVfx(
       x = (rand() - 0.5) * 48;
       z = (rand() - 0.5) * 72;
       y = floorBaseY + 0.9 + rand() * 5.2;
+    } else if (biome === 'demon_dungeon') {
+      x = -126 + rand() * 252;
+      z = -74 + rand() * 162;
+      y = -2.0 + rand() * 12.0;
     } else {
       const r = 4 + rand() * 70;
       const ang = rand() * Math.PI * 2;
@@ -52,13 +56,15 @@ export function buildWorldVfx(
   const ffColor =
     biome === 'demon_cave'
       ? 0xfb7185
-      : biome === 'ghost_wasteland'
-        ? 0xc084fc
-        : biome === 'pharaoh_temple'
-          ? 0xf59e0b
-          : biome === 'village'
-            ? 0xfde68a
-            : 0xa7f3d0;
+      : biome === 'demon_dungeon'
+        ? 0xff7b29
+        : biome === 'ghost_wasteland'
+          ? 0xc084fc
+          : biome === 'pharaoh_temple'
+            ? 0xf59e0b
+            : biome === 'village'
+              ? 0xfde68a
+              : 0xa7f3d0;
   const ffMat = track(
     new THREE.PointsMaterial({
       map: textures.sparkSprite,
@@ -143,7 +149,7 @@ export function buildWorldVfx(
   }
 
   const shockwaves: ShockwaveSlot[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 10; i++) {
     const ringMat = track(
       new THREE.ShaderMaterial({
         uniforms: {

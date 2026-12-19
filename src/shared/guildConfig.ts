@@ -2,29 +2,16 @@ export const MAX_GUILD_MEMBERS = 50;
 export const MAX_GUILD_LEVEL = 20;
 export const GUILD_STATUS_UNLOCK_LEVEL = 10;
 
-// Balanced point requirements for a guild of up to 50 members helping together (1 monster kill = 1 point)
-export const GUILD_LEVEL_POINTS_TABLE: readonly number[] = [
-  0,     // unused index 0
-  100,   // Lv.1 -> Lv.2
-  200,   // Lv.2 -> Lv.3
-  350,   // Lv.3 -> Lv.4
-  550,   // Lv.4 -> Lv.5
-  800,   // Lv.5 -> Lv.6
-  1100,  // Lv.6 -> Lv.7
-  1500,  // Lv.7 -> Lv.8
-  2000,  // Lv.8 -> Lv.9
-  2600,  // Lv.9 -> Lv.10
-  3300,  // Lv.10 -> Lv.11
-  4100,  // Lv.11 -> Lv.12
-  5000,  // Lv.12 -> Lv.13
-  6000,  // Lv.13 -> Lv.14
-  7200,  // Lv.14 -> Lv.15
-  8500,  // Lv.15 -> Lv.16
-  10000, // Lv.16 -> Lv.17
-  11800, // Lv.17 -> Lv.18
-  13800, // Lv.18 -> Lv.19
-  16000, // Lv.19 -> Lv.20
-];
+// Guild level-up point requirements scale 2.5x each level from Lv.1 (100 pts) up to MAX_GUILD_LEVEL (Lv.20)
+export const GUILD_LEVEL_POINTS_TABLE: readonly number[] = (() => {
+  const table: number[] = [0]; // unused index 0
+  let cost = 100;
+  for (let lv = 1; lv < MAX_GUILD_LEVEL; lv++) {
+    table.push(cost);
+    cost = Math.round(cost * 2.5);
+  }
+  return table;
+})();
 
 export function clampGuildLevel(level?: number | null): number {
   if (typeof level !== 'number' || !Number.isFinite(level)) return 1;
@@ -34,7 +21,7 @@ export function clampGuildLevel(level?: number | null): number {
 export function getGuildUpgradeCost(currentLevel?: number | null): number {
   const lv = clampGuildLevel(currentLevel);
   if (lv >= MAX_GUILD_LEVEL) return 0;
-  return GUILD_LEVEL_POINTS_TABLE[lv] ?? 16000;
+  return GUILD_LEVEL_POINTS_TABLE[lv] ?? Math.round(100 * Math.pow(2.5, lv - 1));
 }
 
 export interface GuildLevelBonuses {

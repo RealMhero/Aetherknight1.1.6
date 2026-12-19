@@ -12,6 +12,12 @@ import {
   type SfxKey,
   soundManager,
 } from './soundManager';
+import {
+  playAssassinDaggerAttack,
+  playAssassinSkillSoundById,
+  playWolfClawSound,
+  playWolfTransformSound,
+} from './assassinSound';
 
 export {
   AUDIO_BASE_URL,
@@ -79,6 +85,8 @@ export function biomeToSndEnvFx(biome: MapBiome): LastChaosEnvType {
       return 'SEFX_ARENA';
     case 'pharaoh_temple':
       return 'SEFX_STONEROOM';
+    case 'demon_dungeon':
+      return 'SEFX_CAVE';
     default:
       return 'SEFX_FOREST';
   }
@@ -564,6 +572,10 @@ export class SoundFX {
     atten = 1,
     characterClass: CharacterClass = 'knight',
   ): void {
+    if (characterClass === 'assassin') {
+      playWolfTransformSound(toSeraphic, pan, atten);
+      return;
+    }
     if (characterClass === 'mage') {
       if (!toSeraphic) {
         this.playSfx('mage_purple_aura', {
@@ -606,6 +618,21 @@ export class SoundFX {
         playbackRate: 0.92,
       });
     }
+  }
+
+  public playAssassinDagger(comboStep: number, isCrit = false, pan = 0, atten = 1): void {
+    if (this._muted || this._sfxMuted) return;
+    playAssassinDaggerAttack(comboStep, isCrit, pan, atten);
+  }
+
+  public playWolfClaw(comboStep: number, pan = 0, atten = 1): void {
+    if (this._muted || this._sfxMuted) return;
+    playWolfClawSound(comboStep, pan, atten);
+  }
+
+  public playAssassinSkill(skillId: string, beat = 'ass_hit', pan = 0, atten = 1): void {
+    if (this._muted || this._sfxMuted) return;
+    playAssassinSkillSoundById(skillId, beat, pan, atten);
   }
 
   public playPlayerDeath(): void {

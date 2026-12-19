@@ -11,7 +11,7 @@ export const TERRAIN_SIZE = 340;
  * Keeps the central spawning clearing gentle while raising hills toward the perimeter.
  */
 export function groundHeightAt(x: number, z: number, biome: MapBiome = 'heaven_forest'): number {
-  if (biome === 'pharaoh_temple') {
+  if (biome === 'pharaoh_temple' || biome === 'demon_dungeon') {
     return 0;
   }
 
@@ -221,7 +221,7 @@ export function getGroundSurfaceType(
   biome: MapBiome = 'heaven_forest',
   playableRadius = PLAYABLE_RADIUS,
 ): GroundSurfaceType {
-  if (biome === 'demon_cave' || biome === 'pharaoh_temple') {
+  if (biome === 'demon_cave' || biome === 'pharaoh_temple' || biome === 'demon_dungeon') {
     return 'stone';
   }
 
@@ -436,11 +436,11 @@ export function createTerrainMesh(
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
-  const useStoneBase = biome === 'demon_cave' || biome === 'pharaoh_temple';
+  const useStoneBase = biome === 'demon_cave' || biome === 'pharaoh_temple' || biome === 'demon_dungeon';
   const mat = new THREE.MeshStandardMaterial({
     map: useStoneBase ? textures.stoneRockColor : textures.grassColor,
     bumpMap: useStoneBase ? textures.stoneRockBump : textures.grassBump,
-    bumpScale: biome === 'demon_cave' ? 0.56 : biome === 'pharaoh_temple' ? 0.28 : 0.46,
+    bumpScale: biome === 'demon_cave' ? 0.56 : biome === 'pharaoh_temple' ? 0.28 : biome === 'demon_dungeon' ? 0.35 : 0.46,
     roughnessMap: useStoneBase ? textures.stoneRockRoughness : textures.grassRoughness,
     roughness: useStoneBase ? 0.9 : 0.88,
     metalness: useStoneBase ? 0.08 : 0.02,
@@ -450,6 +450,9 @@ export function createTerrainMesh(
   const terrain = new THREE.Mesh(geo, mat);
   if (biome === 'pharaoh_temple') {
     terrain.position.y = -46;
+  } else if (biome === 'demon_dungeon') {
+    terrain.position.y = -24;
+    terrain.visible = false;
   }
   terrain.receiveShadow = true;
   terrain.name = `Terrain_${biome}`;
@@ -668,7 +671,7 @@ export function createInstancedGrassField(
 
   // Controlled density to avoid sub-pixel triangle overdraw while preserving lush coverage
   const baseCount =
-    biome === 'demon_cave' || biome === 'pharaoh_temple'
+    biome === 'demon_cave' || biome === 'pharaoh_temple' || biome === 'demon_dungeon'
       ? 0
       : biome === 'ghost_wasteland'
         ? (isMobile ? 2400 : 4400)
@@ -833,7 +836,7 @@ export function createInstancedGrassField(
   };
 
   const flowerCount =
-    biome === 'pharaoh_temple'
+    biome === 'pharaoh_temple' || biome === 'demon_dungeon'
       ? 0
       : biome === 'demon_cave'
         ? (isMobile ? 75 : 120)

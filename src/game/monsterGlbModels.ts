@@ -8,6 +8,7 @@ import {
   getKnownModelBytes,
   parseGlbArrayBuffer,
 } from './assetDownloader';
+import { DEMON_DUNGEON_GLB_FILES } from './demonDungeonConfig';
 import type { WorldMapData } from './mapData';
 import {
   MONSTER_TIER_STATS,
@@ -44,8 +45,23 @@ export interface MonsterAnimUniforms {
   uSlamMode: { value: number };
   uSwingSide: { value: number };
   uHitRecoil: { value: number };
+  uAttackStyle: { value: number };
   uHalfW: { value: number };
   uHalfD: { value: number };
+}
+
+export interface MonsterAutoRig {
+  hips?: THREE.Object3D;
+  head?: THREE.Object3D;
+  armL?: THREE.Object3D;
+  armR?: THREE.Object3D;
+  legL?: THREE.Object3D;
+  legR?: THREE.Object3D;
+  weapon?: THREE.Object3D;
+  wings?: THREE.Object3D;
+  tail?: THREE.Object3D;
+  baseRot: Map<THREE.Object3D, THREE.Euler>;
+  basePos: Map<THREE.Object3D, THREE.Vector3>;
 }
 
 export interface InstantiatedMonsterModel {
@@ -56,13 +72,19 @@ export interface InstantiatedMonsterModel {
   clips: THREE.AnimationClip[];
   isSkinnedOrAnimated: boolean;
   isFallback?: boolean;
+  autoRig?: MonsterAutoRig | null;
   aspectWidth: number;
   aspectDepth: number;
   centerYFraction: number;
 }
 
 export const ALL_MONSTER_GLB_FILES: readonly string[] = Array.from(
-  new Set(Object.values(MONSTER_TIER_STATS).map((s) => s.glbFile)),
+  new Set(
+    [
+      ...Object.values(MONSTER_TIER_STATS).map((s) => s.glbFile),
+      ...DEMON_DUNGEON_GLB_FILES,
+    ],
+  ),
 );
 
 const assetCache = new Map<string, CachedMonsterGlbAsset>();
@@ -84,6 +106,102 @@ export function getCachedMonsterGlbAsset(glbFile: string): CachedMonsterGlbAsset
 
 export function isMonsterGlbFailed(glbFile: string): boolean {
   return failedGlbs.has(glbFile);
+}
+
+/**
+ * Frees GPU geometries, materials, and textures for cached GLB templates (e.g. dungeon-only assets on exit).
+ */
+export function disposeMonsterGlbFiles(glbFiles: readonly string[]): void {
+  const seenTex = new Set<THREE.Texture>();
+  const disposeMat = (mat: THREE.Material) => {
+    const std = mat as THREE.MeshStandardMaterial;
+    for (const tex of [std.map, std.normalMap, std.roughnessMap, std.metalnessMap, std.emissiveMap]) {
+      if (tex && !seenTex.has(tex)) {
+        seenTex.add(tex);
+        tex.dispose();
+      }
+    }
+    mat.dispose();
+  };
+
+  for (const file of glbFiles) {
+    const asset = assetCache.get(file);
+    if (!asset) continue;
+    for (const sub of asset.subMeshes) {
+      sub.geometry.dispose();
+      disposeMat(sub.baseMaterial);
+    }
+    if (asset.rawSceneTemplate) {
+      asset.rawSceneTemplate.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.geometry?.dispose();
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach(disposeMat);
+          } else if (mesh.material) {
+            disposeMat(mesh.material);
+          }
+        }
+      });
+    }
+    assetCache.delete(file);
+    failedGlbs.delete(file);
+  }
+}
+
+function buildAutoRigFromScene(root: THREE.Object3D): MonsterAutoRig | null {
+  const rig: MonsterAutoRig = {
+    baseRot: new Map(),
+    basePos: new Map(),
+  };
+  let found = 0;
+  const assign = (slot: Exclude<keyof MonsterAutoRig, 'baseRot' | 'basePos'>, obj: THREE.Object3D) => {
+    if (rig[slot]) return;
+    rig[slot] = obj;
+    rig.baseRot.set(obj, obj.rotation.clone());
+    rig.basePos.set(obj, obj.position.clone());
+    found++;
+  };
+
+  root.traverse((obj) => {
+    const name = (obj.name || '').toLowerCase();
+    if (!name) return;
+    if (/hips|pelvis|root_bone|torso|spine|chest/.test(name)) assign('hips', obj);
+    else if (/head|neck|skull/.test(name)) assign('head', obj);
+    else if (/(left|l_|_l|l\.).*(arm|hand|shoulder|forearm)/.test(name)) assign('armL', obj);
+    else if (/(right|r_|_r|r\.).*(arm|hand|shoulder|forearm)/.test(name)) assign('armR', obj);
+    else if (/(left|l_|_l|l\.).*(leg|thigh|calf|foot|shin)/.test(name)) assign('legL', obj);
+    else if (/(right|r_|_r|r\.).*(leg|thigh|calf|foot|shin)/.test(name)) assign('legR', obj);
+    else if (/weapon|sword|blade|axe|spear|staff|club|mace/.test(name)) assign('weapon', obj);
+    else if (/wing/.test(name)) assign('wings', obj);
+    else if (/tail/.test(name)) assign('tail', obj);
+  });
+
+  if (found >= 2) return rig;
+
+  const rootBox = new THREE.Box3().setFromObject(root);
+  if (rootBox.isEmpty()) return found > 0 ? rig : null;
+  const size = rootBox.getSize(new THREE.Vector3());
+  const center = rootBox.getCenter(new THREE.Vector3());
+  const candidates: THREE.Mesh[] = [];
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) candidates.push(obj as THREE.Mesh);
+  });
+  if (candidates.length < 3) return found > 0 ? rig : null;
+
+  for (const mesh of candidates) {
+    const b = new THREE.Box3().setFromObject(mesh);
+    const c = b.getCenter(new THREE.Vector3());
+    const relY = (c.y - rootBox.min.y) / Math.max(0.01, size.y);
+    const relX = (c.x - center.x) / Math.max(0.01, size.x * 0.5);
+    if (relY > 0.72 && Math.abs(relX) < 0.35) assign('head', mesh);
+    else if (relY > 0.36 && relY <= 0.72 && Math.abs(relX) < 0.25) assign('hips', mesh);
+    else if (relY > 0.38 && relX <= -0.35) assign('armL', mesh);
+    else if (relY > 0.38 && relX >= 0.35) assign('armR', mesh);
+    else if (relY <= 0.38 && relX < -0.1) assign('legL', mesh);
+    else if (relY <= 0.38 && relX > 0.1) assign('legR', mesh);
+  }
+  return found > 0 ? rig : null;
 }
 
 export function onMonsterGlbReady(glbFile: string, listener: () => void): () => void {
@@ -340,6 +458,9 @@ export async function preloadMonsterGlbModelsForMap(
     const bossStats = MONSTER_TIER_STATS[bossKind];
     if (bossStats?.glbFile) neededFiles.add(bossStats.glbFile);
   }
+  if (mapData.biome === 'demon_dungeon') {
+    for (const f of DEMON_DUNGEON_GLB_FILES) neededFiles.add(f);
+  }
 
   const fileList = Array.from(neededFiles);
   if (fileList.length === 0) {
@@ -408,6 +529,7 @@ uniform float uStrikeAmt;
 uniform float uSlamMode;
 uniform float uSwingSide;
 uniform float uHitRecoil;
+uniform float uAttackStyle;
 uniform float uHalfW;
 uniform float uHalfD;
 
@@ -632,84 +754,181 @@ function buildArchetypeVertexSnippet(archetype: MonsterArchetype): string {
     }
 
     default: {
-      // biped_warrior, biped_shaman, biped_colossus
+      // biped_warrior, biped_shaman, biped_colossus — fluid humanoid articulated kinematics
       const isShaman = archetype === 'biped_shaman';
       const isColossus = archetype === 'biped_colossus';
       return `
       float yN = clamp(transformed.y, 0.0, 1.0);
       float sideN = smoothstep(-0.05, 0.05, transformed.x) * 2.0 - 1.0;
+      float idleAmt = clamp(1.0 - uWalkAmp - uWindupAmt - uStrikeAmt, 0.0, 1.0);
 
+      // Smooth articulated region masks
       float legMask = smoothstep(0.47, 0.36, yN) * smoothstep(0.025, 0.085, abs(transformed.x));
-      float kneeMask = smoothstep(0.25, 0.15, yN) * smoothstep(0.025, 0.085, abs(transformed.x));
+      float kneeMask = smoothstep(0.26, 0.14, yN) * smoothstep(0.025, 0.085, abs(transformed.x));
+      float ankleMask = smoothstep(0.11, 0.03, yN) * smoothstep(0.025, 0.085, abs(transformed.x));
 
       float headClear = 1.0 - smoothstep(0.82, 0.96, yN) * (1.0 - smoothstep(0.21, 0.29, abs(transformed.x)));
-      float armMask = smoothstep(0.14, 0.22, abs(transformed.x)) * smoothstep(0.28, 0.48, yN) * headClear;
-      float elbowMask = armMask * clamp(smoothstep(0.60, 0.48, yN) + smoothstep(0.24, 0.32, abs(transformed.x)), 0.0, 1.0);
+      float headMask = smoothstep(0.79, 0.90, yN) * (1.0 - smoothstep(0.15, 0.24, abs(transformed.x)));
+      float armMask = smoothstep(0.125, 0.205, abs(transformed.x)) * smoothstep(0.25, 0.45, yN) * headClear;
+      float elbowMask = armMask * clamp(smoothstep(0.60, 0.45, yN) + smoothstep(0.22, 0.31, abs(transformed.x)), 0.0, 1.0);
+      float wristMask = armMask * clamp(smoothstep(0.30, 0.42, abs(transformed.x)) + smoothstep(0.22, 0.36, transformed.z), 0.0, 1.0);
+      float hipBand = smoothstep(0.36, 0.50, yN);
+      float chestMask = smoothstep(0.50, 0.76, yN);
       float torsoMask = smoothstep(0.42, 0.72, yN);
+      float crouchMask = smoothstep(0.06, 0.48, yN);
 
+      vec3 hipPivot = vec3(sideN * 0.105, 0.44, 0.0);
+      vec3 kneePivot = vec3(sideN * 0.105, 0.22, 0.0);
+      vec3 shPivot = vec3(sideN * 0.175, 0.72, 0.0);
+      vec3 elbPivot = vec3(sideN * 0.225, 0.56, 0.02);
+      vec3 wristPivot = vec3(sideN * 0.295, 0.48, 0.06);
+      vec3 spinePivot = vec3(0.0, 0.48, 0.0);
+      vec3 chestPivot = vec3(0.0, 0.62, 0.0);
+      vec3 neckPivot = vec3(0.0, 0.80, 0.0);
+
+      // 0. Alive breathing idle (ribcage expansion, subtle weight shift, gentle head scan, relaxed weapon sway)
+      float breath = sin(uAnimTime * 2.15);
+      float idleShift = sin(uAnimTime * 1.05);
+      transformed.y += breath * 0.011 * chestMask * idleAmt;
+      transformed.x += idleShift * 0.016 * hipBand * idleAmt;
+      transformed = mRotZ(transformed, spinePivot, -idleShift * 0.045 * torsoMask * idleAmt);
+      transformed = mRotY(transformed, neckPivot, sin(uAnimTime * 0.78) * 0.10 * headMask * idleAmt);
+      transformed = mRotX(transformed, shPivot, breath * 0.055 * armMask * idleAmt);
+      transformed = mRotZ(transformed, shPivot, sideN * (0.04 + 0.03 * breath) * armMask * idleAmt);
+      transformed = mRotX(transformed, elbPivot, -0.14 * elbowMask * idleAmt);
+
+      // 1. Natural humanoid walk cycle (contrapposto hip-vs-chest twist, heel-strike knee bend, weight shift, lagged arm swing)
       float legSwing = sin(uWalkCycle) * sideN;
       float legLift = cos(uWalkCycle) * sideN;
-      vec3 hipPivot = vec3(sideN * 0.10, 0.44, 0.0);
-      vec3 kneePivot = vec3(sideN * 0.10, 0.22, 0.0);
-      vec3 shPivot = vec3(sideN * 0.17, 0.72, 0.0);
-      vec3 elbPivot = vec3(sideN * 0.22, 0.56, 0.02);
-
-      // 1. Silhouette-preserving biped walk cycle
-      float kneeFlex = (0.05 + 0.26 * max(0.0, legLift) + 0.08 * max(0.0, legSwing)) * uWalkAmp * kneeMask;
+      float kneeFlex = (0.08 + 0.36 * max(0.0, legLift) + 0.12 * max(0.0, legSwing)) * uWalkAmp * kneeMask;
       transformed = mRotX(transformed, kneePivot, kneeFlex);
-      transformed = mRotX(transformed, hipPivot, -legSwing * 0.24 * uWalkAmp * legMask);
+      transformed = mRotX(transformed, hipPivot, -legSwing * 0.34 * uWalkAmp * legMask);
+      transformed = mRotX(transformed, vec3(sideN * 0.105, 0.08, 0.0), -0.12 * max(0.0, -legLift) * uWalkAmp * ankleMask);
 
-      float armElbWalk = -(0.09 + 0.12 * max(0.0, -legSwing)) * uWalkAmp * elbowMask;
+      // Pelvis sway & counter-rotation vs chest shoulders
+      float strideShift = cos(uWalkCycle) * 0.022 * uWalkAmp;
+      transformed.x += strideShift * hipBand;
+      transformed = mRotZ(transformed, spinePivot, -sin(uWalkCycle) * 0.055 * uWalkAmp * hipBand);
+      transformed = mRotY(transformed, spinePivot, sin(uWalkCycle) * 0.085 * uWalkAmp * hipBand * (1.0 - chestMask * 0.6));
+      transformed = mRotY(transformed, chestPivot, -sin(uWalkCycle) * 0.145 * uWalkAmp * chestMask);
+      transformed = mRotX(transformed, spinePivot, 0.075 * uWalkAmp * torsoMask);
+      transformed = mRotY(transformed, neckPivot, sin(uWalkCycle) * 0.07 * uWalkAmp * headMask);
+      transformed.y += (0.5 - 0.5 * cos(uWalkCycle * 2.0)) * 0.022 * uWalkAmp * smoothstep(0.18, 0.48, yN);
+
+      // Arms swing with natural elbow lag (slightly bent carrying a heavy weapon)
+      float armLag = sin(uWalkCycle - 0.35) * sideN;
+      float armElbWalk = -(0.18 + 0.22 * max(0.0, -armLag)) * uWalkAmp * elbowMask;
       transformed = mRotX(transformed, elbPivot, armElbWalk);
-      transformed = mRotX(transformed, shPivot, legSwing * 0.20 * uWalkAmp * armMask);
-      transformed = mRotY(transformed, vec3(0.0, 0.52, 0.0), -sin(uWalkCycle) * 0.048 * uWalkAmp * torsoMask);
-      transformed.y += (0.5 - 0.5 * cos(uWalkCycle * 2.0)) * 0.012 * uWalkAmp * smoothstep(0.20, 0.48, yN);
+      transformed = mRotX(transformed, shPivot, armLag * 0.32 * uWalkAmp * armMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.06 * uWalkAmp * armMask);
 
-      // 2. Clean windup without shoulder/arm polygon shearing
-      float slamW = uSlamMode * uWindupAmt;
-      float normW = (1.0 - uSlamMode) * uWindupAmt;
+      // 2. Style weights: 0 = diagonal cleave, 1 = 360 spin-slash, 2 = overhead slam/cross, 3 = wave cast
+      float wSpin = smoothstep(0.5, 1.0, uAttackStyle) * (1.0 - smoothstep(1.0, 1.5, uAttackStyle));
+      float wSlam = max(uSlamMode, smoothstep(1.5, 2.0, uAttackStyle) * (1.0 - smoothstep(2.0, 2.5, uAttackStyle)));
+      float wCast = smoothstep(2.5, 3.0, uAttackStyle);
+      float wCleave = max(0.0, 1.0 - wSpin - wSlam - wCast);
+
+      float windCleave = wCleave * uWindupAmt;
+      float windSpin = wSpin * uWindupAmt;
+      float windSlam = wSlam * uWindupAmt;
+      float windCast = wCast * uWindupAmt;
+
+      float strikeCleave = wCleave * uStrikeAmt;
+      float strikeSpin = wSpin * uStrikeAmt;
+      float strikeSlam = wSlam * uStrikeAmt;
+      float strikeCast = wCast * uStrikeAmt;
+
       ${
         isShaman
           ? `
-      transformed = mRotX(transformed, elbPivot, -0.32 * uWindupAmt * elbowMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.24 * uWindupAmt * armMask);
-      transformed = mRotX(transformed, shPivot, -0.44 * uWindupAmt * armMask);
-      transformed = mRotX(transformed, vec3(0.0, 0.50, 0.0), -0.14 * uWindupAmt * torsoMask);
-      `
-          : `
-      float swingArmMask = armMask * (0.35 + 0.65 * max(0.0, sideN * uSwingSide));
-      float swingElbMask = elbowMask * (0.35 + 0.65 * max(0.0, sideN * uSwingSide));
-      transformed = mRotX(transformed, elbPivot, (-0.34 * normW - 0.26 * slamW) * (uSlamMode > 0.5 ? elbowMask : swingElbMask));
-      transformed = mRotZ(transformed, shPivot, sideN * (0.36 * normW + 0.42 * slamW) * (uSlamMode > 0.5 ? armMask : swingArmMask));
-      transformed = mRotX(transformed, shPivot, (0.30 * normW - 0.62 * slamW) * (uSlamMode > 0.5 ? armMask : swingArmMask));
-      transformed = mRotY(transformed, vec3(0.0, 0.52, 0.0), -0.24 * uSwingSide * normW * torsoMask);
-      transformed = mRotX(transformed, vec3(0.0, 0.50, 0.0), (-0.10 * normW - 0.16 * slamW) * torsoMask);
-      `
-      }
+      transformed.y -= 0.026 * uWindupAmt * crouchMask;
+      transformed = mRotX(transformed, wristPivot, -0.38 * uWindupAmt * wristMask);
+      transformed = mRotX(transformed, elbPivot, -0.48 * uWindupAmt * elbowMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.34 * uWindupAmt * armMask);
+      transformed = mRotX(transformed, shPivot, -0.68 * uWindupAmt * armMask);
+      transformed = mRotX(transformed, spinePivot, -0.20 * uWindupAmt * torsoMask);
 
-      // 3. Clean strike follow-through
-      float slamS = uSlamMode * uStrikeAmt;
-      float normS = (1.0 - uSlamMode) * uStrikeAmt;
-      ${
-        isShaman
-          ? `
-      transformed = mRotX(transformed, elbPivot, -0.14 * uStrikeAmt * elbowMask);
-      transformed = mRotX(transformed, shPivot, -0.54 * uStrikeAmt * armMask);
-      transformed = mRotX(transformed, vec3(0.0, 0.50, 0.0), 0.18 * uStrikeAmt * torsoMask);
+      transformed = mRotX(transformed, wristPivot, 0.46 * uStrikeAmt * wristMask);
+      transformed = mRotX(transformed, elbPivot, -0.18 * uStrikeAmt * elbowMask);
+      transformed = mRotX(transformed, shPivot, -0.74 * uStrikeAmt * armMask);
+      transformed = mRotX(transformed, spinePivot, 0.26 * uStrikeAmt * torsoMask);
       `
           : `
-      float strikeArmMask = armMask * (0.35 + 0.65 * max(0.0, sideN * uSwingSide));
-      float strikeElbMask = elbowMask * (0.35 + 0.65 * max(0.0, sideN * uSwingSide));
-      transformed = mRotX(transformed, elbPivot, (-0.18 * normS - 0.14 * slamS) * (uSlamMode > 0.5 ? elbowMask : strikeElbMask));
-      transformed = mRotZ(transformed, shPivot, -sideN * (0.18 * normS + 0.12 * slamS) * (uSlamMode > 0.5 ? armMask : strikeArmMask));
-      transformed = mRotX(transformed, shPivot, (-0.58 * normS - 0.52 * slamS) * (uSlamMode > 0.5 ? armMask : strikeArmMask));
-      transformed = mRotY(transformed, vec3(0.0, 0.52, 0.0), 0.28 * uSwingSide * normS * torsoMask);
-      transformed = mRotX(transformed, vec3(0.0, 0.50, 0.0), (${isColossus ? '0.18' : '0.16'} * normS + 0.22 * slamS) * torsoMask);
+      float swingArmMask = armMask * (0.28 + 0.72 * max(0.0, sideN * uSwingSide));
+      float swingElbMask = elbowMask * (0.28 + 0.72 * max(0.0, sideN * uSwingSide));
+      float swingWristMask = wristMask * (0.28 + 0.72 * max(0.0, sideN * uSwingSide));
+
+      // --- WINDUP / ANTICIPATION ---
+      transformed.y -= (0.024 * windCleave + 0.036 * windSpin + 0.042 * windSlam + 0.020 * windCast) * crouchMask;
+      transformed = mRotX(transformed, kneePivot, (0.16 * windCleave + 0.24 * windSpin + 0.28 * windSlam + 0.14 * windCast) * kneeMask);
+      // Diagonal cleave anticipation (coiled torso, raised back shoulder, elbow cocked)
+      transformed = mRotX(transformed, wristPivot, -0.46 * windCleave * swingWristMask);
+      transformed = mRotZ(transformed, wristPivot, -uSwingSide * 0.26 * windCleave * swingWristMask);
+      transformed = mRotX(transformed, elbPivot, -0.54 * windCleave * swingElbMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.56 * windCleave * swingArmMask);
+      transformed = mRotX(transformed, shPivot, 0.30 * windCleave * swingArmMask);
+      transformed = mRotY(transformed, spinePivot, -0.46 * uSwingSide * windCleave * torsoMask);
+      transformed = mRotX(transformed, spinePivot, -0.14 * windCleave * torsoMask);
+
+      // Spin-slash windup (deep crouch, weapon arm pulled far across back horizontally)
+      transformed = mRotY(transformed, spinePivot, -0.68 * uSwingSide * windSpin * torsoMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.85 * windSpin * armMask);
+      transformed = mRotX(transformed, shPivot, -0.22 * windSpin * armMask);
+      transformed = mRotY(transformed, shPivot, -0.45 * uSwingSide * windSpin * swingArmMask);
+      transformed = mRotX(transformed, elbPivot, -0.36 * windSpin * swingElbMask);
+      transformed = mRotX(transformed, spinePivot, 0.10 * windSpin * torsoMask);
+
+      // Overhead slam / 4-way cross windup (both arms high overhead, chest arched)
+      transformed = mRotX(transformed, wristPivot, -0.58 * windSlam * wristMask);
+      transformed = mRotX(transformed, elbPivot, -0.46 * windSlam * elbowMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.58 * windSlam * armMask);
+      transformed = mRotX(transformed, shPivot, -1.04 * windSlam * armMask);
+      transformed = mRotX(transformed, spinePivot, -0.28 * windSlam * torsoMask);
+
+      // Directional wave cast windup
+      transformed = mRotY(transformed, spinePivot, -0.38 * windCast * torsoMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.48 * windCast * swingArmMask);
+      transformed = mRotX(transformed, shPivot, -0.64 * windCast * swingArmMask);
+      transformed = mRotX(transformed, elbPivot, -0.42 * windCast * swingElbMask);
+
+      // --- STRIKE / FOLLOW-THROUGH ---
+      transformed.y -= (0.022 * strikeCleave + 0.028 * strikeSpin + 0.048 * strikeSlam + 0.018 * strikeCast) * crouchMask;
+      transformed = mRotX(transformed, kneePivot, (0.18 * strikeCleave + 0.22 * strikeSpin + 0.34 * strikeSlam + 0.14 * strikeCast) * kneeMask);
+
+      // Diagonal cleave strike (hip whip -> chest follow -> diagonal arm sweep -> wrist snap)
+      transformed = mRotX(transformed, wristPivot, 0.64 * strikeCleave * swingWristMask);
+      transformed = mRotZ(transformed, wristPivot, uSwingSide * 0.32 * strikeCleave * swingWristMask);
+      transformed = mRotX(transformed, elbPivot, -0.14 * strikeCleave * swingElbMask);
+      transformed = mRotZ(transformed, shPivot, -sideN * 0.34 * strikeCleave * swingArmMask);
+      transformed = mRotX(transformed, shPivot, -0.92 * strikeCleave * swingArmMask);
+      transformed = mRotY(transformed, spinePivot, 0.54 * uSwingSide * strikeCleave * torsoMask);
+      transformed = mRotX(transformed, spinePivot, ${isColossus ? '0.26' : '0.22'} * strikeCleave * torsoMask);
+
+      // Spin-slash strike (wide outstretched sweeping horizontal sword arc)
+      transformed = mRotY(transformed, spinePivot, 0.72 * uSwingSide * strikeSpin * torsoMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.92 * strikeSpin * armMask);
+      transformed = mRotY(transformed, shPivot, 0.52 * uSwingSide * strikeSpin * armMask);
+      transformed = mRotX(transformed, elbPivot, -0.06 * strikeSpin * elbowMask);
+      transformed = mRotZ(transformed, wristPivot, uSwingSide * 0.26 * strikeSpin * swingWristMask);
+      transformed = mRotX(transformed, spinePivot, 0.18 * strikeSpin * torsoMask);
+
+      // Overhead slam / 4-way cross strike
+      transformed = mRotX(transformed, wristPivot, 0.78 * strikeSlam * wristMask);
+      transformed = mRotX(transformed, elbPivot, -0.10 * strikeSlam * elbowMask);
+      transformed = mRotZ(transformed, shPivot, -sideN * 0.22 * strikeSlam * armMask);
+      transformed = mRotX(transformed, shPivot, -0.84 * strikeSlam * armMask);
+      transformed = mRotX(transformed, spinePivot, 0.34 * strikeSlam * torsoMask);
+
+      // Wave cast strike
+      transformed = mRotY(transformed, spinePivot, 0.42 * strikeCast * torsoMask);
+      transformed = mRotX(transformed, shPivot, -0.88 * strikeCast * swingArmMask);
+      transformed = mRotX(transformed, wristPivot, 0.54 * strikeCast * swingWristMask);
+      transformed = mRotX(transformed, spinePivot, 0.22 * strikeCast * torsoMask);
       `
       }
 
       // 4. Hit recoil
-      transformed = mRotX(transformed, vec3(0.0, 0.52, 0.0), -0.12 * uHitRecoil * torsoMask);
+      transformed = mRotX(transformed, chestPivot, -0.16 * uHitRecoil * torsoMask);
       `;
     }
   }
@@ -732,6 +951,7 @@ function attachMonsterAnimShader(
     shader.uniforms.uSlamMode = uniforms.uSlamMode;
     shader.uniforms.uSwingSide = uniforms.uSwingSide;
     shader.uniforms.uHitRecoil = uniforms.uHitRecoil;
+    shader.uniforms.uAttackStyle = uniforms.uAttackStyle;
     shader.uniforms.uHalfW = uniforms.uHalfW;
     shader.uniforms.uHalfD = uniforms.uHalfD;
 
@@ -790,6 +1010,7 @@ export function instantiateMonsterGlbModel(
       }
     });
 
+    const autoRig = asset.animations.length === 0 ? buildAutoRigFromScene(cloned) : null;
     return {
       root,
       meshes,
@@ -797,6 +1018,7 @@ export function instantiateMonsterGlbModel(
       animUniforms: null,
       clips: asset.animations,
       isSkinnedOrAnimated: true,
+      autoRig,
       aspectWidth: asset.aspectWidth,
       aspectDepth: asset.aspectDepth,
       centerYFraction: asset.centerYFraction,
@@ -812,6 +1034,7 @@ export function instantiateMonsterGlbModel(
     uSlamMode: { value: 0 },
     uSwingSide: { value: 1 },
     uHitRecoil: { value: 0 },
+    uAttackStyle: { value: 0 },
     uHalfW: { value: Math.max(0.15, asset.aspectWidth * 0.5) },
     uHalfD: { value: Math.max(0.15, asset.aspectDepth * 0.5) },
   };

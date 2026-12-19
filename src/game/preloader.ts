@@ -82,7 +82,7 @@ export async function preloadAllGameResources(
     emitProgress(`เตือน: โหลดไฟล์ ${logicalPath.split('/').pop() ?? logicalPath} ไม่สำเร็จ (${reason})`);
   };
 
-  // Stage 1: Fetch all 5 maps, all monster GLBs, hero/armor/wing/weapon GLBs, blacksmith NPC GLB, tree GLB, pharaoh GLBs & UI media upfront without letting single optional asset failure crash the app
+  // Stage 1: Fetch all 6 maps (including Demon Dungeon), all monster & boss GLBs, hero/armor/wing/weapon GLBs, NPC GLBs, tree GLB, pharaoh GLBs & UI media upfront without letting single optional asset failure crash the app
   const [mapResult, engineMod, hudMod] = await Promise.all([
     preloadAllWorldMaps(ACTIVE_MAP_ID, (done, total, mapName) => {
       emitProgress(`โหลดข้อมูลแมพ "${mapName}" (${done}/${total}) และแพทช์ 3D...`);

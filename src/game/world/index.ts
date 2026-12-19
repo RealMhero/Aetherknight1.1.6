@@ -3,6 +3,7 @@ import { DEFAULT_WORLD_MAP, type MapBiome, type WorldMapData } from '../mapData'
 import type { QualityLevel } from '../settings';
 import { groundHeightAt } from '../terrain';
 import type { ProceduralTexturePack } from '../textures';
+import { buildDemonDungeon, type DemonDungeonController } from './demonDungeon';
 import { buildFoliageAndRocks, type FoliageAndRocksController } from './foliageAndRocks';
 import { preloadPharaohWorldModels } from './pharaohModels';
 import { buildPharaohTemple, type PharaohTempleController } from './pharaohTemple';
@@ -40,6 +41,7 @@ function assembleFantasyWorld(
   foliage: FoliageAndRocksController,
   shrineAndCastle: ShrineAndCastleController,
   pharaohTemple: PharaohTempleController,
+  demonDungeon: DemonDungeonController,
   portalsAndLandmarks: PortalsAndLandmarksController,
   vfx: WorldVfxController,
   addedObjects: THREE.Object3D[],
@@ -48,8 +50,8 @@ function assembleFantasyWorld(
   isMobile: boolean,
 ): FantasyWorld {
   const surfaceHeightAt = (x: number, z: number, currentFootY = 999): number => {
-    let h = biome === 'pharaoh_temple' ? -46 : groundHeightAt(x, z, biome);
-    const maxStepUp = 0.74;
+    let h = biome === 'pharaoh_temple' ? -46 : biome === 'demon_dungeon' ? 0 : groundHeightAt(x, z, biome);
+    const maxStepUp = 0.78;
     for (let i = 0; i < platforms.length; i++) {
       const p = platforms[i];
       if (p.kind === 'cylinder') {
@@ -77,7 +79,15 @@ function assembleFantasyWorld(
               ? Math.max(0, Math.min(1, (p.slopeZ.zStart - z) / span))
               : 0;
           resolvedY = p.slopeZ.yStart + (p.slopeZ.yEnd - p.slopeZ.yStart) * t;
-          allowedStepUp = 1.25;
+          allowedStepUp = 1.35;
+        } else if (p.slopeX) {
+          const span = p.slopeX.xEnd - p.slopeX.xStart;
+          const t =
+            Math.abs(span) > 0.0001
+              ? Math.max(0, Math.min(1, (x - p.slopeX.xStart) / span))
+              : 0;
+          resolvedY = p.slopeX.yStart + (p.slopeX.yEnd - p.slopeX.yStart) * t;
+          allowedStepUp = 1.35;
         }
         if (resolvedY <= currentFootY + allowedStepUp && resolvedY > h) {
           h = resolvedY;
@@ -115,9 +125,12 @@ function assembleFantasyWorld(
       sky.update(sceneryClock);
       shrineAndCastle.update(dt, sceneryClock, freezeScenery);
       pharaohTemple.update(dt, sceneryClock, freezeScenery, playerPos);
+      demonDungeon.update(dt, sceneryClock, freezeScenery, playerPos);
       portalsAndLandmarks.update(dt, sceneryClock, playerPos, freezeScenery);
       vfx.update(dt, sceneryClock, freezeScenery, isMobile);
     },
+    unlockDungeonGate: (gateIdx: number) => demonDungeon.unlockGate(gateIdx),
+    isDungeonGateOpen: (gateIdx: number) => demonDungeon.isGateOpen(gateIdx),
     dispose: () => {
       for (let i = 0; i < addedObjects.length; i++) {
         scene.remove(addedObjects[i]);
@@ -165,6 +178,9 @@ export function createFantasyWorld(
   const pharaohTemple = captureAdded(() =>
     buildPharaohTemple(scene, textures, mapData, colliders, platforms, track),
   );
+  const demonDungeon = captureAdded(() =>
+    buildDemonDungeon(scene, textures, mapData, colliders, platforms, track),
+  );
   const portalsAndLandmarks = captureAdded(() =>
     buildPortalsAndLandmarks(scene, textures, mapData, colliders, platforms, track),
   );
@@ -180,6 +196,7 @@ export function createFantasyWorld(
     foliage,
     shrineAndCastle,
     pharaohTemple,
+    demonDungeon,
     portalsAndLandmarks,
     vfx,
     addedObjects,
@@ -241,6 +258,9 @@ export async function createFantasyWorldAsync(
   const pharaohTemple = captureAdded(() =>
     buildPharaohTemple(scene, textures, mapData, colliders, platforms, track),
   );
+  const demonDungeon = captureAdded(() =>
+    buildDemonDungeon(scene, textures, mapData, colliders, platforms, track),
+  );
   await yieldFrame();
 
   onStep?.('กำลังเปิดประตูวาปและแลนด์มาร์ก...');
@@ -262,6 +282,7 @@ export async function createFantasyWorldAsync(
     foliage,
     shrineAndCastle,
     pharaohTemple,
+    demonDungeon,
     portalsAndLandmarks,
     vfx,
     addedObjects,

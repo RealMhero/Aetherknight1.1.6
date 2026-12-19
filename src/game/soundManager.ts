@@ -72,7 +72,10 @@ export type BgmKey =
   | 'bgm_forest_arena'
   | 'bgm_demon_cave'
   | 'bgm_graveyard'
-  | 'bgm_pharaoh_temple';
+  | 'bgm_pharaoh_temple'
+  | 'bgm_dungeon_wave'
+  | 'bgm_dungeon_miniboss'
+  | 'bgm_dungeon_finalboss';
 
 export type AudioKey = SfxKey | BgmKey;
 export type AudioLinkLoadStatus = 'idle' | 'loading' | 'loaded' | 'failed';
@@ -110,6 +113,8 @@ export interface BgmDefinition {
   fallbackUrl: string;
   fileName: string;
   defaultVolume: number;
+  bpm?: number;
+  offsetSec?: number;
 }
 
 export interface PlaySfxOptions {
@@ -159,6 +164,8 @@ export interface AudioMixSettings {
 
 export const AUDIO_BASE_URL = 'https://raw.githubusercontent.com/RealMhero/atk-th-s1/main/';
 export const AUDIO_CDN_BASE_URL = 'https://cdn.jsdelivr.net/gh/RealMhero/atk-th-s1@main/';
+export const DUNGEON_AUDIO_BASE_URL = 'https://raw.githubusercontent.com/RealMhero/Aetherknight1.1.5/main/';
+export const DUNGEON_AUDIO_CDN_BASE_URL = 'https://cdn.jsdelivr.net/gh/RealMhero/Aetherknight1.1.5@main/';
 const AUDIO_PREFS_STORAGE_KEY = 'aetherknight_audio_mix_v1';
 const MAX_CONCURRENT_SFX = 14;
 
@@ -350,7 +357,16 @@ export const AUDIO_FILE_NAMES: Record<AudioKey, string> = {
   bgm_demon_cave: 'audio-Dark-fantasy-demon-cavern-BGM-deep-resonant-sub-ba.mp3',
   bgm_graveyard: 'audio-Haunting-dark-fantasy-graveyard-BGM-eerie-pipe-org.mp3',
   bgm_pharaoh_temple: 'audio-Menacing-cursed-pharaoh-sanctuary-battle-BGM-drama.mp3',
+  bgm_dungeon_wave: 'audio-Dark-fantasy-action-MMORPG-battle-music-fast-drivi.mp3',
+  bgm_dungeon_miniboss: 'audio-Dark-fantasy-mini-boss-theme-heavy-anvil-impacts-l.mp3',
+  bgm_dungeon_finalboss: 'audio-Epic-dark-fantasy-demon-lord-boss-music-thunderous.mp3',
 };
+
+const DUNGEON_BGM_KEYS: ReadonlySet<BgmKey> = new Set<BgmKey>([
+  'bgm_dungeon_wave',
+  'bgm_dungeon_miniboss',
+  'bgm_dungeon_finalboss',
+]);
 
 /**
  * Single centralized audio URL table (uses encodeURIComponent only on file names after AUDIO_BASE_URL).
@@ -359,7 +375,8 @@ export const AUDIO_LINKS: Record<AudioKey, string> = (
   Object.keys(AUDIO_FILE_NAMES) as AudioKey[]
 ).reduce(
   (acc, key) => {
-    acc[key] = encodeAudioFileUrl(AUDIO_BASE_URL, AUDIO_FILE_NAMES[key]);
+    const base = DUNGEON_BGM_KEYS.has(key as BgmKey) ? DUNGEON_AUDIO_BASE_URL : AUDIO_BASE_URL;
+    acc[key] = encodeAudioFileUrl(base, AUDIO_FILE_NAMES[key]);
     return acc;
   },
   {} as Record<AudioKey, string>,
@@ -398,18 +415,25 @@ function defineSfx(
   };
 }
 
-function defineBgm(key: BgmKey, defaultVolume = 0.4): BgmDefinition {
+function defineBgm(
+  key: BgmKey,
+  defaultVolume = 0.4,
+  sync?: { bpm?: number; offsetSec?: number },
+): BgmDefinition {
   const fileName = AUDIO_FILE_NAMES[key];
+  const fallbackBase = DUNGEON_BGM_KEYS.has(key) ? DUNGEON_AUDIO_CDN_BASE_URL : AUDIO_CDN_BASE_URL;
   return {
     fileName,
     url: AUDIO_LINKS[key],
-    fallbackUrl: encodeAudioFileUrl(AUDIO_CDN_BASE_URL, fileName),
+    fallbackUrl: encodeAudioFileUrl(fallbackBase, fileName),
     defaultVolume,
+    bpm: sync?.bpm,
+    offsetSec: sync?.offsetSec,
   };
 }
 
-const PITCH_VARIED: readonly [number, number] = [0.96, 1.04];
-const PITCH_STEADY: readonly [number, number] = [0.98, 1.02];
+const PITCH_VARIED: readonly [number, number] = [0.93, 1.07];
+const PITCH_STEADY: readonly [number, number] = [0.97, 1.03];
 
 export const SFX_MANIFEST: Record<SfxKey, SfxDefinition> = {
   // === 1. หมวดธนู (Bow SFX) — trimmed to zero leading lag ===
@@ -834,6 +858,9 @@ export const BGM_MANIFEST: Record<BgmKey, BgmDefinition> = {
   bgm_demon_cave: defineBgm('bgm_demon_cave', 0.4),
   bgm_graveyard: defineBgm('bgm_graveyard', 0.4),
   bgm_pharaoh_temple: defineBgm('bgm_pharaoh_temple', 0.4),
+  bgm_dungeon_wave: defineBgm('bgm_dungeon_wave', 0.42, { bpm: 138, offsetSec: 0.12 }),
+  bgm_dungeon_miniboss: defineBgm('bgm_dungeon_miniboss', 0.46, { bpm: 124, offsetSec: 0.18 }),
+  bgm_dungeon_finalboss: defineBgm('bgm_dungeon_finalboss', 0.5, { bpm: 146, offsetSec: 0.22 }),
 };
 
 export const ALL_SFX_KEYS = Object.keys(SFX_MANIFEST) as SfxKey[];
@@ -916,6 +943,9 @@ export class SoundManager {
   private unlocked = false;
   private preloadStarted = false;
   private listenersBound = false;
+  private wasPlayingBgmBeforeHide = false;
+  private duckRestoreTimer: number | null = null;
+  private bgmDuckFactor = 1.0;
 
   private _masterVolume = 0.9;
   private _bgmVolume = 0.4;
@@ -1170,7 +1200,7 @@ export class SoundManager {
         this.masterGain.gain.setTargetAtTime(this._muted ? 0 : this._masterVolume, now, 0.02);
         this.sfxBusGain.gain.setTargetAtTime(this._sfxMuted ? 0 : this._sfxVolume, now, 0.02);
         this.vocalBusGain.gain.setTargetAtTime(this._vocalMuted ? 0 : this._sfxVolume, now, 0.02);
-        this.bgmBusGain.gain.setTargetAtTime(this._bgmVolume, now, 0.03);
+        this.bgmBusGain.gain.setTargetAtTime(this._bgmVolume * this.bgmDuckFactor, now, 0.03);
       } catch {
         // Ignore AudioContext state error
       }
@@ -1181,7 +1211,7 @@ export class SoundManager {
       try {
         track.audio.volume = this._muted
           ? 0
-          : Math.max(0, Math.min(1, track.baseVolume * this._bgmVolume * this._masterVolume));
+          : Math.max(0, Math.min(1, track.baseVolume * this._bgmVolume * this.bgmDuckFactor * this._masterVolume));
       } catch {
         // Ignore HTMLAudioElement errors
       }
@@ -1334,6 +1364,124 @@ export class SoundManager {
     for (const ev of events) {
       window.addEventListener(ev, onGesture, { capture: true, passive: true });
     }
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        this.handleVisibilityChange(document.hidden);
+      });
+    }
+  }
+
+  public handleVisibilityChange(hidden: boolean): void {
+    if (hidden) {
+      this.wasPlayingBgmBeforeHide = Boolean(
+        this.activeBgm && !this.activeBgm.stopped && !this.activeBgm.audio.paused,
+      );
+      if (this.activeBgm && !this.activeBgm.stopped) {
+        try {
+          this.activeBgm.audio.pause();
+        } catch {
+          // Ignore pause errors
+        }
+      }
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else {
+      if (this.unlocked && this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+      if (
+        this.wasPlayingBgmBeforeHide &&
+        this.activeBgm &&
+        !this.activeBgm.stopped &&
+        !this._muted
+      ) {
+        void this.activeBgm.audio.play().catch(() => {});
+      }
+      this.wasPlayingBgmBeforeHide = false;
+    }
+  }
+
+  /**
+   * Temporarily lowers BGM volume during big boss impacts/skills, then restores smoothly.
+   */
+  public duckBgm(duckRatio = 0.32, durationMs = 1100): void {
+    if (typeof window === 'undefined') return;
+    this.bgmDuckFactor = Math.max(0.1, Math.min(1, duckRatio));
+    this.syncMixerGains();
+    if (this.duckRestoreTimer !== null) {
+      window.clearTimeout(this.duckRestoreTimer);
+    }
+    this.duckRestoreTimer = window.setTimeout(() => {
+      this.duckRestoreTimer = null;
+      this.bgmDuckFactor = 1.0;
+      this.syncMixerGains();
+    }, Math.max(200, Math.round(durationMs)));
+  }
+
+  public getBgmSyncInfo(key?: BgmKey): { bpm: number; offsetSec: number; currentTimeSec: number; beatIndex: number; timeToNextBeatSec: number } | null {
+    const activeKey = key ?? this.getCurrentBgmKey();
+    if (!activeKey) return null;
+    const def = BGM_MANIFEST[activeKey];
+    if (!def?.bpm || def.bpm <= 0) return null;
+    const offsetSec = def.offsetSec ?? 0;
+    const beatSec = 60 / def.bpm;
+    const currentTimeSec =
+      this.activeBgm && !this.activeBgm.stopped && this.activeBgm.key === activeKey
+        ? this.activeBgm.audio.currentTime || 0
+        : 0;
+    const rel = Math.max(0, currentTimeSec - offsetSec);
+    const beatIndex = Math.floor(rel / beatSec);
+    const phase = (rel % beatSec) / beatSec;
+    return {
+      bpm: def.bpm,
+      offsetSec,
+      currentTimeSec,
+      beatIndex,
+      timeToNextBeatSec: Math.max(0, (1 - phase) * beatSec),
+    };
+  }
+
+  public scheduleOnNextBeat(cb: () => void, maxWaitMs = 280): () => void {
+    const sync = this.getBgmSyncInfo();
+    const waitMs = sync
+      ? Math.min(maxWaitMs, Math.max(0, Math.round(sync.timeToNextBeatSec * 1000)))
+      : 0;
+    if (waitMs <= 16 || typeof window === 'undefined') {
+      cb();
+      return () => {};
+    }
+    const id = window.setTimeout(() => {
+      this.scheduledTimers.delete(id);
+      cb();
+    }, waitMs);
+    this.scheduledTimers.add(id);
+    return () => {
+      if (this.scheduledTimers.delete(id)) {
+        window.clearTimeout(id);
+      }
+    };
+  }
+
+  public getDiagnostics(): {
+    unlocked: boolean;
+    contextState: string;
+    activeBgmKey: BgmKey | null;
+    loadedSfx: number;
+    totalSfx: number;
+    failedSfx: number;
+    activeVoices: number;
+  } {
+    return {
+      unlocked: this.unlocked,
+      contextState: this.ctx?.state ?? 'uninitialized',
+      activeBgmKey: this.getCurrentBgmKey(),
+      loadedSfx: this.buffers.size,
+      totalSfx: ALL_SFX_KEYS.length,
+      failedSfx: this.failedKeys.size,
+      activeVoices: this.activeSfxVoices.size,
+    };
   }
 
   /**
@@ -1694,7 +1842,8 @@ export class SoundManager {
       if (!this.failedKeys.has(key)) {
         void this.loadSound(key);
       }
-      // Strictly pure GitHub MP3 audio — never inject synthetic oscillator fallbacks
+      // Subtle synthesized fallback so combat stays responsive if an MP3 fails or is still downloading
+      this.playQuietSynthFallback(category, key, options?.volume ?? def.defaultVolume);
       return false;
     }
 
@@ -2044,14 +2193,84 @@ export class SoundManager {
   }
 
   /**
-   * Intentionally a no-op: all game SFX come strictly from RealMhero/atk-th-s1 MP3 audio files
-   * with zero synthetic oscillator or noise overlays.
+   * Subtle, low-volume Web Audio fallback played only when an MP3 SFX fails to load or is still buffering.
    */
+  public playQuietSynthFallback(category: SfxCategory, key: SfxKey, volume = 0.3): void {
+    if (this._muted || this._sfxMuted || category === 'vocal') return;
+    const bus = this.getSynthBus();
+    if (!bus) return;
+    const { ctx, out } = bus;
+    if (ctx.state !== 'running') return;
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const peak = Math.min(0.06, Math.max(0.012, volume * 0.055));
+      if (category === 'monster' || key === 'boss_slam_impact') {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(115, now);
+        osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peak, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+        osc.connect(gain);
+        gain.connect(out);
+        osc.start(now);
+        osc.stop(now + 0.19);
+      } else if (category === 'system') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(680, now);
+        osc.frequency.exponentialRampToValueAtTime(1020, now + 0.09);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peak, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+        osc.connect(gain);
+        gain.connect(out);
+        osc.start(now);
+        osc.stop(now + 0.13);
+      } else if (category === 'attack' || category === 'hit') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(key.includes('bow') ? 420 : 210, now);
+        osc.frequency.exponentialRampToValueAtTime(key.includes('bow') ? 160 : 85, now + 0.07);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peak * 0.8, now + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
+        osc.connect(gain);
+        gain.connect(out);
+        osc.start(now);
+        osc.stop(now + 0.09);
+      } else if (category === 'skill') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(320, now);
+        osc.frequency.exponentialRampToValueAtTime(110, now + 0.14);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peak, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+        osc.connect(gain);
+        gain.connect(out);
+        osc.start(now);
+        osc.stop(now + 0.17);
+      } else {
+        return;
+      }
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore cleanup errors
+        }
+      };
+    } catch {
+      // Ignore fallback synth errors
+    }
+  }
+
   public playCombatSynthLayer(
     _kind: CombatSynthLayerKind,
     _options?: { volume?: number; pan?: number; delayMs?: number; pitch?: number },
   ): void {
-    // Pure GitHub MP3 audio only — no synthesized audio layers.
+    // Pure GitHub MP3 audio when loaded; quiet fallback handled automatically in playSfx.
   }
 
   public playQuestMilestoneSfx(): boolean {

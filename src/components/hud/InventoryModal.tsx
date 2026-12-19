@@ -59,7 +59,9 @@ function getEquipSlotsForClass(characterClass: CharacterClass): readonly EquipSl
       ? { slotId: 'orb', leftPct: '14.55%', topPct: '47.69%', widthPct: '5.35%', heightPct: '9.35%', shortTag: 'คฑา' }
       : characterClass === 'elf'
         ? { slotId: 'bow', leftPct: '14.55%', topPct: '47.69%', widthPct: '5.35%', heightPct: '9.35%', shortTag: 'ธนู' }
-        : { slotId: 'sword', leftPct: '14.55%', topPct: '47.69%', widthPct: '5.35%', heightPct: '9.35%', shortTag: 'ดาบคู่' };
+        : characterClass === 'assassin'
+          ? { slotId: 'dagger', leftPct: '14.55%', topPct: '47.69%', widthPct: '5.35%', heightPct: '9.35%', shortTag: 'กริชคู่' }
+          : { slotId: 'sword', leftPct: '14.55%', topPct: '47.69%', widthPct: '5.35%', heightPct: '9.35%', shortTag: 'ดาบคู่' };
   return [...BASE_EQUIP_SLOTS, weaponSlot];
 }
 
@@ -212,6 +214,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
           return inventory.warpScrolls;
         case 'transform_scroll':
           return inventory.transformScrolls;
+        case 'dungeon_ticket':
+          return inventory.dungeonTickets;
         case 'ancient_key':
           return inventory.ancientKeys;
         case 'mana_shard':
@@ -260,6 +264,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
         }
         if (parsedPiece.piece === 'orb' && characterClass !== 'mage') {
           triggerActionFeedback('คฑาเวทสำหรับอาชีพ Arcane Mage เท่านั้น');
+          return;
+        }
+        if (parsedPiece.piece === 'dagger' && characterClass !== 'assassin') {
+          triggerActionFeedback('กริชคู่สำหรับอาชีพ Shadow Assassin เท่านั้น');
           return;
         }
         const isCurrentlyEquipped =
@@ -340,8 +348,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
         return;
       }
       if (itemId === 'ancient_key') {
-        const ok = onUseItem(itemId);
-        triggerActionFeedback(ok ? `ไขขุมทรัพย์รับ +120 ทอง และ +${def.expValue ?? 80} EXP!` : 'ไม่สามารถใช้ได้ในขณะนี้');
+        triggerActionFeedback('นำกุญแจไขพลังไปไขพลังออฟชั่นอุปกรณ์ Lv.40+ ที่ NPC ช่างตีเหล็ก (+ทอง 10,000 G)');
         return;
       }
       if (itemId === 'warp_scroll') {
@@ -355,7 +362,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
       if (itemId === 'transform_scroll') {
         const ok = onUseItem('transform_scroll');
         triggerActionFeedback(
-          ok ? 'ใช้ใบคัมภีร์แปลงร่างเทพเซราฟิม (10 นาที)!' : 'ไม่สามารถแปลงร่างได้ (ใบคัมภีร์หมดหรือกำลังแปลงร่าง)',
+          ok
+            ? characterClass === 'assassin'
+              ? 'ใช้ใบคัมภีร์แปลงร่างเงาหมาป่าทมิฬ (2 นาที)!'
+              : 'ใช้ใบคัมภีร์แปลงร่างเทพเซราฟิม (2 นาที)!'
+            : 'ไม่สามารถแปลงร่างได้ (ใบคัมภีร์หมดหรือกำลังแปลงร่าง)',
         );
         if (ok) onClose();
         return;
@@ -446,7 +457,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
           >
             <div className="mb-[5%] h-[63%] w-[41%] rounded-[3px] border border-amber-500/45 bg-stone-950/75 shadow-[inset_0_1px_5px_rgba(0,0,0,0.9),0_2px_6px_rgba(0,0,0,0.75)]" />
             <span className="rounded bg-stone-950/85 px-1.5 py-[1px] text-[clamp(6px,0.76vw,9px)] font-extrabold tracking-wide text-amber-200/95">
-              {characterClass === 'mage' ? 'คฑาเวท' : characterClass === 'elf' ? 'อาวุธธนู' : 'ดาบคู่'}
+              {characterClass === 'assassin' ? 'กริชคู่' : characterClass === 'mage' ? 'คฑาเวท' : characterClass === 'elf' ? 'อาวุธธนู' : 'ดาบคู่'}
             </span>
           </div>
 
@@ -456,15 +467,21 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
             const isNone = slotTier === 'none';
             const displayTier: ArmorSetTier = isNone ? 'lv1' : slotTier;
             const pieceItemId = makeGearPieceItemId(displayTier, slot.slotId);
-            const isWeaponSlot = slot.slotId === 'sword' || slot.slotId === 'bow' || slot.slotId === 'orb';
+            const isWeaponSlot =
+              slot.slotId === 'sword' ||
+              slot.slotId === 'bow' ||
+              slot.slotId === 'orb' ||
+              slot.slotId === 'dagger';
             const lockedByOtherClass =
               (slot.slotId === 'sword' && characterClass !== 'knight') ||
               (slot.slotId === 'bow' && characterClass !== 'elf') ||
-              (slot.slotId === 'orb' && characterClass !== 'mage');
+              (slot.slotId === 'orb' && characterClass !== 'mage') ||
+              (slot.slotId === 'dagger' && characterClass !== 'assassin');
             const isActiveWeapon =
               (slot.slotId === 'sword' && characterClass === 'knight') ||
               (slot.slotId === 'bow' && characterClass === 'elf') ||
-              (slot.slotId === 'orb' && characterClass === 'mage');
+              (slot.slotId === 'orb' && characterClass === 'mage') ||
+              (slot.slotId === 'dagger' && characterClass === 'assassin');
             const eqInst = !isNone
               ? getEquippedGearInstance(
                   slot.slotId,
@@ -532,7 +549,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                         ? 'ช่องดาบคู่สำหรับอาชีพ Royal Knight เท่านั้น'
                         : slot.slotId === 'orb'
                           ? 'ช่องคฑาเวทสำหรับอาชีพ Arcane Mage เท่านั้น'
-                          : 'ช่องธนูสำหรับอาชีพ Elf Archer เท่านั้น',
+                          : slot.slotId === 'dagger'
+                            ? 'ช่องกริชคู่สำหรับอาชีพ Shadow Assassin เท่านั้น'
+                            : 'ช่องธนูสำหรับอาชีพ Elf Archer เท่านั้น',
                     );
                     return;
                   }
@@ -548,7 +567,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                   }
                 }}
                 aria-label={`${pieceName}`}
-                className={`tactile-hud-btn absolute flex items-center justify-center rounded-[2px] p-[0.35%] transition-all ${
+                className={`tactile-hud-btn absolute flex items-center justify-center overflow-hidden rounded-[2px] p-[0.55%] transition-all ${
                   lockedByOtherClass
                     ? 'bg-stone-950/75 opacity-35 grayscale'
                     : selected
@@ -703,7 +722,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                         ? `${BAG_ITEM_DEFS[entry.itemId]?.nameTh ?? entry.itemId} จำนวน ${entry.count}`
                         : `ช่องเก็บของว่าง ${idx + 1}`
                     }
-                    className={`tactile-hud-btn relative flex aspect-square w-full items-center justify-center rounded-[3px] border p-[6%] transition-all ${
+                    className={`tactile-hud-btn relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-[3px] border p-[8%] transition-all ${
                       entry
                         ? isSelected
                           ? 'border-amber-300 bg-amber-300/20 ring-1 ring-amber-300'
@@ -874,13 +893,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
               : pvpActive && (detailModalItemId === 'hp_potion' || detailModalItemId === 'divine_elixir')
                 ? 'ห้ามใช้ระหว่าง PVP'
                 : detailModalItemId === 'transform_scroll'
-                  ? 'ใช้แปลงร่าง (10 นาที)'
+                  ? 'ใช้แปลงร่าง (2 นาที)'
                   : detailModalItemId === 'warp_scroll'
                     ? 'วาร์ปกลับหมู่บ้าน'
                     : detailModalItemId === 'beast_trophy'
                       ? 'ไปร้านค้าเพื่อขาย'
                       : detailModalItemId === 'ancient_key'
-                        ? 'ใช้เปิดขุมทรัพย์'
+                        ? 'ใช้ที่ช่างตีเหล็ก'
                         : detailModalItemId === 'exp_potion' ||
                             detailModalItemId === 'mana_shard' ||
                             detailModalItemId === 'magic_scroll' ||
@@ -924,8 +943,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                 >
                   <div className="space-y-3 text-xs text-amber-100">
                     <div className="flex items-start gap-3 rounded-lg border border-amber-500/35 bg-stone-950/85 p-3">
-                      <div className="relative h-16 w-16 shrink-0 rounded-lg border border-amber-400/60 bg-stone-900 p-1.5 shadow-inner">
-                        <BagItemIcon itemId={detailModalItemId} equippedSet={equippedSet} characterClass={characterClass} />
+                      <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-amber-400/60 bg-stone-900 p-1.5 shadow-inner">
+                        <BagItemIcon itemId={detailModalItemId} equippedSet={equippedSet} characterClass={characterClass} className="h-full w-full" />
                         {modalUpgLv > 0 && (
                           <span className="absolute right-0.5 top-0.5 rounded bg-amber-400 px-1 text-[10px] font-black text-stone-950">
                             +{modalUpgLv}
@@ -1039,7 +1058,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                                         ? 'ดาบคู่'
                                         : pieceBreakdown.piece === 'orb'
                                           ? 'คฑาเวท'
-                                          : 'ธนู'}
+                                          : pieceBreakdown.piece === 'dagger'
+                                            ? 'กริชคู่'
+                                            : 'ธนู'}
                                     </div>
                                     <div className="font-extrabold text-sky-300">
                                       +{pieceBreakdown.stanceAtkPct}% ATK

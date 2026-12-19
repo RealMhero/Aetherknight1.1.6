@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, BookOpen, Crown, Hammer, Pickaxe, ScrollText, ShoppingBag, Sparkles, Swords, TrendingUp, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookOpen, Clock, Crown, Hammer, LogOut, Pickaxe, ScrollText, ShoppingBag, Skull, Sparkles, Swords, TrendingUp, Trophy, X } from 'lucide-react';
 import type { AtmosphereMode, CameraPreset, HudSnapshot } from '../game/GameEngine';
 import type { BagItemId } from '../game/inventory';
 import type { CharacterClass, MapBiome, PortalDef } from '../game/mapData';
@@ -7,6 +7,7 @@ import type { GameSettings, SkillHotbarsConfig } from '../game/settings';
 import type { ArmorSetTier, GearPieceSlot, GearSlotTier, StatKey } from '../game/progression';
 import type { SkillSlot } from '../game/skills';
 import type { ChatChannel, ChatMessage, RemotePlayerSummary } from '../shared/multiplayer';
+import type { TradeOfferDraft } from '../shared/trade';
 import { FRIENDS_MENU_ICON_URL, resolveAssetUrl } from '../config/assetManifest';
 import { AssetFailureBanner } from './AssetFailureBanner';
 import { MapLoadingOverlay } from './MapLoadingOverlay';
@@ -36,6 +37,7 @@ import {
   RespawnModal,
 } from './hud/StatusBars';
 import { TargetPlayerStatus } from './hud/TargetPlayerStatus';
+import { TradeModal } from './hud/TradeModal';
 import { VillageChiefModal } from './hud/VillageChiefModal';
 import { VirtualJoystick } from './hud/VirtualJoystick';
 
@@ -64,6 +66,7 @@ export interface GameHUDProps {
   onEnterLandscapeFullscreen: () => void;
   onDismissEntryPrompt: () => void;
   onUsePortal: (portal: PortalDef) => void;
+  onExitDungeon?: () => void;
   onJoystickMove: (x: number, y: number) => void;
   onPunch: () => void;
   onJump: () => void;
@@ -84,7 +87,15 @@ export interface GameHUDProps {
   onEquipGearPiece: (piece: GearPieceSlot, tier: GearSlotTier, gearUid?: string) => { ok: boolean; message: string };
   onAllocateStat?: (stat: StatKey, amount?: number) => void;
   onResetStats?: () => void;
-  onBuyShopItem: (itemId: 'hp_potion' | 'divine_elixir' | 'warp_scroll' | 'mining_gloves' | 'transform_scroll') => boolean;
+  onBuyShopItem: (
+    itemId:
+      | 'hp_potion'
+      | 'divine_elixir'
+      | 'warp_scroll'
+      | 'mining_gloves'
+      | 'transform_scroll'
+      | 'dungeon_ticket',
+  ) => boolean;
   onBuyShopGear: (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => { ok: boolean; message: string };
   onSellInventoryItem: (itemId: BagItemId, sellAll?: boolean, gearUid?: string) => boolean;
   onOpenBlacksmith: () => void;
@@ -119,6 +130,8 @@ export interface GameHUDProps {
   onSwitchCharacter?: () => void;
   onSwitchAccount?: () => void;
   onRespawn: () => void;
+  onDungeonRestart?: () => void;
+  onDungeonRevive?: () => void;
   onSetGrassCullDistance: (meters: number) => void;
   onSetGrassLodDistance: (meters: number) => void;
   onSetGrassEnabled: (enabled: boolean) => void;
@@ -150,6 +163,10 @@ export interface GameHUDProps {
   onChallengePvp?: (targetId: string, targetName: string) => void;
   onRespondPendingInvite?: (inviteId: string, accept: boolean) => void;
   onForfeitPvp?: () => void;
+  onRequestTrade?: (targetId: string, targetName: string) => void;
+  onUpdateTradeOffer?: (offer: TradeOfferDraft) => void;
+  onConfirmTrade?: (version: number, confirm: boolean) => void;
+  onCancelTrade?: () => void;
 }
 
 type TopRightMenuItem = {
@@ -184,6 +201,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onEnterLandscapeFullscreen,
   onDismissEntryPrompt,
   onUsePortal,
+  onExitDungeon,
   onJoystickMove,
   onPunch,
   onJump,
@@ -227,6 +245,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onSwitchCharacter,
   onSwitchAccount,
   onRespawn,
+  onDungeonRestart,
+  onDungeonRevive,
   onSetGrassCullDistance,
   onSetGrassLodDistance,
   onSetGrassEnabled,
@@ -258,6 +278,10 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onChallengePvp,
   onRespondPendingInvite,
   onForfeitPvp,
+  onRequestTrade,
+  onUpdateTradeOffer,
+  onConfirmTrade,
+  onCancelTrade,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rewardOpen, setRewardOpen] = useState(false);
@@ -536,15 +560,15 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           aria-live="assertive"
           className="pointer-events-none fixed left-1/2 top-[clamp(110px,22dvh,180px)] z-40 -translate-x-1/2"
         >
-          <div className="flex flex-col items-center gap-1 rounded-2xl border-2 border-rose-400/85 bg-stone-950/95 px-6 py-3 text-center shadow-[0_0_32px_rgba(244,63,94,0.6)]">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-rose-200 sm:text-sm">
-              <Swords className="h-4 w-4 text-rose-400" aria-hidden="true" />
+          <div className="flex flex-col items-center gap-0.5 px-3 py-1 text-center">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-rose-200 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] sm:text-sm">
+              <Swords className="h-4 w-4 text-rose-400 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]" aria-hidden="true" />
               <span>เตรียมตัวประลอง PVP!</span>
             </div>
-            <div className="font-display text-4xl font-black text-amber-300 tabular-nums drop-shadow-[0_2px_10px_rgba(251,191,36,0.8)] sm:text-5xl">
+            <div className="font-display text-4xl font-black text-amber-300 tabular-nums drop-shadow-[0_3px_10px_rgba(0,0,0,0.95)] sm:text-5xl">
               {hud.pvp.prepRemainingSec}
             </div>
-            <div className="text-[11px] font-bold text-amber-100/85">
+            <div className="text-[11px] font-bold text-amber-100 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
               คู่ต่อสู้: {hud.pvp.opponentName} · เริ่มสู้เมื่อครบ 3 วินาที
             </div>
           </div>
@@ -621,7 +645,14 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         <RespawnModal
           canRespawn={hud.canRespawn}
           isDivine={isDivine}
+          inDungeon={hud.inDungeon}
+          dungeonReviveCost={hud.dungeonReviveCost}
+          dungeonRevivesUsed={hud.dungeonRevivesUsed}
+          dungeonMaxRevives={hud.dungeonMaxRevives}
+          playerGold={hud.inventory.gold}
           onRespawn={onRespawn}
+          onDungeonRestart={onDungeonRestart}
+          onDungeonRevive={onDungeonRevive}
         />
       )}
 
@@ -830,6 +861,20 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onInviteGuild={(tid, tname) => {
             onInviteGuild?.(tid, tname);
           }}
+          onRequestTrade={(tid, tname) => {
+            onRequestTrade?.(tid, tname);
+          }}
+        />
+      )}
+
+      {/* Player-to-Player Two-Sided Trade Modal */}
+      {hud.activeTrade && (
+        <TradeModal
+          trade={hud.activeTrade}
+          inventory={hud.inventory}
+          onUpdateOffer={(offer) => onUpdateTradeOffer?.(offer)}
+          onConfirm={(version, confirm) => onConfirmTrade?.(version, confirm)}
+          onCancel={() => onCancelTrade?.()}
         />
       )}
 
@@ -885,18 +930,18 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         />
       )}
 
-      {/* TOP BAR (Locked at top, unaffected by center/bottom HUD or temporary banners) */}
-      <div className="hud-safe-pad pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-1 !pb-0 max-[359px]:flex-wrap portrait:flex-wrap">
-        <div className="flex min-w-0 max-w-[52vw] shrink flex-col items-start gap-0.5 landscape:max-w-none">
+      {/* TOP BAR (Locked single-row proportional layout across all devices & browsers) */}
+      <div className="hud-safe-pad pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-nowrap items-start justify-between gap-[calc(4*var(--hud-u))] !pb-0">
+        <div className="flex min-w-0 shrink flex-col items-start gap-[calc(2*var(--hud-u))]">
           <div
-            className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1 px-1 text-[9.5px] font-bold tracking-wide text-amber-200/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] sm:gap-1.5 sm:px-1.5 sm:text-[10px]"
+            className="pointer-events-auto flex max-w-full flex-nowrap items-center gap-[calc(5*var(--hud-u))] px-[calc(5*var(--hud-u))] text-[calc(9.5*var(--hud-u))] font-bold tracking-wide text-amber-200/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
             onPointerDown={(e) => e.stopPropagation()}
           >
             <span className="truncate">{hud.currentMapName}</span>
             {hud.templeFloor && (
               <span
                 title={hud.templeFloor.hint}
-                className="inline-flex items-center gap-1 rounded border border-amber-400/45 bg-stone-950/80 px-1.5 py-[1px] text-[9px] font-extrabold text-amber-200"
+                className="inline-flex shrink-0 items-center gap-[calc(3*var(--hud-u))] rounded border border-amber-400/45 bg-stone-950/80 px-[calc(5*var(--hud-u))] py-[calc(1*var(--hud-u))] text-[calc(8.5*var(--hud-u))] font-extrabold text-amber-200"
               >
                 <span>{hud.templeFloor.label}</span>
               </span>
@@ -908,14 +953,14 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                 setFriendsModalOpen((v) => !v);
               }}
               title="ดูผู้เล่นออนไลน์"
-              className="inline-flex items-center gap-1 rounded border border-emerald-400/45 bg-stone-950/85 px-1.5 py-[1px] text-[9px] font-extrabold text-emerald-200 tabular-nums hover:border-emerald-300 hover:bg-emerald-950/75"
+              className="inline-flex shrink-0 items-center gap-[calc(4*var(--hud-u))] rounded border border-emerald-400/45 bg-stone-950/85 px-[calc(6*var(--hud-u))] py-[calc(1*var(--hud-u))] text-[calc(8.5*var(--hud-u))] font-extrabold text-emerald-200 tabular-nums hover:border-emerald-300 hover:bg-emerald-950/75"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              <span className="h-[calc(5.5*var(--hud-u))] w-[calc(5.5*var(--hud-u))] rounded-full bg-emerald-400" />
               <span>ออนไลน์ {hud.onlinePlayers.length > 0 ? hud.onlinePlayers.length + 1 : hud.onlineCount}</span>
             </button>
           </div>
           {hud.templeFloor && (
-            <div className="max-w-full truncate px-1 text-[8.5px] font-semibold text-amber-200/75 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] sm:px-1.5 sm:text-[9px]">
+            <div className="max-w-full truncate px-[calc(5*var(--hud-u))] text-[calc(8.5*var(--hud-u))] font-semibold text-amber-200/75 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
               {hud.templeFloor.hint}
             </div>
           )}
@@ -1024,6 +1069,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             })()}
           <PartyPanel
             party={hud.party}
+            selfId={hud.selfNetId}
             selfName={playerName || 'Knight'}
             pendingInvites={hud.pendingInvites}
             socialToast={hud.socialToast}
@@ -1046,15 +1092,16 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             onChallengePvp={(tid, tname) => onChallengePvp?.(tid, tname)}
             onAddFriend={(player) => onAddFriend?.(player)}
             onInviteGuild={(tid, tname) => onInviteGuild?.(tid, tname)}
+            onRequestTrade={(tid, tname) => onRequestTrade?.(tid, tname)}
             onForfeitPvp={() => onForfeitPvp?.()}
           />
         ) : (
           <BossStatusFrame lockedTarget={hud.lockedTarget} />
         )}
 
-        {/* Top-Right 2x4 Ornate Golden Medallion Grid (from 4390.png) + Friends Menu */}
-        <div className="pointer-events-none relative order-2 flex shrink-0 items-start gap-1 landscape:order-3 sm:gap-2">
-          <div className="flex items-start gap-0.5 min-[400px]:gap-1 sm:gap-1.5">
+        {/* Top-Right 2x4 Ornate Golden Medallion Grid + Friends Menu (locked proportions) */}
+        <div className="pointer-events-none relative order-3 flex shrink-0 items-start gap-[calc(4*var(--hud-u))]">
+          <div className="flex items-start gap-[calc(3*var(--hud-u))]">
             <button
               type="button"
               onPointerDown={(e) => {
@@ -1073,7 +1120,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
               title="รายชื่อเพื่อนและผู้เล่นออนไลน์"
               aria-label="เพื่อน"
               aria-pressed={friendsModalOpen}
-              className={`tactile-hud-btn pointer-events-auto relative flex h-[clamp(29px,8.5vw,44px)] w-[clamp(30px,8.8vw,46px)] landscape:h-[clamp(30px,min(4.6vw,6.8dvh),56px)] landscape:w-[clamp(32px,min(4.9vw,7.2dvh),60px)] shrink-0 items-center justify-center rounded-xl pt-[15%] pb-[3%] px-[13%] transition-all focus-visible:outline-2 focus-visible:outline-amber-300 ${
+              className={`tactile-hud-btn pointer-events-auto relative flex h-[calc(30*var(--hud-u))] w-[calc(32*var(--hud-u))] shrink-0 items-center justify-center rounded-[calc(8*var(--hud-u))] pt-[15%] pb-[3%] px-[13%] transition-all focus-visible:outline-2 focus-visible:outline-amber-300 ${
                 friendsModalOpen
                   ? 'scale-105 brightness-120 drop-shadow-[0_0_12px_rgba(251,191,36,0.92)]'
                   : 'hover:scale-105 hover:brightness-112 drop-shadow-[0_3px_8px_rgba(0,0,0,0.8)]'
@@ -1087,7 +1134,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                 className="h-full w-full select-none object-contain"
               />
               {hud.friends.length > 0 && (
-                <span className="font-display pointer-events-none absolute right-0.5 top-0 rounded border border-amber-300/85 bg-stone-950/95 px-1 text-[7.5px] font-extrabold leading-tight tabular-nums text-amber-200">
+                <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-200">
                   {hud.friends.length}
                 </span>
               )}
@@ -1095,7 +1142,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           </div>
 
           <div
-            className="pointer-events-none grid shrink-0 grid-cols-4 gap-x-0.5 gap-y-0.5 min-[400px]:gap-x-1 sm:gap-x-1.5 sm:gap-y-1"
+            className="pointer-events-none grid shrink-0 grid-cols-4 gap-x-[calc(4*var(--hud-u))] gap-y-[calc(3*var(--hud-u))]"
             aria-label="เมนูหลักมุมขวาบน"
           >
             {TOP_RIGHT_STRIP.map((item) => {
@@ -1119,7 +1166,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                   title={item.label}
                   aria-label={item.label}
                   aria-pressed={isActive}
-                  className={`tactile-hud-btn pointer-events-auto relative flex h-[clamp(29px,8.5vw,44px)] w-[clamp(30px,8.8vw,46px)] landscape:h-[clamp(30px,min(4.6vw,6.8dvh),56px)] landscape:w-[clamp(32px,min(4.9vw,7.2dvh),60px)] shrink-0 items-center justify-center rounded-xl transition-all focus-visible:outline-2 focus-visible:outline-amber-300 ${
+                  className={`tactile-hud-btn pointer-events-auto relative flex h-[calc(30*var(--hud-u))] w-[calc(32*var(--hud-u))] shrink-0 items-center justify-center rounded-[calc(8*var(--hud-u))] transition-all focus-visible:outline-2 focus-visible:outline-amber-300 ${
                     isActive
                       ? 'scale-105 brightness-120 drop-shadow-[0_0_12px_rgba(251,191,36,0.92)]'
                       : 'hover:scale-105 hover:brightness-112 drop-shadow-[0_3px_8px_rgba(0,0,0,0.8)]'
@@ -1134,12 +1181,12 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                     }`}
                   />
                   {item.key === 'bag' && totalConsumables > 0 && (
-                    <span className="font-display pointer-events-none absolute right-0.5 top-0 rounded border border-amber-300/85 bg-stone-950/95 px-1 text-[7.5px] font-extrabold leading-tight tabular-nums text-amber-200">
+                    <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-200">
                       {totalConsumables}
                     </span>
                   )}
                   {item.key === 'character' && hud.availableStatPoints > 0 && (
-                    <span className="font-display pointer-events-none absolute right-0.5 top-0 animate-pulse rounded border border-amber-200 bg-amber-500 px-1 text-[7.5px] font-black leading-tight tabular-nums text-stone-950 shadow-[0_0_8px_rgba(251,191,36,0.9)]">
+                    <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 animate-pulse rounded border border-amber-200 bg-amber-500 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-black leading-tight tabular-nums text-stone-950 shadow-[0_0_8px_rgba(251,191,36,0.9)]">
                       +{hud.availableStatPoints}
                     </span>
                   )}
@@ -1147,11 +1194,187 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
               );
             })}
           </div>
+
+          {/* DEMON DUNGEON ORNATE TIMER (Anchored directly under top-right menu) */}
+          {hud.demonDungeonHud?.active && !portalTransition.active && (() => {
+            const dd = hud.demonDungeonHud;
+            const totalSec = Math.max(0, Math.ceil(dd.remainingSec));
+            const hh = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+            const mm = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+            const ss = String(totalSec % 60).padStart(2, '0');
+            const isChest = dd.status === 'chest';
+            const isLoot = dd.status === 'loot';
+            const isCritical =
+              (dd.status === 'running' && totalSec <= 30) || (isChest && totalSec <= 15);
+            const isWarn =
+              (dd.status === 'running' && totalSec > 30 && totalSec <= 60) ||
+              (isChest && totalSec > 15 && totalSec <= 25);
+            const digitGradient = isLoot
+              ? 'from-emerald-100 via-emerald-300 to-teal-500'
+              : isCritical
+                ? 'from-red-200 via-red-400 to-rose-700'
+                : isWarn
+                  ? 'from-amber-100 via-amber-400 to-orange-600'
+                  : 'from-amber-100 via-yellow-300 to-amber-600';
+            const filigreeColor = isLoot
+              ? '#6ee7b7'
+              : isCritical
+                ? '#f87171'
+                : isWarn
+                  ? '#fbbf24'
+                  : '#e5b869';
+            const roomTextShadow =
+              'drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] drop-shadow-[0_0_8px_rgba(0,0,0,0.85)]';
+            return (
+              <div className="pointer-events-none absolute right-0 top-[calc(100%+4*var(--hud-u))] z-20 flex flex-col items-end gap-[calc(1*var(--hud-u))] text-right select-none">
+                <svg
+                  viewBox="0 0 184 10"
+                  className="h-[calc(8*var(--hud-u))] w-[calc(146*var(--hud-u))] overflow-visible opacity-90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]"
+                  aria-hidden="true"
+                >
+                  <line x1="0" y1="5" x2="72" y2="5" stroke={filigreeColor} strokeWidth="1" strokeOpacity="0.65" />
+                  <path d="M72 5 L80 2 L84 5 L80 8 Z" fill="none" stroke={filigreeColor} strokeWidth="1" />
+                  <path d="M92 0.5 L98 5 L92 9.5 L86 5 Z" fill={filigreeColor} fillOpacity="0.92" />
+                  <path d="M112 5 L104 2 L100 5 L104 8 Z" fill="none" stroke={filigreeColor} strokeWidth="1" />
+                  <line x1="112" y1="5" x2="184" y2="5" stroke={filigreeColor} strokeWidth="1" strokeOpacity="0.65" />
+                  <circle cx="4" cy="5" r="1.4" fill={filigreeColor} fillOpacity="0.7" />
+                  <circle cx="180" cy="5" r="1.4" fill={filigreeColor} fillOpacity="0.7" />
+                </svg>
+                <div
+                  className={`font-display text-[calc(22*var(--hud-u))] font-black leading-none tracking-[0.07em] tabular-nums bg-gradient-to-b ${digitGradient} bg-clip-text text-transparent drop-shadow-[0_2px_2px_rgba(0,0,0,0.98)] drop-shadow-[0_4px_10px_rgba(0,0,0,0.9)]`}
+                >
+                  {hh}:{mm}:{ss}
+                </div>
+                <svg
+                  viewBox="0 0 184 8"
+                  className="h-[calc(6*var(--hud-u))] w-[calc(146*var(--hud-u))] overflow-visible opacity-85 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]"
+                  aria-hidden="true"
+                >
+                  <line x1="14" y1="4" x2="82" y2="4" stroke={filigreeColor} strokeWidth="1" strokeOpacity="0.6" />
+                  <path d="M92 1 L97 4 L92 7 L87 4 Z" fill={filigreeColor} fillOpacity="0.88" />
+                  <line x1="102" y1="4" x2="170" y2="4" stroke={filigreeColor} strokeWidth="1" strokeOpacity="0.6" />
+                </svg>
+                <div className={`flex items-center justify-end gap-[calc(3*var(--hud-u))] whitespace-nowrap text-[calc(9.5*var(--hud-u))] font-extrabold leading-tight ${isLoot ? 'text-emerald-200' : 'text-amber-100'} ${roomTextShadow}`}>
+                  {isChest || isLoot ? (
+                    <Trophy className={`h-[calc(11*var(--hud-u))] w-[calc(11*var(--hud-u))] shrink-0 ${isLoot ? 'text-emerald-300' : 'text-amber-300'}`} aria-hidden="true" />
+                  ) : (
+                    <Skull className="h-[calc(11*var(--hud-u))] w-[calc(11*var(--hud-u))] shrink-0 text-red-400" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isChest
+                      ? 'กล่องสมบัติจอมมาร'
+                      : isLoot
+                        ? 'ช่วงเก็บสมบัติ!'
+                        : `ห้อง ${dd.roomNumber}/${dd.totalRooms} · ${dd.roomName}`}
+                  </span>
+                </div>
+                <div className={`flex items-center justify-end gap-[calc(5*var(--hud-u))] whitespace-nowrap text-[calc(8.5*var(--hud-u))] font-bold leading-tight ${roomTextShadow}`}>
+                  <span className={isLoot ? 'text-emerald-200' : 'text-amber-200'}>{dd.objective}</span>
+                  {isChest && dd.chestHp !== undefined && dd.chestMaxHp ? (
+                    <span className="tabular-nums text-yellow-200">
+                      HP {dd.chestHp.toLocaleString()}/{dd.chestMaxHp.toLocaleString()}
+                    </span>
+                  ) : !isLoot ? (
+                    <span className="tabular-nums text-emerald-300">
+                      ประตู {dd.clearedGuardians}/{dd.totalGuardians}
+                    </span>
+                  ) : null}
+                </div>
+                {(dd.status === 'running' || isChest || isLoot) && onExitDungeon && (
+                  <button
+                    type="button"
+                    onClick={onExitDungeon}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="pointer-events-auto mt-[calc(3*var(--hud-u))] inline-flex items-center gap-[calc(3.5*var(--hud-u))] rounded-full border border-amber-400/60 bg-gradient-to-b from-red-900/90 to-stone-950/95 px-[calc(8*var(--hud-u))] py-[calc(2.5*var(--hud-u))] text-[calc(8.5*var(--hud-u))] font-extrabold tracking-wide text-amber-100 shadow-[0_3px_10px_rgba(0,0,0,0.75)] transition hover:border-amber-300 hover:from-red-800/95 hover:text-white active:scale-95"
+                  >
+                    <LogOut className="h-[calc(9.5*var(--hud-u))] w-[calc(9.5*var(--hud-u))] shrink-0 text-amber-300" aria-hidden="true" />
+                    <span>ออกดันเจี้ยน</span>
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
+      {/* DEMON DUNGEON BRIEF WAVE / PHASE BANNER */}
+      {hud.demonDungeonHud?.active && hud.dungeonWaveBanner && !portalTransition.active && (() => {
+        const wb = hud.dungeonWaveBanner;
+        const toneClasses =
+          wb.tone === 'clear'
+            ? 'border-emerald-300/75 text-emerald-100 from-emerald-950/92 via-stone-950/94 to-emerald-950/92'
+            : wb.tone === 'boss' || wb.tone === 'phase'
+              ? 'border-red-400/80 text-amber-100 from-red-950/94 via-stone-950/95 to-red-950/94'
+              : 'border-amber-400/75 text-amber-100 from-amber-950/92 via-stone-950/94 to-amber-950/92';
+        const titleColor =
+          wb.tone === 'clear'
+            ? 'text-emerald-200'
+            : wb.tone === 'boss' || wb.tone === 'phase'
+              ? 'text-red-200'
+              : 'text-amber-200';
+        return (
+          <div
+            key={wb.id}
+            className="pointer-events-none fixed left-1/2 top-[13%] z-30 flex -translate-x-1/2 flex-col items-center"
+          >
+            <div
+              className={`min-w-[230px] max-w-[88vw] rounded-xl border bg-gradient-to-r px-5 py-2 text-center shadow-[0_10px_28px_rgba(0,0,0,0.8)] ${toneClasses}`}
+            >
+              <div className={`text-sm font-black tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] sm:text-base ${titleColor}`}>
+                {wb.title}
+              </div>
+              {wb.subtitle && (
+                <div className="mt-0.5 text-[11px] font-semibold text-stone-100/95 sm:text-xs">
+                  {wb.subtitle}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* CENTER OVERLAY PROMPTS (Fixed center, never shifts top/bottom HUD) */}
       <div className="pointer-events-none fixed left-1/2 top-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2">
+        {/* Demon Dungeon Victory / Timeout Auto-Return Banner */}
+        {hud.demonDungeonHud?.active && (hud.demonDungeonHud.status === 'victory' || hud.demonDungeonHud.status === 'timeout') && !portalTransition.active && (() => {
+          const dd = hud.demonDungeonHud;
+          const isVictory = dd.status === 'victory';
+          const clearSec = Math.max(0, Math.round(dd.clearTimeSec));
+          const cm = Math.floor(clearSec / 60);
+          const cs = String(clearSec % 60).padStart(2, '0');
+          const returnIn = Math.max(0, Math.ceil(dd.returnCountdownSec));
+          return (
+            <div
+              className={`flex min-w-[260px] max-w-[90vw] flex-col items-center gap-1.5 rounded-2xl border px-5 py-4 text-center shadow-[0_14px_40px_rgba(0,0,0,0.85)] ${
+                isVictory
+                  ? 'border-amber-300/80 bg-stone-950/94 text-amber-100'
+                  : 'border-red-400/80 bg-stone-950/94 text-red-100'
+              }`}
+            >
+              {isVictory ? (
+                <Trophy className="h-7 w-7 text-amber-300" aria-hidden="true" />
+              ) : (
+                <Clock className="h-7 w-7 text-red-400" aria-hidden="true" />
+              )}
+              <div className="text-base font-black tracking-wide">
+                {isVictory ? 'พิชิตดันเจี้ยนบัลลังก์ปีศาจสำเร็จ!' : 'หมดเวลาท้าทายดันเจี้ยน!'}
+              </div>
+              {isVictory ? (
+                <div className="text-xs font-bold text-amber-200/90 tabular-nums">
+                  เวลาเคลียร์ {cm}:{cs} · รับโบนัส +2,500 ทอง · หินตีบวกสูง ×1 · ยา EXP ×2
+                </div>
+              ) : (
+                <div className="text-xs font-bold text-red-200/90">
+                  คุณไม่สามารถโค่นจอมมาร Lv.70 ได้ทันภายใน 10 นาที
+                </div>
+              )}
+              <div className="mt-1 rounded-lg border border-white/15 bg-black/40 px-3 py-1 text-[11px] font-extrabold tabular-nums text-stone-200">
+                กำลังกลับสู่หน้าทางเข้าดันเจี้ยนใน {returnIn} วินาที...
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Nearby Warp Portal Tap Button */}
         {hud.nearbyPortal && !portalTransition.active && (
           <div
@@ -1338,8 +1561,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         )}
       </div>
 
-      {/* BOTTOM HUD (Locked at bottom, unaffected by top/center HUD) */}
-      <div className="hud-safe-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex max-w-full items-end justify-between gap-1 !pt-0 landscape:gap-[clamp(2px,0.6vw,8px)]">
+      {/* BOTTOM HUD (Locked at bottom, uniform --hud-u proportions across all devices & browsers) */}
+      <div className="hud-safe-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex max-w-full flex-nowrap items-end justify-between gap-[calc(4*var(--hud-u))] !pt-0">
         <VirtualJoystick isDivine={isDivine} onJoystickMove={onJoystickMove} />
 
         <CombatControls
@@ -1363,6 +1586,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           transformUnlocked={hud.transformUnlocked}
           transformScrolls={hud.inventory.transformScrolls}
           transformRemainingSec={hud.transformRemainingSec}
+          transformCooldownSec={hud.transformCooldownSec}
+          transformMaxCooldownSec={hud.transformMaxCooldownSec}
           isSliding={hud.isSliding}
           isAirborne={hud.isAirborne}
           isPlunging={hud.isPlunging}

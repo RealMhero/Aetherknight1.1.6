@@ -10,6 +10,7 @@ import {
   WORLD_MAPS_REGISTRY,
   type WorldMapData,
 } from './src/game/mapData.ts';
+import { DEMON_DUNGEON_TIME_LIMIT_SEC } from './src/game/demonDungeonConfig.ts';
 import { PHARAOH_BOSS_CONFIG } from './src/game/pharaohSpawnConfig.ts';
 import {
   ARMOR_SET_DEFS,
@@ -26,10 +27,13 @@ import {
 } from './src/game/progression.ts';
 import { groundHeightAt } from './src/game/terrain.ts';
 import {
+  PARTY_DISCONNECT_GRACE_MS,
+  PARTY_MAX_MEMBERS,
   VALID_CHAT_CHANNELS,
   type ChatChannel,
   type ChatMessage,
   type ClientToServerMessage,
+  type DungeonTimerSyncPayload,
   type GuildRole,
   type GuildState,
   type NetworkMonsterAIState,
@@ -51,6 +55,23 @@ import {
   getGuildUpgradeCost,
   normalizeGuildName,
 } from './src/shared/guildConfig.ts';
+import {
+  createEmptyTradeOfferPayload,
+  getTradableGearQty,
+  isGearInstanceTimedOrBound,
+  MAX_TRADE_GEAR_ITEMS,
+  MAX_TRADE_ITEM_LINES,
+  sanitizeInventorySyncPayload,
+  TRADABLE_CONSUMABLE_MAP,
+  TRADABLE_CONSUMABLES,
+  TRADE_GOLD_CAP,
+  type InventorySyncPayload,
+  type TradeConsumableOfferLine,
+  type TradeGearOfferLine,
+  type TradeOfferDraft,
+  type TradeOfferPayload,
+  type TradeSessionView,
+} from './src/shared/trade.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -102,22 +123,69 @@ interface ServerMapInstance {
   bossMonster: ServerMonster | null;
   bossRespawnTimer: number;
   drops: Map<string, NetworkWorldDrop>;
+  dropInstances: Map<string, string>;
 }
 
 interface ClientConn {
   id: string;
+  accountUid?: string;
+  slotId?: string;
   ws: WebSocket;
   player: NetworkPlayerState | null;
+  inventory?: InventorySyncPayload;
   lastChatAt: number;
+  lastSeenAt: number;
+  isAlive: boolean;
   partyId?: string;
   guildId?: string;
   pvpMatchId?: string;
+  tradeId?: string;
+  soloDungeonRuns?: Record<string, { startedAt: number; endsAt: number; durationSec: number }>;
+}
+
+function extractClientIdentity(raw: Partial<NetworkPlayerState>): {
+  accountUid?: string;
+  slotId?: string;
+} {
+  const accountUid =
+    typeof raw.accountUid === 'string' && /^[-a-zA-Z0-9_]{1,128}$/.test(raw.accountUid)
+      ? raw.accountUid
+      : undefined;
+  const slotId =
+    typeof raw.slotId === 'string' && /^slot_[1-4]$/.test(raw.slotId)
+      ? raw.slotId
+      : undefined;
+  return { accountUid, slotId };
+}
+
+interface ServerDungeonRun {
+  startedAt: number;
+  endsAt: number;
+  durationSec: number;
+}
+
+interface ServerPartyMember {
+  id: string;
+  uid?: string;
+  slotId?: string;
+  name: string;
+  level: number;
+  characterClass?: NetworkPlayerState['characterClass'];
+  hp: number;
+  maxHp: number;
+  mapId: string;
+  online: boolean;
+  offlineSince?: number;
+  disconnectKickAt?: number;
 }
 
 interface ServerParty {
   id: string;
   leaderId: string;
+  members: ServerPartyMember[];
   memberIds: string[];
+  lootFairQueue: string[];
+  dungeonRuns: Record<string, ServerDungeonRun>;
 }
 
 interface ServerPvpMatch {
@@ -158,6 +226,7 @@ function sanitizeGearMap(raw: unknown): EquippedGearMap {
     sword: normalizeGearSlotTier(src.sword, DEFAULT_EQUIPPED_GEAR.sword),
     bow: normalizeGearSlotTier(src.bow, DEFAULT_EQUIPPED_GEAR.bow),
     orb: normalizeGearSlotTier(src.orb, DEFAULT_EQUIPPED_GEAR.orb),
+    dagger: normalizeGearSlotTier(src.dagger, DEFAULT_EQUIPPED_GEAR.dagger),
   };
 }
 
@@ -175,7 +244,7 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
       48,
       { allowGm: isGm },
     ),
-    level: Math.max(1, Math.min(50, Math.round(clampFinite(raw.level, 1, 1, 50)))),
+    level: Math.max(1, Math.min(70, Math.round(clampFinite(raw.level, 1, 1, 70)))),
     ...(isGm ? { isGm: true } : {}),
     mapId,
     x: clampFinite(raw.x, 0, -400, 400),
@@ -187,8 +256,22 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
     vz: clampFinite(raw.vz, 0, -40, 40),
     hp,
     maxHp,
-    characterClass: raw.characterClass === 'elf' ? 'elf' : raw.characterClass === 'mage' ? 'mage' : 'knight',
-    weaponMode: raw.weaponMode === 'bow' ? 'bow' : raw.weaponMode === 'orb' ? 'orb' : 'sword',
+    characterClass:
+      raw.characterClass === 'elf'
+        ? 'elf'
+        : raw.characterClass === 'mage'
+          ? 'mage'
+          : raw.characterClass === 'assassin'
+            ? 'assassin'
+            : 'knight',
+    weaponMode:
+      raw.weaponMode === 'bow'
+        ? 'bow'
+        : raw.weaponMode === 'orb'
+          ? 'orb'
+          : raw.weaponMode === 'dagger'
+            ? 'dagger'
+            : 'sword',
     armorEquipped: typeof raw.armorEquipped === 'boolean' ? raw.armorEquipped : true,
     equippedSet,
     equippedGear: sanitizeGearMap(raw.equippedGear),
@@ -224,6 +307,7 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
 
 function getBossKindForMap(mapData: WorldMapData): MonsterKind | null {
   if (mapData.bossSpawn.level <= 0) return null;
+  if (mapData.biome === 'demon_dungeon') return 'lv60_demon_lord_boss';
   if (mapData.biome === 'pharaoh_temple' || mapData.bossSpawn.level === 60) return 'lv60_pharaoh_boss';
   if (mapData.biome === 'demon_cave' || mapData.bossSpawn.level === 31) return 'lv31_worm_boss';
   if (mapData.biome === 'ghost_wasteland' || mapData.bossSpawn.level === 50) return 'lv50_red_giant_boss';
@@ -557,18 +641,21 @@ function pickServerPatrolTarget(
 for (const mapData of Object.values(WORLD_MAPS_REGISTRY)) {
   const monsters: ServerMonster[] = [];
   let monIdx = 0;
-  for (const sp of mapData.monsterSpawns) {
-    const count = Math.max(1, Math.min(4, sp.count ?? 3));
-    for (let i = 0; i < count; i++) {
-      const [ox, oz] = CLUSTER_OFFSETS[i % CLUSTER_OFFSETS.length];
-      const mx = count === 1 ? sp.x : sp.x + ox;
-      const mz = count === 1 ? sp.z : sp.z + oz;
-      monsters.push(createServerMonster(`mon_${monIdx++}`, sp.kind, mx, mz, mapData, sp.y, sp.respawnSec ?? 12.0));
+  const isSoloDungeon = mapData.biome === 'demon_dungeon';
+  if (!isSoloDungeon) {
+    for (const sp of mapData.monsterSpawns) {
+      const count = Math.max(1, Math.min(4, sp.count ?? 3));
+      for (let i = 0; i < count; i++) {
+        const [ox, oz] = CLUSTER_OFFSETS[i % CLUSTER_OFFSETS.length];
+        const mx = count === 1 ? sp.x : sp.x + ox;
+        const mz = count === 1 ? sp.z : sp.z + oz;
+        monsters.push(createServerMonster(`mon_${monIdx++}`, sp.kind, mx, mz, mapData, sp.y, sp.respawnSec ?? 12.0));
+      }
     }
   }
 
   let bossMonster: ServerMonster | null = null;
-  const bossKind = getBossKindForMap(mapData);
+  const bossKind = isSoloDungeon ? null : getBossKindForMap(mapData);
   if (bossKind) {
     bossMonster = createServerMonster(
       'boss_main',
@@ -589,24 +676,63 @@ for (const mapData of Object.values(WORLD_MAPS_REGISTRY)) {
     bossMonster,
     bossRespawnTimer: BOSS_RESPAWN_SEC,
     drops: new Map(),
+    dropInstances: new Map(),
   });
+}
+
+interface ServerTradeSession {
+  id: string;
+  partyA: string;
+  partyB: string;
+  offerA: TradeOfferPayload;
+  offerB: TradeOfferPayload;
+  confirmedA: boolean;
+  confirmedB: boolean;
+  version: number;
+  executing: boolean;
+  createdAt: number;
 }
 
 const clients = new Map<string, ClientConn>();
 const parties = new Map<string, ServerParty>();
 const guilds = new Map<string, GuildState>();
 const pvpMatches = new Map<string, ServerPvpMatch>();
+const activeTrades = new Map<string, ServerTradeSession>();
 const pendingInvites = new Map<string, PendingInvite>();
+const soloDungeonRunsStore = new Map<
+  string,
+  { runs: Record<string, ServerDungeonRun>; updatedAt: number }
+>();
 const chatHistory: ChatMessage[] = [];
 let nextPlayerSeq = 1;
 let nextDropSeq = 1;
 let nextChatSeq = 1;
 let nextSocialSeq = 1;
+let nextTradeSeq = 1;
 
 function sendToClient(ws: WebSocket, msg: ServerToClientMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(msg));
   }
+}
+
+function isDungeonMap(mapId: string): boolean {
+  return WORLD_MAPS_REGISTRY[mapId]?.biome === 'demon_dungeon';
+}
+
+function getClientInstanceKey(conn: ClientConn, mapId: string): string {
+  if (!isDungeonMap(mapId)) return 'public';
+  if (conn.partyId && parties.has(conn.partyId)) {
+    return `party:${conn.partyId}`;
+  }
+  return `solo:${conn.id}`;
+}
+
+function canClientsSeeEachOther(a: ClientConn, b: ClientConn, mapId: string): boolean {
+  if (!a.player || !b.player) return false;
+  if (a.player.mapId !== mapId || b.player.mapId !== mapId) return false;
+  if (!isDungeonMap(mapId)) return true;
+  return getClientInstanceKey(a, mapId) === getClientInstanceKey(b, mapId);
 }
 
 function broadcastToMap(mapId: string, msg: ServerToClientMessage, exceptId?: string): void {
@@ -616,6 +742,241 @@ function broadcastToMap(mapId: string, msg: ServerToClientMessage, exceptId?: st
       c.ws.send(payload);
     }
   }
+}
+
+function broadcastToInstance(
+  mapId: string,
+  instanceKey: string,
+  msg: ServerToClientMessage,
+  exceptId?: string,
+): void {
+  if (!isDungeonMap(mapId) || instanceKey === 'public') {
+    broadcastToMap(mapId, msg, exceptId);
+    return;
+  }
+  const payload = JSON.stringify(msg);
+  for (const c of clients.values()) {
+    if (
+      c.player &&
+      c.player.mapId === mapId &&
+      c.id !== exceptId &&
+      c.ws.readyState === WebSocket.OPEN &&
+      getClientInstanceKey(c, mapId) === instanceKey
+    ) {
+      c.ws.send(payload);
+    }
+  }
+}
+
+function getSoloRunOwnerKey(conn: ClientConn): string | null {
+  if (conn.accountUid) {
+    return `${conn.accountUid}:${conn.slotId ?? 'default'}`;
+  }
+  return null;
+}
+
+function hydrateSoloDungeonRunsForClient(conn: ClientConn, now = Date.now()): void {
+  const key = getSoloRunOwnerKey(conn);
+  if (!key) return;
+  const stored = soloDungeonRunsStore.get(key);
+  if (!stored) return;
+  if (!conn.soloDungeonRuns) conn.soloDungeonRuns = {};
+  for (const [mId, run] of Object.entries(stored.runs)) {
+    if (now < run.endsAt) {
+      const existing = conn.soloDungeonRuns[mId];
+      if (!existing || now >= existing.endsAt || run.endsAt < existing.endsAt) {
+        conn.soloDungeonRuns[mId] = { ...run };
+      }
+    }
+  }
+}
+
+function saveSoloDungeonRunForClient(
+  conn: ClientConn,
+  mapId: string,
+  run: ServerDungeonRun | null,
+  now = Date.now(),
+): void {
+  if (!conn.soloDungeonRuns) conn.soloDungeonRuns = {};
+  if (run) {
+    conn.soloDungeonRuns[mapId] = { ...run };
+  } else {
+    delete conn.soloDungeonRuns[mapId];
+  }
+  const key = getSoloRunOwnerKey(conn);
+  if (!key) return;
+  let entry = soloDungeonRunsStore.get(key);
+  if (!entry) {
+    if (!run) return;
+    entry = { runs: {}, updatedAt: now };
+    soloDungeonRunsStore.set(key, entry);
+  }
+  if (run) {
+    entry.runs[mapId] = { ...run };
+  } else {
+    delete entry.runs[mapId];
+  }
+  entry.updatedAt = now;
+  if (Object.keys(entry.runs).length === 0) {
+    soloDungeonRunsStore.delete(key);
+  }
+}
+
+function clearSoloDungeonRunForClient(conn: ClientConn, mapId: string): void {
+  saveSoloDungeonRunForClient(conn, mapId, null);
+}
+
+function sweepExpiredSoloDungeonRuns(now: number): void {
+  for (const [key, entry] of soloDungeonRunsStore.entries()) {
+    let remaining = 0;
+    for (const [mId, run] of Object.entries(entry.runs)) {
+      if (now >= run.endsAt) {
+        delete entry.runs[mId];
+      } else {
+        remaining++;
+      }
+    }
+    if (remaining === 0) {
+      soloDungeonRunsStore.delete(key);
+    }
+  }
+}
+
+function toTimerPayload(mapId: string, run: ServerDungeonRun, now = Date.now()): DungeonTimerSyncPayload {
+  return {
+    mapId,
+    startedAt: run.startedAt,
+    endsAt: run.endsAt,
+    durationSec: run.durationSec,
+    remainingSec: Math.max(0, (run.endsAt - now) / 1000),
+  };
+}
+
+function ensureDungeonTimerForClient(
+  conn: ClientConn,
+  mapId: string,
+  now = Date.now(),
+  opts?: { resetSoloOnMapEnter?: boolean },
+): { timer?: DungeonTimerSyncPayload; joinedMidRun: boolean } {
+  if (!isDungeonMap(mapId)) return { joinedMidRun: false };
+  const durationSec = DEMON_DUNGEON_TIME_LIMIT_SEC;
+  const party = conn.partyId ? parties.get(conn.partyId) : undefined;
+  if (party) {
+    let run = party.dungeonRuns[mapId];
+    let joinedMidRun = false;
+    if (!run || now >= run.endsAt) {
+      run = {
+        startedAt: now,
+        endsAt: now + durationSec * 1000,
+        durationSec,
+      };
+      party.dungeonRuns[mapId] = run;
+      const startNotice = `[ปาร์ตี้] ${conn.player?.name ?? 'สมาชิก'} เริ่มลงดันเจี้ยนแล้ว — เวลาปาร์ตี้เริ่มนับ 10 นาที!`;
+      for (const m of party.members) {
+        if (!m.online) continue;
+        const mc = clients.get(m.id);
+        if (mc) {
+          sendToClient(mc.ws, {
+            type: 'social_notice',
+            ok: true,
+            text: startNotice,
+          });
+        }
+      }
+    } else {
+      joinedMidRun = now - run.startedAt > 1500;
+    }
+    return { timer: toTimerPayload(mapId, run, now), joinedMidRun };
+  }
+
+  // Solo player run timer: preserve existing active run across WS reconnects unless explicitly entering via switch_map
+  hydrateSoloDungeonRunsForClient(conn, now);
+  const existing = conn.soloDungeonRuns?.[mapId];
+  if (!opts?.resetSoloOnMapEnter && existing && now < existing.endsAt) {
+    return { timer: toTimerPayload(mapId, existing, now), joinedMidRun: false };
+  }
+  const run: ServerDungeonRun = {
+    startedAt: now,
+    endsAt: now + durationSec * 1000,
+    durationSec,
+  };
+  saveSoloDungeonRunForClient(conn, mapId, run, now);
+  return { timer: toTimerPayload(mapId, run, now), joinedMidRun: false };
+}
+
+function getActiveDungeonTimerPayload(
+  conn: ClientConn,
+  mapId: string,
+  now = Date.now(),
+): DungeonTimerSyncPayload | undefined {
+  if (!isDungeonMap(mapId)) return undefined;
+  const party = conn.partyId ? parties.get(conn.partyId) : undefined;
+  if (party) {
+    const run = party.dungeonRuns[mapId];
+    if (run && now < run.endsAt) return toTimerPayload(mapId, run, now);
+    return undefined;
+  }
+  hydrateSoloDungeonRunsForClient(conn, now);
+  const soloRun = conn.soloDungeonRuns?.[mapId];
+  if (soloRun && now < soloRun.endsAt) return toTimerPayload(mapId, soloRun, now);
+  return undefined;
+}
+
+function cleanupPartyDungeonRunsIfEmpty(
+  party: ServerParty | undefined,
+  mapId: string,
+  now = Date.now(),
+): void {
+  if (!party || !isDungeonMap(mapId)) return;
+  const run = party.dungeonRuns[mapId];
+  if (run && now >= run.endsAt) {
+    delete party.dungeonRuns[mapId];
+    return;
+  }
+  // Keep active party dungeon run alive while any online OR offline-within-3-min-grace member is still in that dungeon!
+  const stillInside = party.members.some((m) => {
+    if (m.online) {
+      const mc = clients.get(m.id);
+      return Boolean(mc?.player && mc.player.mapId === mapId);
+    }
+    const withinGrace = !m.disconnectKickAt || now < m.disconnectKickAt;
+    return withinGrace && m.mapId === mapId;
+  });
+  if (!stillInside) {
+    delete party.dungeonRuns[mapId];
+  }
+}
+
+function sendPartyDungeonTimerBroadcast(party: ServerParty, mapId: string, exceptId?: string): void {
+  const run = party.dungeonRuns[mapId];
+  if (!run) return;
+  const timer = toTimerPayload(mapId, run);
+  for (const m of party.members) {
+    if (!m.online || m.id === exceptId) continue;
+    const mc = clients.get(m.id);
+    if (mc?.player && mc.player.mapId === mapId) {
+      sendToClient(mc.ws, { type: 'dungeon_timer_sync', timer, joinedMidRun: false });
+    }
+  }
+}
+
+function shuffleIds(ids: string[]): string[] {
+  const arr = [...ids];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function pickFairPartyLootWinner(party: ServerParty, eligibleIds: string[]): string {
+  const eligibleSet = new Set(eligibleIds);
+  party.lootFairQueue = party.lootFairQueue.filter((id) => eligibleSet.has(id));
+  if (party.lootFairQueue.length === 0) {
+    party.lootFairQueue = shuffleIds(eligibleIds);
+  }
+  const winnerId = party.lootFairQueue.shift()!;
+  return winnerId;
 }
 
 function broadcastToAll(msg: ServerToClientMessage): void {
@@ -652,32 +1013,66 @@ function buildOnlinePlayersList(): RemotePlayerSummary[] {
   return list;
 }
 
+function buildPartyMemberSnapshot(c: ClientConn): ServerPartyMember {
+  return {
+    id: c.id,
+    ...(c.accountUid ? { uid: c.accountUid } : {}),
+    ...(c.slotId ? { slotId: c.slotId } : {}),
+    name: c.player?.name ?? 'ผู้เล่น',
+    level: c.player?.level ?? 1,
+    characterClass: c.player?.characterClass,
+    hp: Math.round(c.player?.hp ?? 100),
+    maxHp: Math.round(c.player?.maxHp ?? 100),
+    mapId: c.player?.mapId ?? ACTIVE_MAP_ID,
+    online: true,
+  };
+}
+
+function refreshPartyMemberIds(party: ServerParty): void {
+  party.memberIds = party.members.map((m) => m.id);
+}
+
 function syncPartyToMembers(partyId: string): void {
   const party = parties.get(partyId);
   if (!party) return;
-  const members: PartyMemberInfo[] = [];
-  for (const mid of party.memberIds) {
-    const mc = clients.get(mid);
-    if (!mc || !mc.player) continue;
-    members.push({
-      id: mc.id,
-      name: mc.player.name,
-      level: mc.player.level,
-      characterClass: mc.player.characterClass,
-      hp: Math.round(mc.player.hp),
-      maxHp: Math.round(mc.player.maxHp),
-      mapId: mc.player.mapId,
-      isLeader: mc.id === party.leaderId,
-      online: true,
-    });
+  for (const m of party.members) {
+    if (!m.online) continue;
+    const mc = clients.get(m.id);
+    if (mc && mc.player) {
+      m.name = mc.player.name;
+      m.level = mc.player.level;
+      m.characterClass = mc.player.characterClass;
+      m.hp = Math.round(mc.player.hp);
+      m.maxHp = Math.round(mc.player.maxHp);
+      m.mapId = mc.player.mapId;
+      if (mc.accountUid) m.uid = mc.accountUid;
+      if (mc.slotId) m.slotId = mc.slotId;
+    }
   }
+  refreshPartyMemberIds(party);
+  const members: PartyMemberInfo[] = party.members.map((m) => ({
+    id: m.id,
+    ...(m.uid ? { uid: m.uid } : {}),
+    ...(m.slotId ? { slotId: m.slotId } : {}),
+    name: m.name,
+    level: m.level,
+    characterClass: m.characterClass,
+    hp: m.hp,
+    maxHp: m.maxHp,
+    mapId: m.mapId,
+    isLeader: m.id === party.leaderId,
+    online: m.online,
+    ...(m.offlineSince ? { offlineSince: m.offlineSince } : {}),
+    ...(m.disconnectKickAt ? { disconnectKickAt: m.disconnectKickAt } : {}),
+  }));
   const payload: PartyState = {
     id: party.id,
     leaderId: party.leaderId,
     members,
   };
-  for (const mid of party.memberIds) {
-    const mc = clients.get(mid);
+  for (const m of party.members) {
+    if (!m.online) continue;
+    const mc = clients.get(m.id);
     if (mc) {
       if (mc.player) mc.player.partyId = party.id;
       sendToClient(mc.ws, { type: 'party_sync', party: payload });
@@ -685,47 +1080,198 @@ function syncPartyToMembers(partyId: string): void {
   }
 }
 
-function removePlayerFromParty(conn: ClientConn, reason: 'leave' | 'kick' | 'disconnect'): void {
+function notifyPartyMembers(party: ServerParty, text: string, ok = true): void {
+  for (const m of party.members) {
+    if (!m.online) continue;
+    const mc = clients.get(m.id);
+    if (mc) {
+      sendToClient(mc.ws, { type: 'social_notice', ok, text });
+    }
+  }
+}
+
+function markPlayerOfflineInParty(conn: ClientConn): void {
   const partyId = conn.partyId;
   if (!partyId) return;
   const party = parties.get(partyId);
   conn.partyId = undefined;
   if (conn.player) conn.player.partyId = undefined;
-  sendToClient(conn.ws, { type: 'party_sync', party: null });
   if (!party) return;
 
-  const leavingName = conn.player?.name ?? 'ผู้เล่น';
-  party.memberIds = party.memberIds.filter((id) => id !== conn.id && clients.has(id));
-  if (party.memberIds.length <= 1) {
-    for (const remainId of party.memberIds) {
-      const rc = clients.get(remainId);
+  const member = party.members.find((m) => m.id === conn.id);
+  if (!member) return;
+  const now = Date.now();
+  if (conn.player) {
+    member.name = conn.player.name;
+    member.level = conn.player.level;
+    member.characterClass = conn.player.characterClass;
+    member.hp = Math.round(conn.player.hp);
+    member.maxHp = Math.round(conn.player.maxHp);
+    member.mapId = conn.player.mapId;
+  }
+  member.online = false;
+  member.offlineSince = now;
+  member.disconnectKickAt = now + PARTY_DISCONNECT_GRACE_MS;
+
+  if (conn.player && isDungeonMap(conn.player.mapId)) {
+    cleanupPartyDungeonRunsIfEmpty(party, conn.player.mapId);
+  }
+  syncPartyToMembers(party.id);
+  notifyPartyMembers(
+    party,
+    `${member.name} ออฟไลน์ — คงตำแหน่งในปาร์ตี้ไว้ 3 นาที หากไม่เชื่อมต่อกลับจะถูกเตะอัตโนมัติ`,
+    false,
+  );
+  emitSystemChat(
+    `[ปาร์ตี้] ${member.name} ออกจากเกม — คงค้างในปาร์ตี้ไว้ 3 นาที (หากไม่เชื่อมต่อกลับจะถูกเตะอัตโนมัติ)`,
+  );
+}
+
+function tryReattachPlayerToParty(conn: ClientConn): boolean {
+  if (!conn.player) return false;
+  for (const party of parties.values()) {
+    const matched = party.members.find((m) => {
+      if (conn.accountUid && m.uid === conn.accountUid) {
+        return !conn.slotId || !m.slotId || m.slotId === conn.slotId;
+      }
+      return !m.online && m.name === conn.player?.name;
+    });
+    if (!matched) continue;
+    const now = Date.now();
+    if (!matched.online && matched.disconnectKickAt && now >= matched.disconnectKickAt) {
+      continue;
+    }
+    const oldId = matched.id;
+    matched.id = conn.id;
+    matched.uid = conn.accountUid ?? matched.uid;
+    matched.slotId = conn.slotId ?? matched.slotId;
+    matched.name = conn.player.name;
+    matched.level = conn.player.level;
+    matched.characterClass = conn.player.characterClass;
+    matched.hp = Math.round(conn.player.hp);
+    matched.maxHp = Math.round(conn.player.maxHp);
+    matched.mapId = conn.player.mapId;
+    matched.online = true;
+    matched.offlineSince = undefined;
+    matched.disconnectKickAt = undefined;
+    if (party.leaderId === oldId) {
+      party.leaderId = conn.id;
+    }
+    party.lootFairQueue = party.lootFairQueue.map((id) => (id === oldId ? conn.id : id));
+    conn.partyId = party.id;
+    conn.player.partyId = party.id;
+    refreshPartyMemberIds(party);
+    syncPartyToMembers(party.id);
+    notifyPartyMembers(party, `${conn.player.name} เชื่อมต่อกลับเข้าสู่ปาร์ตี้แล้ว!`, true);
+    emitSystemChat(`[ปาร์ตี้] ${conn.player.name} เชื่อมต่อกลับเข้าสู่ปาร์ตี้แล้ว!`);
+    return true;
+  }
+  return false;
+}
+
+function removePartyMemberById(
+  partyId: string,
+  targetId: string,
+  reason: 'leave' | 'kick' | 'timeout',
+): void {
+  const party = parties.get(partyId);
+  if (!party) return;
+  const now = Date.now();
+  const targetMember = party.members.find((m) => m.id === targetId);
+  const leavingName = targetMember?.name ?? 'ผู้เล่น';
+  const targetConn = clients.get(targetId);
+  const prevMapId = targetConn?.player?.mapId ?? targetMember?.mapId;
+  if (targetConn) {
+    if (prevMapId && isDungeonMap(prevMapId)) {
+      const activeRun = party.dungeonRuns[prevMapId];
+      if (activeRun && now < activeRun.endsAt) {
+        saveSoloDungeonRunForClient(targetConn, prevMapId, activeRun, now);
+      }
+    }
+    targetConn.partyId = undefined;
+    if (targetConn.player) targetConn.player.partyId = undefined;
+    sendToClient(targetConn.ws, { type: 'party_sync', party: null });
+    if (prevMapId && isDungeonMap(prevMapId)) {
+      broadcastToInstance(prevMapId, `party:${partyId}`, { type: 'player_left', playerId: targetId }, targetId);
+      sendWorldInit(targetConn, prevMapId);
+    }
+  }
+
+  party.members = party.members.filter((m) => m.id !== targetId);
+  party.lootFairQueue = party.lootFairQueue.filter((id) => id !== targetId);
+  refreshPartyMemberIds(party);
+  if (prevMapId && isDungeonMap(prevMapId)) {
+    cleanupPartyDungeonRunsIfEmpty(party, prevMapId, now);
+  }
+
+  const onlineRemaining = party.members.filter((m) => m.online && clients.has(m.id));
+  if (party.members.length <= 1) {
+    for (const rem of party.members) {
+      const rc = clients.get(rem.id);
       if (rc) {
+        const remMapId = rc.player?.mapId ?? rem.mapId;
+        if (remMapId && isDungeonMap(remMapId)) {
+          const activeRun = party.dungeonRuns[remMapId];
+          if (activeRun && now < activeRun.endsAt) {
+            saveSoloDungeonRunForClient(rc, remMapId, activeRun, now);
+          }
+        }
         rc.partyId = undefined;
         if (rc.player) rc.player.partyId = undefined;
         sendToClient(rc.ws, { type: 'party_sync', party: null });
+        if (rc.player && isDungeonMap(rc.player.mapId)) {
+          sendWorldInit(rc, rc.player.mapId);
+        }
       }
     }
     parties.delete(partyId);
     emitSystemChat(
-      reason === 'kick'
-        ? `[ปาร์ตี้] ${leavingName} ถูกเชิญออกจากปาร์ตี้ และปาร์ตี้ถูกยุบลงแล้ว`
-        : `[ปาร์ตี้] ${leavingName} ออกจากปาร์ตี้ ปาร์ตี้จึงถูกยุบลงแล้ว`,
+      reason === 'timeout'
+        ? `[ปาร์ตี้] ${leavingName} ไม่เชื่อมต่อกลับภายใน 3 นาที ถูกเตะออก และปาร์ตี้ถูกยุบลงแล้ว`
+        : reason === 'kick'
+          ? `[ปาร์ตี้] ${leavingName} ถูกเชิญออกจากปาร์ตี้ และปาร์ตี้ถูกยุบลงแล้ว`
+          : `[ปาร์ตี้] ${leavingName} ออกจากปาร์ตี้ ปาร์ตี้จึงถูกยุบลงแล้ว`,
     );
     return;
   }
 
-  if (party.leaderId === conn.id) {
-    party.leaderId = party.memberIds[0];
-    const newLeader = clients.get(party.leaderId);
+  if (party.leaderId === targetId) {
+    const nextLeader = onlineRemaining[0] ?? party.members[0];
+    party.leaderId = nextLeader.id;
     emitSystemChat(
-      `[ปาร์ตี้] ${leavingName} ออกจากปาร์ตี้ · ${newLeader?.player?.name ?? 'สมาชิก'} ขึ้นเป็นหัวหน้าปาร์ตี้แทน`,
+      reason === 'timeout'
+        ? `[ปาร์ตี้] ${leavingName} ออฟไลน์เกิน 3 นาที ถูกเตะออก · ${nextLeader.name} ขึ้นเป็นหัวหน้าปาร์ตี้แทน`
+        : `[ปาร์ตี้] ${leavingName} ออกจากปาร์ตี้ · ${nextLeader.name} ขึ้นเป็นหัวหน้าปาร์ตี้แทน`,
     );
+  } else if (reason === 'timeout') {
+    emitSystemChat(`[ปาร์ตี้] ${leavingName} ไม่ได้เชื่อมต่อกลับภายใน 3 นาที จึงถูกเตะออกจากปาร์ตี้อัตโนมัติ`);
   } else if (reason === 'kick') {
     emitSystemChat(`[ปาร์ตี้] ${leavingName} ถูกนำออกจากปาร์ตี้แล้ว`);
   } else {
     emitSystemChat(`[ปาร์ตี้] ${leavingName} ออกจากปาร์ตี้แล้ว`);
   }
   syncPartyToMembers(partyId);
+}
+
+function removePlayerFromParty(conn: ClientConn, reason: 'leave' | 'kick' | 'disconnect'): void {
+  if (!conn.partyId) return;
+  if (reason === 'disconnect') {
+    markPlayerOfflineInParty(conn);
+    return;
+  }
+  removePartyMemberById(conn.partyId, conn.id, reason);
+}
+
+function sweepExpiredOfflinePartyMembers(now: number): void {
+  for (const party of Array.from(parties.values())) {
+    const expired = party.members.filter(
+      (m) => !m.online && m.disconnectKickAt && now >= m.disconnectKickAt,
+    );
+    for (const m of expired) {
+      if (!parties.has(party.id)) break;
+      removePartyMemberById(party.id, m.id, 'timeout');
+    }
+  }
 }
 
 function findGuildByNormalizedName(name: string): GuildState | undefined {
@@ -757,17 +1303,44 @@ function syncGuildToMembers(guildId: string): void {
   guild.level = clampGuildLevel(guild.level);
   guild.points = Math.max(0, Math.floor(guild.points ?? 0));
   guild.totalPoints = Math.max(guild.points, Math.floor(guild.totalPoints ?? guild.points));
+  if (Array.isArray(guild.pendingInviteUids)) {
+    guild.pendingInviteUids = Array.from(
+      new Set(guild.pendingInviteUids.filter((u) => typeof u === 'string' && /^[-a-zA-Z0-9_]{1,128}$/.test(u))),
+    ).slice(0, MAX_GUILD_MEMBERS);
+  }
   for (const member of guild.members) {
-    const mc = clients.get(member.id);
+    let mc = clients.get(member.id);
+    if (!mc || !mc.player) {
+      mc = undefined;
+      for (const candidate of clients.values()) {
+        if (!candidate.player) continue;
+        const uidMatch =
+          Boolean(member.uid && candidate.accountUid === member.uid) &&
+          (!member.slotId || !candidate.slotId || candidate.slotId === member.slotId);
+        const nameMatch = candidate.player.name === member.name;
+        if (uidMatch || nameMatch) {
+          mc = candidate;
+          member.id = candidate.id;
+          break;
+        }
+      }
+    }
     if (mc && mc.player) {
       member.online = true;
       member.level = mc.player.level;
       member.name = mc.player.name;
       member.characterClass = mc.player.characterClass;
+      if (mc.accountUid) member.uid = mc.accountUid;
+      if (mc.slotId) member.slotId = mc.slotId;
       mc.guildId = guild.id;
       mc.player.guildId = guild.id;
       mc.player.guildName = guild.name;
       mc.player.guildRole = member.role;
+      if (member.role === 'leader' || (guild.leaderUid && member.uid === guild.leaderUid)) {
+        guild.leaderId = mc.id;
+        guild.leaderName = member.name;
+        if (mc.accountUid && !guild.leaderUid) guild.leaderUid = mc.accountUid;
+      }
     } else {
       member.online = false;
     }
@@ -875,6 +1448,387 @@ function endPvpMatch(
   emitSystemChat(summaryText, ca?.player?.mapId ?? cb?.player?.mapId);
 }
 
+function isSameAccountSlot(ca: ClientConn, cb: ClientConn): boolean {
+  if (!ca.accountUid || !cb.accountUid || ca.accountUid !== cb.accountUid) {
+    return false;
+  }
+  return !ca.slotId || !cb.slotId || ca.slotId === cb.slotId;
+}
+
+function checkTradeEligibility(
+  ca: ClientConn | undefined,
+  cb: ClientConn | undefined,
+): { ok: true; ca: ClientConn; cb: ClientConn } | { ok: false; reason: string } {
+  if (!ca || !ca.player || !cb || !cb.player) {
+    return { ok: false, reason: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' };
+  }
+  if (ca.id === cb.id) {
+    return { ok: false, reason: 'ไม่สามารถแลกเปลี่ยนกับตัวเองได้' };
+  }
+  if (isSameAccountSlot(ca, cb)) {
+    return { ok: false, reason: 'ไม่สามารถแลกเปลี่ยนระหว่างตัวละครสล็อตเดียวกันได้' };
+  }
+  if (ca.player.isDead || cb.player.isDead) {
+    return { ok: false, reason: 'ไม่สามารถแลกเปลี่ยนในขณะที่ผู้เล่นเสียชีวิตได้' };
+  }
+  if (ca.pvpMatchId || cb.pvpMatchId) {
+    return { ok: false, reason: 'ไม่สามารถแลกเปลี่ยนระหว่างการประลอง PVP ได้' };
+  }
+  if (ca.tradeId) {
+    return { ok: false, reason: 'คุณกำลังแลกเปลี่ยนกับผู้เล่นอื่นอยู่แล้ว' };
+  }
+  if (cb.tradeId) {
+    return { ok: false, reason: `${cb.player.name} กำลังแลกเปลี่ยนกับผู้เล่นอื่นอยู่` };
+  }
+  if (ca.player.mapId !== cb.player.mapId) {
+    return { ok: false, reason: 'ผู้เล่นทั้งสองฝ่ายต้องอยู่ในแผนที่เดียวกันเพื่อแลกเปลี่ยน' };
+  }
+  if (!ca.inventory || !cb.inventory) {
+    return { ok: false, reason: 'ข้อมูลกระเป๋าของผู้เล่นยังไม่พร้อม กรุณารอสักครู่' };
+  }
+  return { ok: true, ca, cb };
+}
+
+function buildTradeViewForSide(session: ServerTradeSession, side: 'A' | 'B'): TradeSessionView | null {
+  const ca = clients.get(session.partyA);
+  const cb = clients.get(session.partyB);
+  if (!ca?.player || !cb?.player) return null;
+  const selfConn = side === 'A' ? ca : cb;
+  const partnerConn = side === 'A' ? cb : ca;
+  const selfOffer = side === 'A' ? session.offerA : session.offerB;
+  const partnerOffer = side === 'A' ? session.offerB : session.offerA;
+  const selfConfirmed = side === 'A' ? session.confirmedA : session.confirmedB;
+  const partnerConfirmed = side === 'A' ? session.confirmedB : session.confirmedA;
+  return {
+    tradeSessionId: session.id,
+    version: session.version,
+    status: 'open',
+    self: {
+      id: selfConn.id,
+      name: selfConn.player!.name,
+      level: selfConn.player!.level,
+      characterClass: selfConn.player!.characterClass,
+      confirmed: selfConfirmed,
+      offer: selfOffer,
+    },
+    partner: {
+      id: partnerConn.id,
+      name: partnerConn.player!.name,
+      level: partnerConn.player!.level,
+      characterClass: partnerConn.player!.characterClass,
+      confirmed: partnerConfirmed,
+      offer: partnerOffer,
+    },
+  };
+}
+
+function syncTradeSession(session: ServerTradeSession): void {
+  const ca = clients.get(session.partyA);
+  const cb = clients.get(session.partyB);
+  const viewA = buildTradeViewForSide(session, 'A');
+  const viewB = buildTradeViewForSide(session, 'B');
+  if (ca && viewA) sendToClient(ca.ws, { type: 'trade_state', trade: viewA });
+  if (cb && viewB) sendToClient(cb.ws, { type: 'trade_state', trade: viewB });
+}
+
+function purgePendingTradeInvitesForClient(connId: string): void {
+  for (const [invId, inv] of pendingInvites.entries()) {
+    if (inv.kind === 'trade' && inv.fromId === connId) {
+      pendingInvites.delete(invId);
+    }
+  }
+}
+
+function cancelActiveTradeForClient(
+  conn: ClientConn,
+  reason: 'cancelled' | 'disconnected' | 'aborted' | 'pvp' | 'map_changed' | 'dead',
+  message: string,
+): void {
+  purgePendingTradeInvitesForClient(conn.id);
+  const tradeId = conn.tradeId;
+  if (!tradeId) return;
+  const session = activeTrades.get(tradeId);
+  activeTrades.delete(tradeId);
+  conn.tradeId = undefined;
+  if (!session) return;
+  const ca = clients.get(session.partyA);
+  const cb = clients.get(session.partyB);
+  if (ca) {
+    ca.tradeId = undefined;
+    sendToClient(ca.ws, { type: 'trade_closed', tradeSessionId: tradeId, reason, message });
+  }
+  if (cb) {
+    cb.tradeId = undefined;
+    sendToClient(cb.ws, { type: 'trade_closed', tradeSessionId: tradeId, reason, message });
+  }
+}
+
+function validateTradeOfferAgainstInventories(
+  senderInv: InventorySyncPayload,
+  receiverInv: InventorySyncPayload,
+  draft: TradeOfferDraft | undefined,
+): { ok: true; offer: TradeOfferPayload } | { ok: false; reason: string } {
+  if (!draft || typeof draft !== 'object') {
+    return { ok: false, reason: 'ข้อมูลรายการแลกเปลี่ยนไม่ถูกต้อง' };
+  }
+  const rawGold = draft.gold;
+  if (typeof rawGold !== 'number' || !Number.isFinite(rawGold) || rawGold < 0 || !Number.isInteger(rawGold)) {
+    return { ok: false, reason: 'จำนวนเงินต้องเป็นจำนวนเต็มที่ไม่ติดลบ' };
+  }
+  if (rawGold > TRADE_GOLD_CAP || rawGold > senderInv.gold) {
+    return { ok: false, reason: 'จำนวนเงินที่เสนอเกินกว่ายอดทองในกระเป๋า' };
+  }
+  if (receiverInv.gold + rawGold > TRADE_GOLD_CAP) {
+    return { ok: false, reason: 'จำนวนทองของอีกฝ่ายจะเกินขีดจำกัดสูงสุดของระบบ' };
+  }
+
+  const rawConsumables = Array.isArray(draft.consumables) ? draft.consumables : [];
+  const rawGear = Array.isArray(draft.gearItems) ? draft.gearItems : [];
+  if (rawConsumables.length + rawGear.length > MAX_TRADE_ITEM_LINES) {
+    return { ok: false, reason: `สามารถเสนอไอเทมได้สูงสุด ${MAX_TRADE_ITEM_LINES} รายการต่อครั้ง` };
+  }
+
+  const cleanConsumables: TradeConsumableOfferLine[] = [];
+  const seenConsumableKeys = new Set<string>();
+  for (const line of rawConsumables) {
+    if (!line || typeof line !== 'object') {
+      return { ok: false, reason: 'รายการไอเทมไม่ถูกต้อง' };
+    }
+    const meta = TRADABLE_CONSUMABLE_MAP.get(line.key);
+    if (!meta) {
+      return { ok: false, reason: 'มีไอเทมที่ไม่สามารถแลกเปลี่ยนได้' };
+    }
+    if (seenConsumableKeys.has(meta.key)) {
+      return { ok: false, reason: 'รายการไอเทมซ้ำกัน' };
+    }
+    if (
+      typeof line.qty !== 'number' ||
+      !Number.isFinite(line.qty) ||
+      !Number.isInteger(line.qty) ||
+      line.qty < 1
+    ) {
+      return { ok: false, reason: `จำนวน ${meta.nameTh} ต้องเป็นจำนวนเต็มตั้งแต่ 1 ขึ้นไป` };
+    }
+    const owned = senderInv.consumables[meta.key] ?? 0;
+    if (line.qty > owned) {
+      return { ok: false, reason: `${meta.nameTh} ในกระเป๋าไม่เพียงพอ` };
+    }
+    const partnerOwned = receiverInv.consumables[meta.key] ?? 0;
+    if (partnerOwned + line.qty > meta.maxStack) {
+      return { ok: false, reason: `ช่องเก็บ ${meta.nameTh} ของอีกฝ่ายเต็มแล้ว` };
+    }
+    seenConsumableKeys.add(meta.key);
+    cleanConsumables.push({ key: meta.key, qty: line.qty });
+  }
+
+  const cleanGear: TradeGearOfferLine[] = [];
+  const seenGearUids = new Set<string>();
+  for (const line of rawGear) {
+    if (!line || typeof line !== 'object' || typeof line.gearUid !== 'string') {
+      return { ok: false, reason: 'ข้อมูลอุปกรณ์ที่เสนอไม่ถูกต้อง' };
+    }
+    if (seenGearUids.has(line.gearUid)) {
+      return { ok: false, reason: 'ไม่สามารถเลือกอุปกรณ์ซ้ำชิ้นเดียวกันได้' };
+    }
+    const invItem = senderInv.gearItems.find((g) => g.id === line.gearUid);
+    if (!invItem) {
+      return { ok: false, reason: 'ไม่พบอุปกรณ์ชิ้นนี้ในกระเป๋า' };
+    }
+    if (isGearInstanceTimedOrBound(invItem)) {
+      return { ok: false, reason: 'ไอเทมผูกมัดตัวละครหรือมีอายุจำกัดไม่สามารถแลกเปลี่ยนได้' };
+    }
+    const maxTradableQty = getTradableGearQty(invItem, senderInv.equippedGearIds);
+    if (maxTradableQty <= 0) {
+      return { ok: false, reason: 'ไม่สามารถแลกเปลี่ยนอุปกรณ์ที่กำลังสวมใส่อยู่ได้ กรุณาถอดก่อน' };
+    }
+    if (
+      typeof line.qty !== 'number' ||
+      !Number.isFinite(line.qty) ||
+      !Number.isInteger(line.qty) ||
+      line.qty < 1 ||
+      line.qty > maxTradableQty
+    ) {
+      return { ok: false, reason: 'จำนวนอุปกรณ์ที่เสนอไม่ถูกต้องหรือเกินจำนวนที่แลกเปลี่ยนได้' };
+    }
+    seenGearUids.add(invItem.id);
+    cleanGear.push({
+      gearUid: invItem.id,
+      qty: line.qty,
+      tier: invItem.tier,
+      piece: invItem.piece,
+      upgradeLevel: invItem.upgradeLevel,
+      ...(invItem.specialOptions && invItem.specialOptions.length > 0
+        ? { specialOptions: invItem.specialOptions }
+        : {}),
+    });
+  }
+
+  if (receiverInv.gearItems.length + cleanGear.length > MAX_TRADE_GEAR_ITEMS) {
+    return { ok: false, reason: 'คลังอุปกรณ์ของอีกฝ่ายใกล้เต็ม ไม่สามารถรับอุปกรณ์เพิ่มได้' };
+  }
+
+  return {
+    ok: true,
+    offer: {
+      gold: rawGold,
+      consumables: cleanConsumables,
+      gearItems: cleanGear,
+    },
+  };
+}
+
+function applyTradeTransferToInventory(
+  ownerInv: InventorySyncPayload,
+  outgoing: TradeOfferPayload,
+  incoming: TradeOfferPayload,
+  tradeId: string,
+): InventorySyncPayload {
+  const nextConsumables = { ...ownerInv.consumables };
+  for (const outLine of outgoing.consumables) {
+    const meta = TRADABLE_CONSUMABLE_MAP.get(outLine.key);
+    if (!meta) continue;
+    nextConsumables[outLine.key] = Math.max(0, (nextConsumables[outLine.key] ?? 0) - outLine.qty);
+  }
+  for (const inLine of incoming.consumables) {
+    const meta = TRADABLE_CONSUMABLE_MAP.get(inLine.key);
+    if (!meta) continue;
+    nextConsumables[inLine.key] = Math.min(
+      meta.maxStack,
+      (nextConsumables[inLine.key] ?? 0) + inLine.qty,
+    );
+  }
+
+  const outMap = new Map<string, number>();
+  for (const line of outgoing.gearItems) {
+    outMap.set(line.gearUid, line.qty);
+  }
+
+  const nextGearItems = [];
+  for (const item of ownerInv.gearItems) {
+    const deductQty = outMap.get(item.id) ?? 0;
+    if (deductQty <= 0) {
+      nextGearItems.push(item);
+      continue;
+    }
+    const remaining = item.count - deductQty;
+    if (remaining > 0) {
+      nextGearItems.push({ ...item, count: remaining });
+    }
+  }
+
+  const nextEquippedGearIds = { ...ownerInv.equippedGearIds };
+  for (const [piece, eqId] of Object.entries(nextEquippedGearIds)) {
+    if (eqId && !nextGearItems.some((g) => g.id === eqId && g.count > 0)) {
+      delete nextEquippedGearIds[piece as keyof typeof nextEquippedGearIds];
+    }
+  }
+
+  let recvIdx = 0;
+  for (const inLine of incoming.gearItems) {
+    if (nextGearItems.length >= MAX_TRADE_GEAR_ITEMS) break;
+    nextGearItems.push({
+      id: `tr_${tradeId}_${++recvIdx}_${Math.random().toString(36).slice(2, 6)}`,
+      tier: inLine.tier,
+      piece: inLine.piece,
+      upgradeLevel: inLine.upgradeLevel,
+      ...(inLine.specialOptions && inLine.specialOptions.length > 0
+        ? { specialOptions: inLine.specialOptions.map((o) => ({ ...o })) }
+        : {}),
+      count: inLine.qty,
+    });
+  }
+
+  const nextGold = Math.max(
+    0,
+    Math.min(TRADE_GOLD_CAP, ownerInv.gold - outgoing.gold + incoming.gold),
+  );
+
+  return {
+    gold: nextGold,
+    consumables: nextConsumables,
+    gearItems: nextGearItems,
+    equippedGearIds: nextEquippedGearIds,
+  };
+}
+
+function executeAtomicTrade(session: ServerTradeSession): void {
+  if (session.executing) return;
+  session.executing = true;
+  activeTrades.delete(session.id);
+
+  const ca = clients.get(session.partyA);
+  const cb = clients.get(session.partyB);
+  if (ca) ca.tradeId = undefined;
+  if (cb) cb.tradeId = undefined;
+
+  if (
+    !ca?.player ||
+    !cb?.player ||
+    !ca.inventory ||
+    !cb.inventory ||
+    ca.player.isDead ||
+    cb.player.isDead ||
+    ca.pvpMatchId ||
+    cb.pvpMatchId ||
+    ca.player.mapId !== cb.player.mapId ||
+    isSameAccountSlot(ca, cb)
+  ) {
+    const abortMsg = 'สถานะผู้เล่นเปลี่ยนไประหว่างยืนยัน ระบบยกเลิกการเทรดเพื่อความปลอดภัยแล้ว';
+    if (ca) sendToClient(ca.ws, { type: 'trade_closed', tradeSessionId: session.id, reason: 'aborted', message: abortMsg });
+    if (cb) sendToClient(cb.ws, { type: 'trade_closed', tradeSessionId: session.id, reason: 'aborted', message: abortMsg });
+    return;
+  }
+
+  const checkA = validateTradeOfferAgainstInventories(ca.inventory, cb.inventory, session.offerA);
+  const checkB = validateTradeOfferAgainstInventories(cb.inventory, ca.inventory, session.offerB);
+  if (!checkA.ok || !checkB.ok) {
+    const reason = !checkA.ok ? checkA.reason : !checkB.ok ? checkB.reason : 'ไม่สามารถตรวจสอบไอเทมได้';
+    const abortMsg = `ยกเลิกการเทรด: ${reason}`;
+    sendToClient(ca.ws, { type: 'trade_closed', tradeSessionId: session.id, reason: 'aborted', message: abortMsg });
+    sendToClient(cb.ws, { type: 'trade_closed', tradeSessionId: session.id, reason: 'aborted', message: abortMsg });
+    return;
+  }
+
+  const now = Date.now();
+  const tradeId = `trade_${now}_${nextTradeSeq++}`;
+  const finalOfferA = checkA.offer;
+  const finalOfferB = checkB.offer;
+
+  const nextInvA = applyTradeTransferToInventory(ca.inventory, finalOfferA, finalOfferB, `${tradeId}A`);
+  const nextInvB = applyTradeTransferToInventory(cb.inventory, finalOfferB, finalOfferA, `${tradeId}B`);
+  ca.inventory = nextInvA;
+  cb.inventory = nextInvB;
+
+  sendToClient(ca.ws, {
+    type: 'trade_complete',
+    result: {
+      tradeId,
+      isInitiator: true,
+      partnerId: cb.id,
+      partnerName: cb.player.name,
+      partnerUid: cb.accountUid || cb.id,
+      removed: finalOfferA,
+      received: finalOfferB,
+      inventorySnapshot: nextInvA,
+      completedAt: now,
+    },
+  });
+  sendToClient(cb.ws, {
+    type: 'trade_complete',
+    result: {
+      tradeId,
+      isInitiator: false,
+      partnerId: ca.id,
+      partnerName: ca.player.name,
+      partnerUid: ca.accountUid || ca.id,
+      removed: finalOfferB,
+      received: finalOfferA,
+      inventorySnapshot: nextInvB,
+      completedAt: now,
+    },
+  });
+}
+
 function pushChatMessage(msg: ChatMessage, _scopedMapId?: string): void {
   chatHistory.push(msg);
   if (chatHistory.length > MAX_CHAT_HISTORY) {
@@ -929,6 +1883,7 @@ function spawnDropOnMap(
     gearPiece?: NetworkWorldDrop['gearPiece'];
     upgradePlus?: number;
     ownerHintId?: string;
+    instanceKey?: string;
   },
 ): void {
   const angle = Math.random() * Math.PI * 2;
@@ -949,8 +1904,10 @@ function spawnDropOnMap(
     createdAt: Date.now(),
     ownerHintId: opts?.ownerHintId,
   };
+  const instanceKey = opts?.instanceKey ?? 'public';
   inst.drops.set(drop.id, drop);
-  broadcastToMap(inst.mapData.mapId, {
+  inst.dropInstances.set(drop.id, instanceKey);
+  broadcastToInstance(inst.mapData.mapId, instanceKey, {
     type: 'drop_spawn',
     mapId: inst.mapData.mapId,
     drop,
@@ -959,16 +1916,22 @@ function spawnDropOnMap(
 
 function sendWorldInit(conn: ClientConn, mapId: string): void {
   const inst = mapInstances.get(mapId) ?? mapInstances.get(ACTIVE_MAP_ID)!;
+  const myInstanceKey = getClientInstanceKey(conn, inst.mapData.mapId);
   const playersInMap: NetworkPlayerState[] = [];
   let onlineTotal = 0;
   for (const c of clients.values()) {
     if (!c.player) continue;
     onlineTotal++;
-    if (c.player.mapId === inst.mapData.mapId && c.id !== conn.id) {
+    if (c.player.mapId === inst.mapData.mapId && c.id !== conn.id && canClientsSeeEachOther(conn, c, inst.mapData.mapId)) {
       playersInMap.push(c.player);
     }
   }
+  const visibleDrops = Array.from(inst.drops.values()).filter((d) => {
+    if (!isDungeonMap(inst.mapData.mapId)) return true;
+    return (inst.dropInstances.get(d.id) ?? 'public') === myInstanceKey;
+  });
   const onlinePlayers = buildOnlinePlayersList();
+  const dungeonTimer = getActiveDungeonTimerPayload(conn, inst.mapData.mapId);
   sendToClient(conn.ws, {
     type: 'world_init',
     selfId: conn.id,
@@ -978,8 +1941,9 @@ function sendWorldInit(conn: ClientConn, mapId: string): void {
     players: playersInMap,
     onlinePlayers,
     monsters: inst.monsters.map(toNetworkMonster),
-    drops: Array.from(inst.drops.values()),
+    drops: visibleDrops,
     bossNextSpawnSec: Math.max(0, Math.ceil(inst.bossRespawnTimer)),
+    ...(dungeonTimer ? { dungeonTimer } : {}),
     chatHistory: chatHistory.slice(-40),
   });
 }
@@ -989,6 +1953,10 @@ function stepServerWorld(): void {
   const now = Date.now();
   const onlineTotal = Array.from(clients.values()).filter((c) => Boolean(c.player)).length;
   const onlinePlayers = buildOnlinePlayersList();
+
+  // Auto-kick party members who have been offline longer than 3 minutes & prune expired solo dungeon runs
+  sweepExpiredOfflinePartyMembers(now);
+  sweepExpiredSoloDungeonRuns(now);
 
   // Step active PVP duels (3-minute countdown + timeout resolution)
   for (const match of Array.from(pvpMatches.values())) {
@@ -1418,16 +2386,46 @@ function stepServerWorld(): void {
     }
 
     if (playersInMap.length > 0) {
-      broadcastToMap(inst.mapData.mapId, {
-        type: 'world_tick',
-        mapId: inst.mapData.mapId,
-        serverTime: now,
-        onlineTotal,
-        players: playersInMap,
-        onlinePlayers,
-        monsters: inst.monsters.map(toNetworkMonster),
-        bossNextSpawnSec: Math.max(0, Math.ceil(inst.bossRespawnTimer)),
-      });
+      if (isDungeonMap(inst.mapData.mapId)) {
+        const grouped = new Map<string, ClientConn[]>();
+        for (const c of clients.values()) {
+          if (!c.player || c.player.mapId !== inst.mapData.mapId) continue;
+          const key = getClientInstanceKey(c, inst.mapData.mapId);
+          const list = grouped.get(key) ?? [];
+          list.push(c);
+          grouped.set(key, list);
+        }
+        const netMonsters = inst.monsters.map(toNetworkMonster);
+        const bossNextSpawnSec = Math.max(0, Math.ceil(inst.bossRespawnTimer));
+        for (const group of grouped.values()) {
+          const groupPlayers = group.map((c) => c.player!).filter(Boolean);
+          for (const memberConn of group) {
+            const dungeonTimer = getActiveDungeonTimerPayload(memberConn, inst.mapData.mapId, now);
+            sendToClient(memberConn.ws, {
+              type: 'world_tick',
+              mapId: inst.mapData.mapId,
+              serverTime: now,
+              onlineTotal,
+              players: groupPlayers,
+              onlinePlayers,
+              monsters: netMonsters,
+              bossNextSpawnSec,
+              ...(dungeonTimer ? { dungeonTimer } : {}),
+            });
+          }
+        }
+      } else {
+        broadcastToMap(inst.mapData.mapId, {
+          type: 'world_tick',
+          mapId: inst.mapData.mapId,
+          serverTime: now,
+          onlineTotal,
+          players: playersInMap,
+          onlinePlayers,
+          monsters: inst.monsters.map(toNetworkMonster),
+          bossNextSpawnSec: Math.max(0, Math.ceil(inst.bossRespawnTimer)),
+        });
+      }
     }
   }
 }
@@ -1467,44 +2465,104 @@ async function startServer(): Promise<void> {
     res.json({ available: true, cleanName });
   });
 
+  const publicDir = path.resolve(__dirname, 'public');
+  const distDir = path.resolve(__dirname, 'dist');
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
+  const serverBootBuildId = `srv-${Date.now().toString(36)}`;
+
+  const readPublishedVersion = (): { buildId: string; builtAt: string } => {
+    try {
+      const versionPath = path.join(distDir, 'version.json');
+      if (fs.existsSync(versionPath)) {
+        const parsed = JSON.parse(fs.readFileSync(versionPath, 'utf8')) as {
+          buildId?: string;
+          builtAt?: string;
+        };
+        if (parsed && typeof parsed.buildId === 'string' && parsed.buildId.length > 0) {
+          return {
+            buildId: parsed.buildId,
+            builtAt: typeof parsed.builtAt === 'string' ? parsed.builtAt : new Date().toISOString(),
+          };
+        }
+      }
+    } catch {
+      // Fall back to server boot ID if version.json is missing/unreadable
+    }
+    return { buildId: serverBootBuildId, builtAt: new Date().toISOString() };
+  };
+
+  const applyNoStoreHeaders = (res: express.Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  };
+
+  app.get('/api/version', (_req, res) => {
+    applyNoStoreHeaders(res);
+    res.json(readPublishedVersion());
+  });
+
   app.use('/models', (req, res, next) => {
     if (req.path.endsWith('.glb')) {
       res.setHeader('Content-Type', 'model/gltf-binary');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
     }
     next();
   });
 
-  const publicDir = path.resolve(__dirname, 'public');
-  const distDir = path.resolve(__dirname, 'dist');
-  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);
-
   if (isProd) {
     app.use(
       express.static(distDir, {
-        maxAge: '7d',
+        etag: true,
+        lastModified: true,
         setHeaders(res, filePath) {
-          if (filePath.endsWith('.glb') || filePath.endsWith('.webp') || filePath.endsWith('.jpg')) {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (
+            normalized.endsWith('/index.html') ||
+            normalized.endsWith('/version.json') ||
+            normalized.endsWith('/manifest.webmanifest')
+          ) {
+            applyNoStoreHeaders(res);
+          } else if (normalized.includes('/assets/')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            normalized.endsWith('.glb') ||
+            normalized.endsWith('.webp') ||
+            normalized.endsWith('.jpg') ||
+            normalized.endsWith('.png') ||
+            normalized.endsWith('.ico')
+          ) {
+            res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
           }
         },
       }),
     );
     app.get('*', (_req, res) => {
+      applyNoStoreHeaders(res);
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
     if (fs.existsSync(publicDir)) {
       app.use(
         express.static(publicDir, {
-          maxAge: '7d',
+          etag: true,
+          lastModified: true,
           fallthrough: true,
           setHeaders(res, filePath) {
-            if (filePath.endsWith('.glb')) {
+            const normalized = filePath.replace(/\\/g, '/');
+            if (normalized.endsWith('/manifest.webmanifest')) {
+              applyNoStoreHeaders(res);
+            } else if (normalized.endsWith('.glb')) {
               res.setHeader('Content-Type', 'model/gltf-binary');
-              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            } else if (filePath.endsWith('.webp') || filePath.endsWith('.jpg')) {
-              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+              res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+            } else if (
+              normalized.endsWith('.webp') ||
+              normalized.endsWith('.jpg') ||
+              normalized.endsWith('.png')
+            ) {
+              res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
             }
           },
         }),
@@ -1535,10 +2593,19 @@ async function startServer(): Promise<void> {
       ws,
       player: null,
       lastChatAt: 0,
+      lastSeenAt: Date.now(),
+      isAlive: true,
     };
     clients.set(connId, conn);
 
+    ws.on('pong', () => {
+      conn.isAlive = true;
+      conn.lastSeenAt = Date.now();
+    });
+
     ws.on('message', (rawBuf) => {
+      conn.isAlive = true;
+      conn.lastSeenAt = Date.now();
       let msg: ClientToServerMessage;
       try {
         msg = JSON.parse(rawBuf.toString()) as ClientToServerMessage;
@@ -1553,10 +2620,135 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'join_world') {
+        const identity = extractClientIdentity(msg.player ?? {});
+        if (identity.accountUid) conn.accountUid = identity.accountUid;
+        if (identity.slotId) conn.slotId = identity.slotId;
+
+        // Clean up any stale lingering socket for the same account+slot and migrate party/solo dungeon state smoothly
+        if (conn.accountUid) {
+          for (const [otherId, other] of clients.entries()) {
+            if (otherId === conn.id) continue;
+            if (
+              other.accountUid === conn.accountUid &&
+              (!conn.slotId || !other.slotId || other.slotId === conn.slotId)
+            ) {
+              const otherPrevPlayer = other.player;
+              const otherPrevInstanceKey = otherPrevPlayer
+                ? getClientInstanceKey(other, otherPrevPlayer.mapId)
+                : 'public';
+              if (other.soloDungeonRuns) {
+                for (const [mId, run] of Object.entries(other.soloDungeonRuns)) {
+                  if (Date.now() < run.endsAt) {
+                    saveSoloDungeonRunForClient(conn, mId, run);
+                  }
+                }
+              }
+              if (other.tradeId) {
+                cancelActiveTradeForClient(
+                  other,
+                  'disconnected',
+                  'คู่ค้าเข้าสู่ระบบซ้อน ระบบยกเลิกการเทรดอัตโนมัติแล้ว',
+                );
+              }
+              if (other.pvpMatchId) {
+                const match = pvpMatches.get(other.pvpMatchId);
+                if (match) {
+                  const winnerId = match.playerA === other.id ? match.playerB : match.playerA;
+                  endPvpMatch(match.id, winnerId, 'disconnect');
+                }
+              }
+              if (other.partyId) {
+                const existingParty = parties.get(other.partyId);
+                if (existingParty) {
+                  const matchedMember = existingParty.members.find((m) => m.id === other.id);
+                  if (matchedMember) {
+                    matchedMember.id = conn.id;
+                    matchedMember.online = true;
+                    matchedMember.offlineSince = undefined;
+                    matchedMember.disconnectKickAt = undefined;
+                  }
+                  if (existingParty.leaderId === other.id) {
+                    existingParty.leaderId = conn.id;
+                  }
+                  existingParty.lootFairQueue = existingParty.lootFairQueue.map((id) =>
+                    id === other.id ? conn.id : id,
+                  );
+                  conn.partyId = existingParty.id;
+                  refreshPartyMemberIds(existingParty);
+                }
+                other.partyId = undefined;
+                if (other.player) other.player.partyId = undefined;
+              }
+              if (other.guildId) {
+                const gId = other.guildId;
+                other.guildId = undefined;
+                clients.delete(otherId);
+                syncGuildToMembers(gId);
+              } else {
+                clients.delete(otherId);
+              }
+              if (otherPrevPlayer) {
+                broadcastToInstance(
+                  otherPrevPlayer.mapId,
+                  otherPrevInstanceKey,
+                  { type: 'player_left', playerId: otherId },
+                  conn.id,
+                );
+              }
+              try {
+                other.ws.terminate();
+              } catch {
+                // ignore socket teardown error
+              }
+            }
+          }
+        }
+
         const cleanPlayer = sanitizePlayerState(connId, msg.player ?? {});
         const firstJoin = !conn.player;
         conn.player = cleanPlayer;
+        if (conn.partyId) {
+          conn.player.partyId = conn.partyId;
+        }
+        hydrateSoloDungeonRunsForClient(conn);
+        if (cleanPlayer.guildId && guilds.has(cleanPlayer.guildId)) {
+          const existingGuild = guilds.get(cleanPlayer.guildId)!;
+          const matchedMember = existingGuild.members.find(
+            (m) =>
+              (conn.accountUid &&
+                m.uid === conn.accountUid &&
+                (!conn.slotId || !m.slotId || m.slotId === conn.slotId)) ||
+              m.name === cleanPlayer.name,
+          );
+          if (matchedMember) {
+            matchedMember.id = conn.id;
+            if (conn.accountUid) matchedMember.uid = conn.accountUid;
+            if (conn.slotId) matchedMember.slotId = conn.slotId;
+            conn.guildId = existingGuild.id;
+            conn.player.guildId = existingGuild.id;
+            conn.player.guildName = existingGuild.name;
+            conn.player.guildRole = matchedMember.role;
+          }
+        }
+        if (conn.guildId) {
+          syncGuildToMembers(conn.guildId);
+        }
+        if (conn.partyId && parties.has(conn.partyId)) {
+          syncPartyToMembers(conn.partyId);
+        } else {
+          tryReattachPlayerToParty(conn);
+        }
+        const joinTimer = ensureDungeonTimerForClient(conn, cleanPlayer.mapId, Date.now(), {
+          resetSoloOnMapEnter: false,
+        });
         sendWorldInit(conn, cleanPlayer.mapId);
+        if (joinTimer.timer) {
+          sendToClient(conn.ws, {
+            type: 'dungeon_timer_sync',
+            timer: joinTimer.timer,
+            joinedMidRun: joinTimer.joinedMidRun,
+          });
+        }
         if (firstJoin) {
           emitSystemChat(
             `อัศวิน ${cleanPlayer.name} (Lv.${cleanPlayer.level}) เข้าสู่โลกแห่งเอเธอร์แล้ว`,
@@ -1569,22 +2761,50 @@ async function startServer(): Promise<void> {
       if (!conn.player) return;
 
       if (msg.type === 'switch_map') {
+        if (conn.tradeId) {
+          cancelActiveTradeForClient(conn, 'map_changed', 'มีการเปลี่ยนแผนที่ ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+        }
         const prevMapId = conn.player.mapId;
+        const prevInstanceKey = getClientInstanceKey(conn, prevMapId);
         const nextMapId = WORLD_MAPS_REGISTRY[msg.mapId] ? msg.mapId : ACTIVE_MAP_ID;
         if (prevMapId !== nextMapId) {
-          broadcastToMap(prevMapId, { type: 'player_left', playerId: conn.id }, conn.id);
+          broadcastToInstance(prevMapId, prevInstanceKey, { type: 'player_left', playerId: conn.id }, conn.id);
         }
         conn.player.mapId = nextMapId;
         conn.player.x = clampFinite(msg.x, 0, -400, 400);
         conn.player.y = clampFinite(msg.y, 0, -40, 200);
         conn.player.z = clampFinite(msg.z, 12, -400, 400);
         conn.player.yaw = clampFinite(msg.yaw, Math.PI, -Math.PI * 4, Math.PI * 4);
+        if (prevMapId !== nextMapId && isDungeonMap(prevMapId)) {
+          clearSoloDungeonRunForClient(conn, prevMapId);
+          if (conn.partyId) {
+            cleanupPartyDungeonRunsIfEmpty(parties.get(conn.partyId), prevMapId);
+          }
+        }
+        const timerInfo = ensureDungeonTimerForClient(conn, nextMapId, Date.now(), {
+          resetSoloOnMapEnter: prevMapId !== nextMapId,
+        });
         sendWorldInit(conn, nextMapId);
+        if (timerInfo.timer) {
+          sendToClient(conn.ws, {
+            type: 'dungeon_timer_sync',
+            timer: timerInfo.timer,
+            joinedMidRun: timerInfo.joinedMidRun,
+          });
+        }
+        if (conn.partyId && parties.has(conn.partyId)) {
+          syncPartyToMembers(conn.partyId);
+        }
         return;
       }
 
       if (msg.type === 'player_state') {
-        const nextPlayer = sanitizePlayerState(conn.id, msg.player ?? {}, conn.player.mapId);
+        const identity = extractClientIdentity(msg.player ?? {});
+        if (identity.accountUid) conn.accountUid = identity.accountUid;
+        if (identity.slotId) conn.slotId = identity.slotId;
+        const prevMapId = conn.player.mapId;
+        const prevInstanceKey = getClientInstanceKey(conn, prevMapId);
+        const nextPlayer = sanitizePlayerState(conn.id, msg.player ?? {}, prevMapId);
         nextPlayer.partyId = conn.partyId;
         if (conn.guildId && guilds.has(conn.guildId)) {
           const g = guilds.get(conn.guildId)!;
@@ -1596,9 +2816,191 @@ async function startServer(): Promise<void> {
         }
         nextPlayer.inPvp = Boolean(conn.pvpMatchId);
         conn.player = nextPlayer;
+        if (prevMapId !== nextPlayer.mapId) {
+          broadcastToInstance(prevMapId, prevInstanceKey, { type: 'player_left', playerId: conn.id }, conn.id);
+          if (isDungeonMap(prevMapId)) {
+            clearSoloDungeonRunForClient(conn, prevMapId);
+            if (conn.partyId) {
+              cleanupPartyDungeonRunsIfEmpty(parties.get(conn.partyId), prevMapId);
+            }
+          }
+          if (isDungeonMap(nextPlayer.mapId)) {
+            const timerInfo = ensureDungeonTimerForClient(conn, nextPlayer.mapId, Date.now(), {
+              resetSoloOnMapEnter: true,
+            });
+            sendWorldInit(conn, nextPlayer.mapId);
+            if (timerInfo.timer) {
+              sendToClient(conn.ws, {
+                type: 'dungeon_timer_sync',
+                timer: timerInfo.timer,
+                joinedMidRun: timerInfo.joinedMidRun,
+              });
+            }
+          }
+        }
+        if (nextPlayer.isDead && conn.tradeId) {
+          cancelActiveTradeForClient(conn, 'dead', 'ตัวละครเสียชีวิต ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+        }
         if (conn.partyId && parties.has(conn.partyId)) {
           syncPartyToMembers(conn.partyId);
         }
+        return;
+      }
+
+      if (msg.type === 'trade_sync_inventory') {
+        // Freeze server-held inventory snapshot while an active trade escrow is open
+        if (conn.tradeId) return;
+        conn.inventory = sanitizeInventorySyncPayload(msg.inventory);
+        return;
+      }
+
+      if (msg.type === 'trade_request') {
+        const target = clients.get(msg.targetId);
+        const eligible = checkTradeEligibility(conn, target);
+        if (!eligible.ok) {
+          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: eligible.reason });
+          return;
+        }
+        for (const existingInv of pendingInvites.values()) {
+          if (existingInv.kind === 'trade' && existingInv.fromId === conn.id) {
+            if (Date.now() - existingInv.createdAt < 30_000) {
+              sendToClient(conn.ws, {
+                type: 'social_notice',
+                ok: false,
+                text: 'คุณได้ส่งคำขอแลกเปลี่ยนไปแล้ว กรุณารอการตอบรับ',
+              });
+              return;
+            }
+            pendingInvites.delete(existingInv.id);
+          }
+        }
+        const invite: PendingInvite = {
+          id: `tinv_${Date.now()}_${nextSocialSeq++}`,
+          kind: 'trade',
+          fromId: conn.id,
+          fromName: conn.player.name,
+          fromLevel: conn.player.level,
+          createdAt: Date.now(),
+        };
+        pendingInvites.set(invite.id, invite);
+        sendToClient(eligible.cb.ws, { type: 'trade_request_received', invite });
+        sendToClient(conn.ws, {
+          type: 'social_notice',
+          ok: true,
+          text: `ส่งคำขอแลกเปลี่ยนไอเทมไปยัง ${eligible.cb.player!.name} แล้ว`,
+        });
+        return;
+      }
+
+      if (msg.type === 'trade_request_response') {
+        const inv = pendingInvites.get(msg.inviteId);
+        if (!inv || inv.kind !== 'trade' || inv.fromId !== msg.fromId) return;
+        pendingInvites.delete(msg.inviteId);
+        const requester = clients.get(msg.fromId);
+        if (!msg.accept) {
+          if (requester) {
+            sendToClient(requester.ws, {
+              type: 'social_notice',
+              ok: false,
+              text: `${conn.player.name} ปฏิเสธคำขอแลกเปลี่ยน`,
+            });
+          }
+          return;
+        }
+        const eligible = checkTradeEligibility(requester, conn);
+        if (!eligible.ok) {
+          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: eligible.reason });
+          if (requester) {
+            sendToClient(requester.ws, { type: 'social_notice', ok: false, text: eligible.reason });
+          }
+          return;
+        }
+        const sessionId = `tsess_${Date.now()}_${nextTradeSeq++}`;
+        const session: ServerTradeSession = {
+          id: sessionId,
+          partyA: eligible.ca.id,
+          partyB: eligible.cb.id,
+          offerA: createEmptyTradeOfferPayload(),
+          offerB: createEmptyTradeOfferPayload(),
+          confirmedA: false,
+          confirmedB: false,
+          version: 1,
+          executing: false,
+          createdAt: Date.now(),
+        };
+        activeTrades.set(sessionId, session);
+        eligible.ca.tradeId = sessionId;
+        eligible.cb.tradeId = sessionId;
+        syncTradeSession(session);
+        return;
+      }
+
+      if (msg.type === 'trade_update_offer') {
+        if (!conn.tradeId || conn.tradeId !== msg.tradeSessionId) return;
+        const session = activeTrades.get(msg.tradeSessionId);
+        if (!session || session.executing) return;
+        const isA = session.partyA === conn.id;
+        const isB = session.partyB === conn.id;
+        if (!isA && !isB) return;
+        const partner = clients.get(isA ? session.partyB : session.partyA);
+        if (!conn.inventory || !partner?.inventory || !partner.player) {
+          cancelActiveTradeForClient(conn, 'disconnected', 'คู่ค้าขาดการเชื่อมต่อ ระบบยกเลิกการเทรดแล้ว');
+          return;
+        }
+        const check = validateTradeOfferAgainstInventories(conn.inventory, partner.inventory, msg.offer);
+        if (!check.ok) {
+          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: check.reason });
+          syncTradeSession(session);
+          return;
+        }
+        if (isA) {
+          session.offerA = check.offer;
+        } else {
+          session.offerB = check.offer;
+        }
+        // Anti-scam: any offer modification resets BOTH confirmations & bumps version
+        session.confirmedA = false;
+        session.confirmedB = false;
+        session.version += 1;
+        syncTradeSession(session);
+        return;
+      }
+
+      if (msg.type === 'trade_confirm') {
+        if (!conn.tradeId || conn.tradeId !== msg.tradeSessionId) return;
+        const session = activeTrades.get(msg.tradeSessionId);
+        if (!session || session.executing) return;
+        const isA = session.partyA === conn.id;
+        const isB = session.partyB === conn.id;
+        if (!isA && !isB) return;
+        if (msg.version !== session.version) {
+          sendToClient(conn.ws, {
+            type: 'social_notice',
+            ok: false,
+            text: 'รายการแลกเปลี่ยนมีการเปลี่ยนแปลง กรุณาตรวจสอบและกดยืนยันใหม่อีกครั้ง',
+          });
+          syncTradeSession(session);
+          return;
+        }
+        if (isA) {
+          session.confirmedA = Boolean(msg.confirm);
+        } else {
+          session.confirmedB = Boolean(msg.confirm);
+        }
+        syncTradeSession(session);
+        if (session.confirmedA && session.confirmedB) {
+          executeAtomicTrade(session);
+        }
+        return;
+      }
+
+      if (msg.type === 'trade_cancel') {
+        if (!conn.tradeId || conn.tradeId !== msg.tradeSessionId) return;
+        cancelActiveTradeForClient(
+          conn,
+          'cancelled',
+          `${conn.player.name} ยกเลิกการแลกเปลี่ยนแล้ว`,
+        );
         return;
       }
 
@@ -1608,8 +3010,13 @@ async function startServer(): Promise<void> {
           sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' });
           return;
         }
-        if (target.partyId) {
+        if (target.partyId && parties.has(target.partyId)) {
           sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} อยู่ในปาร์ตี้อื่นแล้ว` });
+          return;
+        }
+        const senderParty = conn.partyId ? parties.get(conn.partyId) : undefined;
+        if (senderParty && senderParty.members.length >= PARTY_MAX_MEMBERS) {
+          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `ปาร์ตี้เต็มแล้ว (สูงสุด ${PARTY_MAX_MEMBERS} คน)` });
           return;
         }
         const invite: PendingInvite = {
@@ -1643,20 +3050,65 @@ async function startServer(): Promise<void> {
         }
         if (conn.partyId) removePlayerFromParty(conn, 'leave');
         let party = inviter.partyId ? parties.get(inviter.partyId) : undefined;
+        if (party && party.members.length >= PARTY_MAX_MEMBERS && !party.members.some((m) => m.id === conn.id)) {
+          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `ปาร์ตี้เต็มแล้ว (สูงสุด ${PARTY_MAX_MEMBERS} คน)` });
+          sendToClient(inviter.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ไม่สามารถเข้าร่วมได้ เพราะปาร์ตี้เต็ม ${PARTY_MAX_MEMBERS} คนแล้ว` });
+          return;
+        }
         if (!party) {
           const partyId = `party_${Date.now()}_${nextSocialSeq++}`;
-          party = { id: partyId, leaderId: inviter.id, memberIds: [inviter.id] };
+          const now = Date.now();
+          hydrateSoloDungeonRunsForClient(inviter, now);
+          hydrateSoloDungeonRunsForClient(conn, now);
+          const carriedRuns: Record<string, ServerDungeonRun> = {};
+          const mergeActiveRun = (runs?: Record<string, ServerDungeonRun>) => {
+            if (!runs) return;
+            for (const [mId, run] of Object.entries(runs)) {
+              if (now >= run.endsAt) continue;
+              const cur = carriedRuns[mId];
+              if (!cur || run.endsAt < cur.endsAt) {
+                carriedRuns[mId] = { ...run };
+              }
+            }
+          };
+          mergeActiveRun(inviter.soloDungeonRuns);
+          mergeActiveRun(conn.soloDungeonRuns);
+          party = {
+            id: partyId,
+            leaderId: inviter.id,
+            members: [buildPartyMemberSnapshot(inviter)],
+            memberIds: [inviter.id],
+            lootFairQueue: [],
+            dungeonRuns: carriedRuns,
+          };
           parties.set(partyId, party);
           inviter.partyId = partyId;
           if (inviter.player) inviter.player.partyId = partyId;
         }
-        if (!party.memberIds.includes(conn.id)) {
-          party.memberIds.push(conn.id);
+        if (!party.members.some((m) => m.id === conn.id)) {
+          party.members.push(buildPartyMemberSnapshot(conn));
         }
         conn.partyId = party.id;
         conn.player.partyId = party.id;
+        refreshPartyMemberIds(party);
         syncPartyToMembers(party.id);
-        emitSystemChat(`[ปาร์ตี้] ${conn.player.name} เข้าร่วมปาร์ตี้กับ ${inviter.player.name} แล้ว!`);
+        if (isDungeonMap(conn.player.mapId)) {
+          const runInfo = ensureDungeonTimerForClient(conn, conn.player.mapId, Date.now(), {
+            resetSoloOnMapEnter: false,
+          });
+          sendWorldInit(conn, conn.player.mapId);
+          if (runInfo.timer) {
+            sendToClient(conn.ws, {
+              type: 'dungeon_timer_sync',
+              timer: runInfo.timer,
+              joinedMidRun: runInfo.joinedMidRun,
+            });
+          }
+          if (inviter.player.mapId === conn.player.mapId) {
+            sendWorldInit(inviter, inviter.player.mapId);
+          }
+        }
+        emitSystemChat(`[ปาร์ตี้] ${conn.player.name} เข้าร่วมปาร์ตี้กับ ${inviter.player.name} แล้ว! (${party.members.length}/${PARTY_MAX_MEMBERS})`);
         return;
       }
 
@@ -1668,9 +3120,9 @@ async function startServer(): Promise<void> {
       if (msg.type === 'party_kick') {
         const party = conn.partyId ? parties.get(conn.partyId) : undefined;
         if (!party || party.leaderId !== conn.id) return;
-        const target = clients.get(msg.targetId);
-        if (target && target.partyId === party.id && target.id !== conn.id) {
-          removePlayerFromParty(target, 'kick');
+        const targetMember = party.members.find((m) => m.id === msg.targetId);
+        if (targetMember && targetMember.id !== conn.id) {
+          removePartyMemberById(party.id, targetMember.id, 'kick');
         }
         return;
       }
@@ -1678,12 +3130,23 @@ async function startServer(): Promise<void> {
       if (msg.type === 'party_disband') {
         const party = conn.partyId ? parties.get(conn.partyId) : undefined;
         if (!party || party.leaderId !== conn.id) return;
-        for (const mid of [...party.memberIds]) {
-          const mc = clients.get(mid);
+        const now = Date.now();
+        for (const m of [...party.members]) {
+          const mc = clients.get(m.id);
           if (mc) {
+            const mcMapId = mc.player?.mapId ?? m.mapId;
+            if (mcMapId && isDungeonMap(mcMapId)) {
+              const activeRun = party.dungeonRuns[mcMapId];
+              if (activeRun && now < activeRun.endsAt) {
+                saveSoloDungeonRunForClient(mc, mcMapId, activeRun, now);
+              }
+            }
             mc.partyId = undefined;
             if (mc.player) mc.player.partyId = undefined;
             sendToClient(mc.ws, { type: 'party_sync', party: null });
+            if (mc.player && isDungeonMap(mc.player.mapId)) {
+              sendWorldInit(mc, mc.player.mapId);
+            }
           }
         }
         parties.delete(party.id);
@@ -1733,14 +3196,18 @@ async function startServer(): Promise<void> {
           id: guildId,
           name: cleanGuildName,
           leaderId: conn.id,
+          ...(conn.accountUid ? { leaderUid: conn.accountUid } : {}),
           leaderName: conn.player.name,
           createdAt: Date.now(),
           level: 1,
           points: 0,
           totalPoints: 0,
+          pendingInviteUids: [],
           members: [
             {
               id: conn.id,
+              ...(conn.accountUid ? { uid: conn.accountUid } : {}),
+              ...(conn.slotId ? { slotId: conn.slotId } : {}),
               name: conn.player.name,
               level: conn.player.level,
               characterClass: conn.player.characterClass,
@@ -1774,37 +3241,70 @@ async function startServer(): Promise<void> {
         let existing = guilds.get(msg.guild.id) || findGuildByNormalizedName(cleanGuildName);
         if (!existing) {
           const isSelfLeader =
+            (Boolean(conn.accountUid) && msg.guild.leaderUid === conn.accountUid) ||
             msg.guild.leaderId === 'local' ||
             msg.guild.leaderId === conn.id ||
             msg.guild.leaderName === conn.player.name;
           const sanitizedMembers = (Array.isArray(msg.guild.members) ? msg.guild.members : [])
             .slice(0, MAX_GUILD_MEMBERS)
             .map((m) => {
-              const isSelf = m.id === 'local' || m.id === conn.id || m.name === conn.player!.name;
+              const isSelf =
+                (Boolean(conn.accountUid) &&
+                  m.uid === conn.accountUid &&
+                  (!conn.slotId || !m.slotId || m.slotId === conn.slotId)) ||
+                m.id === 'local' ||
+                m.id === conn.id ||
+                m.name === conn.player!.name;
               const safeRole: GuildRole =
                 m.role === 'leader' || m.role === 'vice_leader' ? m.role : 'member';
               return {
                 ...m,
                 id: isSelf ? conn.id : m.id,
+                ...(isSelf && conn.accountUid ? { uid: conn.accountUid } : m.uid ? { uid: m.uid } : {}),
+                ...(isSelf && conn.slotId ? { slotId: conn.slotId } : m.slotId ? { slotId: m.slotId } : {}),
                 role: isSelf && isSelfLeader ? ('leader' as GuildRole) : safeRole,
                 contributedPoints: Math.max(0, Math.floor(m.contributedPoints ?? 0)),
               };
             });
           const initPts = Math.max(0, Math.floor(msg.guild.points ?? 0));
+          const resolvedLeaderUid =
+            (typeof msg.guild.leaderUid === 'string' && msg.guild.leaderUid) ||
+            sanitizedMembers.find((m) => m.role === 'leader')?.uid ||
+            (isSelfLeader ? conn.accountUid : undefined);
+          const pendingInviteUids = Array.isArray(msg.guild.pendingInviteUids)
+            ? Array.from(
+                new Set(
+                  msg.guild.pendingInviteUids.filter(
+                    (u) => typeof u === 'string' && /^[-a-zA-Z0-9_]{1,128}$/.test(u),
+                  ),
+                ),
+              ).slice(0, MAX_GUILD_MEMBERS)
+            : [];
           existing = {
             id: msg.guild.id || `guild_${Date.now()}_${nextSocialSeq++}`,
             name: cleanGuildName,
             leaderId: isSelfLeader ? conn.id : msg.guild.leaderId,
+            ...(resolvedLeaderUid ? { leaderUid: resolvedLeaderUid } : {}),
             leaderName: msg.guild.leaderName || conn.player.name,
             createdAt: msg.guild.createdAt || Date.now(),
             level: clampGuildLevel(msg.guild.level),
             points: initPts,
             totalPoints: Math.max(initPts, Math.floor(msg.guild.totalPoints ?? initPts)),
+            pendingInviteUids,
             members: sanitizedMembers,
           };
-          if (!existing.members.some((m) => m.id === conn.id) && existing.members.length < MAX_GUILD_MEMBERS) {
+          if (
+            !existing.members.some(
+              (m) =>
+                m.id === conn.id ||
+                (conn.accountUid && m.uid === conn.accountUid && (!conn.slotId || !m.slotId || m.slotId === conn.slotId)),
+            ) &&
+            existing.members.length < MAX_GUILD_MEMBERS
+          ) {
             existing.members.push({
               id: conn.id,
+              ...(conn.accountUid ? { uid: conn.accountUid } : {}),
+              ...(conn.slotId ? { slotId: conn.slotId } : {}),
               name: conn.player.name,
               level: conn.player.level,
               characterClass: conn.player.characterClass,
@@ -1819,7 +3319,14 @@ async function startServer(): Promise<void> {
           return;
         }
 
-        const matched = existing.members.find((m) => m.id === conn.id || m.name === conn.player!.name);
+        const matched = existing.members.find(
+          (m) =>
+            (conn.accountUid &&
+              m.uid === conn.accountUid &&
+              (!conn.slotId || !m.slotId || m.slotId === conn.slotId)) ||
+            m.id === conn.id ||
+            m.name === conn.player!.name,
+        );
         if (!matched) {
           conn.guildId = undefined;
           conn.player.guildId = undefined;
@@ -1834,8 +3341,15 @@ async function startServer(): Promise<void> {
           return;
         }
         matched.id = conn.id;
-        if (matched.role === 'leader' || existing.leaderName === conn.player.name) {
+        if (conn.accountUid) matched.uid = conn.accountUid;
+        if (conn.slotId) matched.slotId = conn.slotId;
+        if (
+          matched.role === 'leader' ||
+          (conn.accountUid && existing.leaderUid === conn.accountUid) ||
+          existing.leaderName === conn.player.name
+        ) {
           existing.leaderId = conn.id;
+          if (conn.accountUid) existing.leaderUid = conn.accountUid;
           matched.role = 'leader';
         }
         if (
@@ -1883,9 +3397,16 @@ async function startServer(): Promise<void> {
           sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' });
           return;
         }
-        if (target.guildId && guilds.has(target.guildId)) {
+        if ((target.guildId && guilds.has(target.guildId)) || Boolean(target.player.guildName)) {
           sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} มีกิลด์สังกัดอยู่แล้ว` });
           return;
+        }
+        if (target.accountUid) {
+          const prevPending = guild.pendingInviteUids ?? [];
+          if (!prevPending.includes(target.accountUid)) {
+            guild.pendingInviteUids = [...prevPending, target.accountUid].slice(-MAX_GUILD_MEMBERS);
+            syncGuildToMembers(guild.id);
+          }
         }
         const invite: PendingInvite = {
           id: `ginv_${Date.now()}_${nextSocialSeq++}`,
@@ -1908,18 +3429,28 @@ async function startServer(): Promise<void> {
         if (!inv || inv.kind !== 'guild') return;
         pendingInvites.delete(msg.inviteId);
         const inviter = clients.get(msg.fromId);
+        const guild = guilds.get(msg.guildId);
         if (!msg.accept) {
+          if (guild && conn.accountUid && guild.pendingInviteUids?.includes(conn.accountUid)) {
+            guild.pendingInviteUids = guild.pendingInviteUids.filter((u) => u !== conn.accountUid);
+            syncGuildToMembers(guild.id);
+          }
           if (inviter) {
             sendToClient(inviter.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำเชิญเข้ากิล` });
           }
           return;
         }
-        const guild = guilds.get(msg.guildId);
         if (!guild) {
           sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'กิลด์นี้ถูกยุบไปแล้ว' });
           return;
         }
-        if (!guild.members.some((m) => m.id === conn.id)) {
+        if (
+          !guild.members.some(
+            (m) =>
+              m.id === conn.id ||
+              (conn.accountUid && m.uid === conn.accountUid && (!conn.slotId || !m.slotId || m.slotId === conn.slotId)),
+          )
+        ) {
           if (guild.members.length >= MAX_GUILD_MEMBERS) {
             sendToClient(conn.ws, {
               type: 'social_notice',
@@ -1937,6 +3468,8 @@ async function startServer(): Promise<void> {
           }
           guild.members.push({
             id: conn.id,
+            ...(conn.accountUid ? { uid: conn.accountUid } : {}),
+            ...(conn.slotId ? { slotId: conn.slotId } : {}),
             name: conn.player.name,
             level: conn.player.level,
             characterClass: conn.player.characterClass,
@@ -1944,6 +3477,9 @@ async function startServer(): Promise<void> {
             online: true,
             contributedPoints: 0,
           });
+        }
+        if (conn.accountUid && guild.pendingInviteUids?.includes(conn.accountUid)) {
+          guild.pendingInviteUids = guild.pendingInviteUids.filter((u) => u !== conn.accountUid);
         }
         conn.guildId = guild.id;
         conn.player.guildId = guild.id;
@@ -2194,6 +3730,12 @@ async function startServer(): Promise<void> {
           sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่สามารถเริ่ม PVP ได้ในขณะนี้' });
           return;
         }
+        if (challenger.tradeId) {
+          cancelActiveTradeForClient(challenger, 'pvp', 'มีการเริ่มประลอง PVP ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+        }
+        if (conn.tradeId) {
+          cancelActiveTradeForClient(conn, 'pvp', 'มีการเริ่มประลอง PVP ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+        }
         const now = Date.now();
         const matchId = `pvpm_${now}_${nextSocialSeq++}`;
         const match: ServerPvpMatch = {
@@ -2256,8 +3798,9 @@ async function startServer(): Promise<void> {
       if (msg.type === 'player_action') {
         const action = typeof msg.action === 'string' ? msg.action.slice(0, 24) : '';
         if (!action) return;
-        broadcastToMap(
+        broadcastToInstance(
           conn.player.mapId,
+          getClientInstanceKey(conn, conn.player.mapId),
           {
             type: 'player_event',
             playerId: conn.id,
@@ -2300,8 +3843,9 @@ async function startServer(): Promise<void> {
           typeof msg.tintHex === 'number' && Number.isFinite(msg.tintHex)
             ? Math.max(0, Math.min(0xffffff, Math.floor(msg.tintHex)))
             : 0x7ef9ff;
-        broadcastToMap(
+        broadcastToInstance(
           inst.mapData.mapId,
+          getClientInstanceKey(conn, inst.mapData.mapId),
           {
             type: 'crystal_hit',
             mapId: inst.mapData.mapId,
@@ -2417,6 +3961,41 @@ async function startServer(): Promise<void> {
           m.stateTimer = m.stats.isBoss ? 0.14 : 0.24;
         }
 
+        let partyShared = false;
+        if (killed && conn.partyId) {
+          const party = parties.get(conn.partyId);
+          if (party) {
+            const sameMapMembers = party.memberIds
+              .map((mid) => clients.get(mid))
+              .filter(
+                (mc): mc is ClientConn =>
+                  Boolean(mc && mc.player && mc.player.mapId === inst.mapData.mapId),
+              );
+            if (sameMapMembers.length > 0) {
+              partyShared = true;
+              const baseXp = Math.max(1, m.stats.xpReward);
+              const totalPartyXp = Math.round(baseXp * 1.2);
+              const sharedXp = Math.max(1, Math.round(totalPartyXp / sameMapMembers.length));
+              for (const memberConn of sameMapMembers) {
+                sendToClient(memberConn.ws, {
+                  type: 'party_exp_gain',
+                  mapId: inst.mapData.mapId,
+                  monsterId: m.id,
+                  monsterName: m.stats.name,
+                  monsterLevel: m.stats.level,
+                  isBoss: Boolean(m.stats.isBoss),
+                  killerId: conn.id,
+                  killerName: conn.player.name,
+                  baseXp,
+                  bonusPct: 20,
+                  sharedXp,
+                  partySize: sameMapMembers.length,
+                });
+              }
+            }
+          }
+        }
+
         broadcastToMap(inst.mapData.mapId, {
           type: 'monster_hit_ack',
           mapId: inst.mapData.mapId,
@@ -2428,6 +4007,7 @@ async function startServer(): Promise<void> {
           maxHp: m.maxHp,
           killed,
           xpReward: killed ? m.stats.xpReward : undefined,
+          ...(partyShared ? { partyShared: true } : {}),
         });
         return;
       }
@@ -2437,10 +4017,76 @@ async function startServer(): Promise<void> {
         if (!inst) return;
         const drop = inst.drops.get(msg.dropId);
         if (!drop) return;
+        const dropInstanceKey = inst.dropInstances.get(drop.id) ?? 'public';
+        const myInstanceKey = getClientInstanceKey(conn, inst.mapData.mapId);
+        if (isDungeonMap(inst.mapData.mapId) && dropInstanceKey !== myInstanceKey) return;
         const dist = Math.hypot(drop.x - conn.player.x, drop.z - conn.player.z);
         if (dist > 6.5) return;
         inst.drops.delete(msg.dropId);
-        broadcastToMap(inst.mapData.mapId, {
+        inst.dropInstances.delete(msg.dropId);
+
+        const party = conn.partyId ? parties.get(conn.partyId) : undefined;
+        const eligiblePartyMembers = party
+          ? party.members
+              .filter((m) => m.online)
+              .map((m) => clients.get(m.id))
+              .filter(
+                (mc): mc is ClientConn =>
+                  Boolean(
+                    mc &&
+                      mc.player &&
+                      mc.player.mapId === inst.mapData.mapId &&
+                      (!isDungeonMap(inst.mapData.mapId) ||
+                        getClientInstanceKey(mc, inst.mapData.mapId) === myInstanceKey),
+                  ),
+              )
+          : [];
+
+        if (party && eligiblePartyMembers.length >= 2) {
+          const eligibleIds = eligiblePartyMembers.map((mc) => mc.id);
+          if (drop.kind === 'gold' && drop.amount >= eligiblePartyMembers.length) {
+            const baseShare = Math.floor(drop.amount / eligiblePartyMembers.length);
+            const remainder = drop.amount % eligiblePartyMembers.length;
+            const bonusWinnerId =
+              remainder > 0 ? pickFairPartyLootWinner(party, eligibleIds) : null;
+            broadcastToInstance(inst.mapData.mapId, dropInstanceKey, {
+              type: 'drop_removed',
+              mapId: inst.mapData.mapId,
+              dropId: drop.id,
+              partyShared: true,
+              goldSplit: true,
+              pickerName: conn.player.name,
+            });
+            for (const mc of eligiblePartyMembers) {
+              const amount = baseShare + (mc.id === bonusWinnerId ? remainder : 0);
+              sendToClient(mc.ws, {
+                type: 'party_gold_share',
+                mapId: inst.mapData.mapId,
+                dropId: drop.id,
+                pickerName: conn.player.name,
+                amount,
+                totalAmount: drop.amount,
+                partySize: eligiblePartyMembers.length,
+              });
+            }
+            return;
+          }
+
+          const winnerId = pickFairPartyLootWinner(party, eligibleIds);
+          const winnerConn = clients.get(winnerId);
+          broadcastToInstance(inst.mapData.mapId, dropInstanceKey, {
+            type: 'drop_removed',
+            mapId: inst.mapData.mapId,
+            dropId: drop.id,
+            claimedById: winnerId,
+            partyShared: true,
+            winnerName: winnerConn?.player?.name ?? conn.player.name,
+            pickerName: conn.player.name,
+          });
+          return;
+        }
+
+        broadcastToInstance(inst.mapData.mapId, dropInstanceKey, {
           type: 'drop_removed',
           mapId: inst.mapData.mapId,
           dropId: drop.id,
@@ -2478,8 +4124,14 @@ async function startServer(): Promise<void> {
       }
     });
 
-    ws.on('close', () => {
+    const cleanupConnection = () => {
+      if (!clients.has(connId)) return;
       const prevPlayer = conn.player;
+      if (conn.tradeId) {
+        cancelActiveTradeForClient(conn, 'disconnected', 'คู่ค้าออกจากเกม ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+      } else {
+        purgePendingTradeInvitesForClient(conn.id);
+      }
       if (conn.pvpMatchId) {
         const match = pvpMatches.get(conn.pvpMatchId);
         if (match) {
@@ -2487,8 +4139,9 @@ async function startServer(): Promise<void> {
           endPvpMatch(match.id, winnerId, 'disconnect');
         }
       }
+      const prevInstanceKey = prevPlayer ? getClientInstanceKey(conn, prevPlayer.mapId) : 'public';
       if (conn.partyId) {
-        removePlayerFromParty(conn, 'disconnect');
+        markPlayerOfflineInParty(conn);
       }
       if (conn.guildId) {
         const gId = conn.guildId;
@@ -2499,9 +4152,64 @@ async function startServer(): Promise<void> {
         clients.delete(connId);
       }
       if (prevPlayer) {
-        broadcastToMap(prevPlayer.mapId, { type: 'player_left', playerId: connId });
+        broadcastToInstance(prevPlayer.mapId, prevInstanceKey, { type: 'player_left', playerId: connId });
       }
-    });
+    };
+
+    ws.on('close', cleanupConnection);
+    ws.on('error', cleanupConnection);
+  });
+
+  // Heartbeat sweep: terminate dead/abruptly closed sockets so party members auto-leave promptly
+  const heartbeatInterval = setInterval(() => {
+    const now = Date.now();
+    for (const c of Array.from(clients.values())) {
+      if (!c.isAlive || now - c.lastSeenAt > 20_000 || c.ws.readyState >= WebSocket.CLOSING) {
+        const prevPlayer = c.player;
+        if (c.tradeId) {
+          cancelActiveTradeForClient(c, 'disconnected', 'คู่ค้าขาดการเชื่อมต่อ ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+        } else {
+          purgePendingTradeInvitesForClient(c.id);
+        }
+        if (c.pvpMatchId) {
+          const match = pvpMatches.get(c.pvpMatchId);
+          if (match) {
+            const winnerId = match.playerA === c.id ? match.playerB : match.playerA;
+            endPvpMatch(match.id, winnerId, 'disconnect');
+          }
+        }
+        const prevInstanceKey = prevPlayer ? getClientInstanceKey(c, prevPlayer.mapId) : 'public';
+        if (c.partyId) {
+          markPlayerOfflineInParty(c);
+        }
+        if (c.guildId) {
+          const gId = c.guildId;
+          c.guildId = undefined;
+          clients.delete(c.id);
+          syncGuildToMembers(gId);
+        } else {
+          clients.delete(c.id);
+        }
+        if (prevPlayer) {
+          broadcastToInstance(prevPlayer.mapId, prevInstanceKey, { type: 'player_left', playerId: c.id });
+        }
+        try {
+          c.ws.terminate();
+        } catch {
+          // ignore termination error
+        }
+        continue;
+      }
+      c.isAlive = false;
+      try {
+        c.ws.ping();
+      } catch {
+        // will be swept on next tick
+      }
+    }
+  }, 8_000);
+  server.on('close', () => {
+    clearInterval(heartbeatInterval);
   });
 
   setInterval(stepServerWorld, SIM_DT_MS);

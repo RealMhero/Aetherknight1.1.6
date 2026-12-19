@@ -21,6 +21,7 @@ import {
   type AllocatedStats,
   ARMOR_SET_DEFS,
   type ArmorSetTier,
+  CLASS_STAT_RECOMMENDATIONS,
   computePlayerStats,
   DEFAULT_ALLOCATED_STATS,
   type EquippedGearMap,
@@ -39,7 +40,7 @@ import {
 import type { SkillKitId, SkillSlot } from '../../game/skills';
 import type { CharacterClass } from '../../game/mapData';
 import { getSkillsForClassAndForm } from '../../game/skillConfig';
-import { ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL, resolveAssetUrl } from '../../config/assetManifest';
+import { ASSASSIN_CLASS_LOGO_URL, ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL, resolveAssetUrl } from '../../config/assetManifest';
 import { BagItemIcon, SkillIconBadge } from './BagItemIcon';
 import { BowIcon, KnightCrestIcon, OrnateModalFrame } from './OrnateModalFrame';
 import { MonsterPortrait3DIcon } from './StatusBars';
@@ -107,6 +108,24 @@ const SKILL_KIT_DETAILS: Record<
       { slot: 4, name: 'มหาพิบัติแห่งดาราจักรนิรันดร์', desc: 'ปลดปล่อยมหาพายุโนวาดาราจักรทำลายล้างรอบทิศ 360°' },
     ],
   },
+  normal_dagger: {
+    label: 'วิถีสังหารกริชคู่ (Dual Daggers)',
+    skills: [
+      { slot: 1, name: 'เงาแทงสังหาร', desc: 'พุ่งระยะสั้น 0.18 วิ แทงกริชสลับซ้าย-ขวา 2 จังหวะ พร้อมควันเงาเทาและประกายแดง' },
+      { slot: 2, name: 'ก้าวพริบตาโลหิต', desc: 'พุ่งตัวเร็วทะลุร่างศัตรู ทิ้งร่างเงาหลัง 2 ร่าง พร้อมเสียงคมลมตัดผ่าน' },
+      { slot: 3, name: 'เขี้ยวเงาไขว้สังหาร', desc: 'หมุนตัวกลางอากาศฟันไขว้รูปตัว X เกิดเสี้ยวแสงเงาดำขอบแดง ทำให้ศัตรูชะงัก' },
+      { slot: 4, name: 'มายาพรางสังหาร', desc: 'ถอยหลบฉากทิ้งร่างเงาหลอก 1 ร่าง แล้วพุ่งสวนแทงด้านหลังพร้อมควันดำ' },
+    ],
+  },
+  seraph_dagger: {
+    label: 'ร่างเงาหมาป่าทมิฬ (Wolf Shadow Form)',
+    skills: [
+      { slot: 1, name: 'ฉีกกระชากเงานรก', desc: 'พุ่งตะปบระยะประชิด ทิ้งรอยกรงเล็บซ้อน 3 เส้น พร้อมทำให้ศัตรูชะงักชั่วครู่' },
+      { slot: 2, name: 'ขย้ำเงาหมาป่า', desc: 'กระโจนระยะกลางทิ้งร่างเงาหมาป่า 2–3 ร่าง แล้วฟาดกรงเล็บคู่ล็อคเป้ากระแทกพื้น' },
+      { slot: 3, name: 'วังวนกรงเล็บโลหิต', desc: 'หมุนตัวฟาดกรงเล็บเกิดพายุเกลียวเลือด-เงามืด ดึงดูดศัตรูรอบข้างเข้าสู่ศูนย์กลาง' },
+      { slot: 4, name: 'เสียงคำรามเฟนเรียร์', desc: 'ปลดปล่อยคลื่นคำรามหมาป่าทมิฬพร้อมสายฟ้าแดง เพิ่มพลังโจมตีและความเร็วชั่วคราว' },
+    ],
+  },
 };
 
 const TIER_BADGE_TEXT: Record<ArmorSetTier, string> = {
@@ -128,7 +147,8 @@ const LEVEL_MILESTONES: ReadonlyArray<{
   { level: 20, title: 'ปลดล็อกชุด Set Lv.20', detail: 'ชุดองครักษ์ราชันย์ +280 HP · ATK x1.26 · +28 DEF' },
   { level: 30, title: 'ปลดล็อกชุด Set Lv.30', detail: 'ชุดขุนพลปีกแสง +440 HP · ATK x1.38 · +42 DEF' },
   { level: 40, title: 'ปลดล็อกชุด Set Lv.40', detail: 'ชุดมหาอัศวินสวรรค์ +660 HP · ATK x1.54 · +62 DEF' },
-  { level: 50, title: 'ปลดล็อกชุด Set Lv.50 (MAX)', detail: 'ชุดเทพเซราฟิมนิรันดร์ +950 HP · ATK x1.74 · +88 DEF' },
+  { level: 50, title: 'ปลดล็อกชุด Set Lv.50', detail: 'ชุดเทพเซราฟิมนิรันดร์ +950 HP · ATK x1.74 · +88 DEF' },
+  { level: 70, title: 'จุดสูงสุดแห่งอัศวิน (Lv.70 MAX)', detail: 'ปลดล็อกขีดจำกัดระดับสูงสุดของโลกเอเธอร์' },
 ];
 
 export interface CharacterInfoModalProps {
@@ -236,6 +256,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         sword: 'lv1',
         bow: 'lv1',
         orb: 'lv1',
+        dagger: 'lv1',
       };
       const baseNormal = computePlayerStats(playerLevel, playerExp, false, false, weaponMode, 'lv1', bareGear);
       const current = computePlayerStats(
@@ -249,6 +270,8 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         inventory.gearUpgradeLevels,
         allocatedStats,
         inventory.gearSpecialOptions,
+        inventory.gearItems,
+        inventory.equippedGearIds,
       );
       const divinePreview = computePlayerStats(
         playerLevel,
@@ -261,6 +284,8 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         inventory.gearUpgradeLevels,
         allocatedStats,
         inventory.gearSpecialOptions,
+        inventory.gearItems,
+        inventory.equippedGearIds,
       );
       const nextLv = isMaxLevel
         ? current
@@ -275,6 +300,8 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
             inventory.gearUpgradeLevels,
             allocatedStats,
             inventory.gearSpecialOptions,
+            inventory.gearItems,
+            inventory.equippedGearIds,
           );
 
       return {
@@ -297,6 +324,8 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
       equippedGear,
       inventory.gearUpgradeLevels,
       inventory.gearSpecialOptions,
+      inventory.gearItems,
+      inventory.equippedGearIds,
       allocatedStats,
       isMaxLevel,
     ]);
@@ -343,7 +372,9 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
               ? characterClass === 'elf'
               : slot === 'orb'
                 ? characterClass === 'mage'
-                : true,
+                : slot === 'dagger'
+                  ? characterClass === 'assassin'
+                  : true,
         ),
       [characterClass],
     );
@@ -368,12 +399,12 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         aria-modal="true"
         aria-labelledby="character-info-heading"
       >
-        <div className="w-[min(95vw,700px)] max-h-[92dvh]" onPointerDown={(e) => e.stopPropagation()}>
+        <div className="w-[min(96vw,900px)] max-h-[94dvh]" onPointerDown={(e) => e.stopPropagation()}>
           <OrnateModalFrame
             title="ข้อมูลตัวละคร"
             headingId="character-info-heading"
             onClose={onClose}
-            bodyClassName="max-h-[70dvh] overflow-y-auto"
+            bodyClassName="max-h-[78dvh] overflow-y-auto"
           >
             <div className="space-y-3 px-1.5 py-1.5 text-xs text-amber-100">
               {/* Top Character Identity Summary */}
@@ -385,9 +416,19 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                         ? MAGE_CLASS_LOGO_URL
                         : characterClass === 'elf'
                           ? ELF_CLASS_LOGO_URL
-                          : KNIGHT_CLASS_LOGO_URL
+                          : characterClass === 'assassin'
+                            ? ASSASSIN_CLASS_LOGO_URL
+                            : KNIGHT_CLASS_LOGO_URL
                     }
-                    alt={characterClass === 'mage' ? 'Mage' : characterClass === 'elf' ? 'Elf' : 'Knight'}
+                    alt={
+                      characterClass === 'mage'
+                        ? 'Mage'
+                        : characterClass === 'elf'
+                          ? 'Elf'
+                          : characterClass === 'assassin'
+                            ? 'Assassin'
+                            : 'Knight'
+                    }
                     referrerPolicy="no-referrer"
                     draggable={false}
                     className="h-10 w-10 shrink-0 object-contain drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
@@ -423,13 +464,27 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                           ? 'Arcane Mage'
                           : characterClass === 'elf'
                             ? 'Elf Archer'
-                            : 'Royal Knight'}
+                            : characterClass === 'assassin'
+                              ? 'Shadow Assassin'
+                              : 'Royal Knight'}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>{isDivine ? 'ร่างเซราฟิม (Divine)' : 'ร่างปกติ'}</span>
+                      <span>
+                        {isDivine
+                          ? characterClass === 'assassin'
+                            ? 'ร่างเงาหมาป่าทมิฬ (Wolf Shadow)'
+                            : 'ร่างเซราฟิม (Divine)'
+                          : 'ร่างปกติ'}
+                      </span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {characterClass === 'mage' ? 'คฑาเวท' : characterClass === 'elf' ? 'ธนู' : 'ดาบคู่'}
+                        {characterClass === 'mage'
+                          ? 'คฑาเวท'
+                          : characterClass === 'elf'
+                            ? 'ธนู'
+                            : characterClass === 'assassin'
+                              ? 'กริชคู่'
+                              : 'ดาบคู่'}
                       </span>
                     </div>
                   </div>
@@ -527,11 +582,19 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                               <Sparkles className="h-3.5 w-3.5 text-purple-300" aria-hidden="true" />
                             ) : weaponMode === 'bow' ? (
                               <BowIcon className="h-3.5 w-3.5 text-sky-300" />
+                            ) : weaponMode === 'dagger' ? (
+                              <Swords className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
                             ) : (
                               <Swords className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
                             )}
                             <span>
-                              {weaponMode === 'orb' ? 'คฑาเวท' : weaponMode === 'bow' ? 'ธนู' : 'ดาบคู่'}
+                              {weaponMode === 'orb'
+                                ? 'คฑาเวท'
+                                : weaponMode === 'bow'
+                                  ? 'ธนู'
+                                  : weaponMode === 'dagger'
+                                    ? 'กริชคู่'
+                                    : 'ดาบคู่'}
                             </span>
                           </span>
                         </div>
@@ -818,6 +881,47 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                         );
                       })}
                     </div>
+
+                    {/* Class Stat Recommendation Card */}
+                    {(() => {
+                      const rec = CLASS_STAT_RECOMMENDATIONS[characterClass];
+                      const traitColor = (v: 'สูงมาก' | 'สูง' | 'กลาง' | 'น้อย') =>
+                        v === 'สูงมาก'
+                          ? 'text-rose-300'
+                          : v === 'สูง'
+                            ? 'text-emerald-300'
+                            : v === 'กลาง'
+                              ? 'text-sky-300'
+                              : 'text-amber-200/70';
+                      return (
+                        <div className="mt-2.5 rounded-md border border-sky-400/30 bg-stone-900/75 px-2.5 py-2 text-[10.5px]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-extrabold text-sky-200">
+                              คำแนะนำการอัพสเตตัส · {rec.nameTh}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold">
+                              <span>
+                                HP <strong className={traitColor(rec.traitHp)}>{rec.traitHp}</strong>
+                              </span>
+                              <span>
+                                DEF <strong className={traitColor(rec.traitDef)}>{rec.traitDef}</strong>
+                              </span>
+                              <span>
+                                DMG <strong className={traitColor(rec.traitDmg)}>{rec.traitDmg}</strong>
+                              </span>
+                              <span>
+                                CRIT <strong className={traitColor(rec.traitCrit)}>{rec.traitCrit}</strong>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="mt-1 text-[10px] text-amber-100/85">
+                            <strong className="text-amber-200">สายหลัก:</strong> {rec.primaryStats} ·{' '}
+                            <strong className="text-amber-200">สายรอง:</strong> {rec.secondaryStats}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-sky-100/80">{rec.allocationTipTh}</div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Live HP Gauge */}
@@ -912,7 +1016,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                           {statBreakdown.bonusCritPct.toFixed(1)}%
                         </span>
                         <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
-                          {isMaxLevel ? 'MAX' : '+0.7%'}
+                          {isMaxLevel ? 'MAX' : '+0.2%'}
                         </span>
                       </div>
 
@@ -923,7 +1027,11 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                           {statBreakdown.current.critMultiplier.toFixed(2)})
                         </span>
                         <span className="col-span-5 text-right text-[10px] text-amber-100/75">
-                          {isDivine ? 'โบนัสเซราฟิมทำงานอยู่' : `กด R แปลงร่างเป็น x1.78 (${statBreakdown.divinePreview.atk} ATK)`}
+                          {isDivine
+                            ? characterClass === 'assassin'
+                              ? 'โบนัสเงาหมาป่าทมิฬทำงานอยู่'
+                              : 'โบนัสเซราฟิมทำงานอยู่'
+                            : `กด R แปลงร่างเป็น x1.78 (${statBreakdown.divinePreview.atk} ATK)`}
                         </span>
                       </div>
 
@@ -937,13 +1045,25 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-12 items-center gap-1 pt-1">
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
                         <span className="col-span-4 font-bold text-rose-300">ดูดเลือด (Lifesteal)</span>
                         <span className="col-span-3 text-right font-extrabold text-rose-300">
                           {(statBreakdown.current.lifestealPct * 100).toFixed(1)}%
                         </span>
                         <span className="col-span-5 text-right text-[10px] text-amber-100/75">
                           ฟื้น HP อัตโนมัติตามดาเมจที่ทำได้
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 pt-1">
+                        <span className="col-span-4 font-bold text-cyan-200">โบนัสประดับ/ร่างแปลง</span>
+                        <span className="col-span-8 text-right text-[10px] font-bold text-cyan-100/90">
+                          ลดคูลดาวน์สกิล {statBreakdown.current.skillCooldownReductionPct.toFixed(1)}% ·
+                          ลดคูลดาวน์ร่างแปลง {statBreakdown.current.transformCooldownReductionSec.toFixed(1)}s ·
+                          เวลาร่างแปลง +{statBreakdown.current.transformDurationBonusSec.toFixed(0)}s
+                          {(statBreakdown.current.transformAtkBonus > 0 ||
+                            statBreakdown.current.transformDefBonus > 0) &&
+                            ` · ร่างแปลง +${statBreakdown.current.transformAtkBonus} ATK / +${statBreakdown.current.transformDefBonus} DEF`}
                         </span>
                       </div>
                     </div>
@@ -1011,7 +1131,9 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                               ? MAGE_CLASS_LOGO_URL
                               : characterClass === 'elf'
                                 ? ELF_CLASS_LOGO_URL
-                                : KNIGHT_CLASS_LOGO_URL
+                                : characterClass === 'assassin'
+                                  ? ASSASSIN_CLASS_LOGO_URL
+                                  : KNIGHT_CLASS_LOGO_URL
                           }
                           alt=""
                           referrerPolicy="no-referrer"
@@ -1023,10 +1145,12 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                       <span className="text-[10px] font-bold text-amber-200/80">
                         จุดเด่นอาชีพ:{' '}
                         {characterClass === 'mage'
-                          ? 'คฑาเวท (+32% ATK / ตัวบางเลือดน้อย)'
+                          ? 'เลือดน้อย / ป้องกันน้อย / ดาเมจหนัก'
                           : characterClass === 'elf'
-                            ? 'ธนู (+5% ATK / +5% CRIT / สมดุล)'
-                            : 'ดาบคู่ (+32% HP / +40% DEF / ถึกทนทาน)'}
+                            ? 'เลือดกลาง / ป้องกันกลาง / ดาเมจกลาง'
+                            : characterClass === 'assassin'
+                              ? 'เลือดกลาง / ป้องกันน้อย / ดาเมจเบา / คริติคอลเยอะ'
+                              : 'ป้องกันสูง / เลือดเยอะ / ดาเมจกลาง'}
                       </span>
                     </div>
 
@@ -1072,7 +1196,11 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                     <div>
                       <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-sky-200">
                         <Sparkles className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-                        <span>สกิลแปลงร่าง (Transformation Skills — 4 สกิล)</span>
+                        <span>
+                          {characterClass === 'assassin'
+                            ? 'สกิลร่างเงาหมาป่าทมิฬ (Wolf Shadow — 4 สกิล)'
+                            : 'สกิลแปลงร่าง (Transformation Skills — 4 สกิล)'}
+                        </span>
                       </div>
                       <div className="grid gap-1.5 sm:grid-cols-2">
                         {getSkillsForClassAndForm(characterClass, 'seraph').map((sk) => (
@@ -1148,7 +1276,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                         </div>
                       </div>
                       <div className="rounded border border-amber-500/20 bg-stone-900/70 px-2 py-1.5">
-                        <div className="text-[10px] text-amber-200/70">ความคืบหน้าสู่ Lv.50</div>
+                        <div className="text-[10px] text-amber-200/70">ความคืบหน้าสู่ Lv.{MAX_PLAYER_LEVEL}</div>
                         <div className="font-extrabold text-amber-100">
                           {expBreakdown.maxProgressPct.toFixed(1)}%
                         </div>
@@ -1162,7 +1290,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                           <strong className="text-sky-200">{expBreakdown.nextLevelReq.toLocaleString()} EXP</strong>
                         </span>
                         <span>
-                          รวม EXP ทั้งหมดสู่ Lv.50:{' '}
+                          รวม EXP ทั้งหมดสู่ Lv.{MAX_PLAYER_LEVEL}:{' '}
                           <strong className="text-amber-200">{expBreakdown.totalToMax.toLocaleString()} EXP</strong>
                         </span>
                       </div>

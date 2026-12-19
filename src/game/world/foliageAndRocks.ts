@@ -100,7 +100,7 @@ export function buildFoliageAndRocks(
   const isVillage = biome === 'village';
   const isDeadForest = biome === 'ghost_wasteland';
   const isCave = biome === 'demon_cave';
-  const isPharaohTemple = biome === 'pharaoh_temple';
+  const isPharaohTemple = biome === 'pharaoh_temple' || biome === 'demon_dungeon';
   const usesGlbTree = isHeavenForest || isVillage || isDeadForest;
 
   const uLeafWindTime = { value: 0 };

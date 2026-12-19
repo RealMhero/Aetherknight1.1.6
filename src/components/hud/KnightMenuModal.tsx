@@ -35,7 +35,7 @@ import type { CharacterClass } from '../../game/mapData';
 import type { SkillHotbarsConfig } from '../../game/settings';
 import { getSkillById, getSkillsForClassAndForm } from '../../game/skillConfig';
 import type { SkillKitId } from '../../game/skills';
-import { ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL, resolveAssetUrl } from '../../config/assetManifest';
+import { ASSASSIN_CLASS_LOGO_URL, ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CLASS_LOGO_URL, resolveAssetUrl } from '../../config/assetManifest';
 import { BagItemIcon, SkillIconBadge } from './BagItemIcon';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
@@ -44,6 +44,7 @@ export type KnightMenuTab = 'skills' | 'quests' | 'shop' | 'npc_shop' | 'rank';
 const KNIGHT_SHOP_PIECES: readonly GearPieceSlot[] = ['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'sword'];
 const ELF_SHOP_PIECES: readonly GearPieceSlot[] = ['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'bow'];
 const MAGE_SHOP_PIECES: readonly GearPieceSlot[] = ['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'orb'];
+const ASSASSIN_SHOP_PIECES: readonly GearPieceSlot[] = ['helm', 'armor', 'arms', 'boots', 'ring', 'neck', 'dagger'];
 
 type HotbarDragPayload =
   | { kind: 'skill'; skillId: string }
@@ -82,7 +83,15 @@ export interface KnightMenuModalProps {
   isDivine: boolean;
   onClose: () => void;
   onOpenBag: () => void;
-  onBuyItem: (itemId: 'hp_potion' | 'divine_elixir' | 'warp_scroll' | 'mining_gloves' | 'transform_scroll') => boolean;
+  onBuyItem: (
+    itemId:
+      | 'hp_potion'
+      | 'divine_elixir'
+      | 'warp_scroll'
+      | 'mining_gloves'
+      | 'transform_scroll'
+      | 'dungeon_ticket',
+  ) => boolean;
   onBuyGear: (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => { ok: boolean; message: string };
   onSellItem: (itemId: BagItemId, sellAll?: boolean, gearUid?: string) => boolean;
 }
@@ -150,13 +159,17 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
       ? MAGE_CLASS_LOGO_URL
       : characterClass === 'elf'
         ? ELF_CLASS_LOGO_URL
-        : KNIGHT_CLASS_LOGO_URL;
+        : characterClass === 'assassin'
+          ? ASSASSIN_CLASS_LOGO_URL
+          : KNIGHT_CLASS_LOGO_URL;
   const classLabel =
     characterClass === 'mage'
       ? 'Arcane Mage (จอมเวทอสุนีบาต)'
       : characterClass === 'elf'
         ? 'Elf Archer (เอลฟ์นักธนู)'
-        : 'Royal Knight (อัศวินดาบคู่)';
+        : characterClass === 'assassin'
+          ? 'Shadow Assassin (แอสซาซินกริชคู่)'
+          : 'Royal Knight (อัศวินดาบคู่)';
 
   const formSkills = getSkillsForClassAndForm(characterClass, skillFormTab);
   const hotbarSlots = skillHotbars
@@ -203,7 +216,9 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
       ? MAGE_SHOP_PIECES
       : shopClassTab === 'elf'
         ? ELF_SHOP_PIECES
-        : KNIGHT_SHOP_PIECES;
+        : shopClassTab === 'assassin'
+          ? ASSASSIN_SHOP_PIECES
+          : KNIGHT_SHOP_PIECES;
 
   return (
     <div
@@ -225,14 +240,14 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
           {shopMsg}
         </div>
       )}
-      <div className="w-[min(95vw,700px)] max-h-[90dvh]" onPointerDown={(e) => e.stopPropagation()}>
+      <div className="w-[min(96vw,900px)] max-h-[94dvh]" onPointerDown={(e) => e.stopPropagation()}>
         <OrnateModalFrame
           title={activeTitle}
           headingId="knight-menu-heading"
           onClose={onClose}
-          bodyClassName="max-h-[82dvh] overflow-y-auto pb-16"
+          bodyClassName="max-h-[78dvh] overflow-y-auto pb-8"
         >
-          <div className="space-y-4 px-3 py-3 pb-16 text-xs text-amber-100">
+          <div className="space-y-2.5 px-2 py-2 pb-8 text-xs text-amber-100">
             {/* Top Medallion Navigation + Direct Bag Switch */}
             <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-amber-500/30 bg-stone-950/80 p-1.5">
               <div className="flex flex-wrap items-center gap-1">
@@ -292,7 +307,11 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                     <span>{classLabel}</span>
                   </span>
                   <span className="text-[11px] font-bold text-sky-200">
-                    {isDivine ? 'สถานะเซราฟิม (ร่างแปลง)' : 'สถานะปกติ (กด R แปลงร่าง)'}
+                    {isDivine
+                      ? characterClass === 'assassin'
+                        ? 'สถานะเงาหมาป่าทมิฬ (ร่างแปลง)'
+                        : 'สถานะเซราฟิม (ร่างแปลง)'
+                      : 'สถานะปกติ (กด R แปลงร่าง)'}
                   </span>
                 </div>
 
@@ -326,7 +345,7 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                     }`}
                   >
                     <Sparkles className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-                    <span>สกิลแปลงร่าง (4 สกิล)</span>
+                    <span>{characterClass === 'assassin' ? 'สกิลร่างหมาป่า (4 สกิล)' : 'สกิลแปลงร่าง (4 สกิล)'}</span>
                   </button>
                 </div>
 
@@ -557,6 +576,7 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                       { id: 'hp_potion', count: inventory.hpPotions },
                       { id: 'warp_scroll', count: inventory.warpScrolls },
                       { id: 'transform_scroll', count: inventory.transformScrolls },
+                      { id: 'dungeon_ticket', count: inventory.dungeonTickets },
                       { id: 'exp_potion', count: inventory.expPotions },
                       { id: 'ancient_key', count: inventory.ancientKeys },
                       { id: 'mana_shard', count: inventory.manaShards },
@@ -711,8 +731,8 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
 
                 {shopCategory === 'items' && (
                   <>
-                    <div className="grid gap-2 sm:grid-cols-2">
-                      {(['hp_potion', 'divine_elixir', 'warp_scroll', 'transform_scroll', 'mining_gloves'] as const).map((id) => {
+                    <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                      {(['hp_potion', 'divine_elixir', 'warp_scroll', 'transform_scroll', 'dungeon_ticket', 'mining_gloves'] as const).map((id) => {
                         const def = BAG_ITEM_DEFS[id];
                         const price = def.buyGold ?? 99;
                         const count =
@@ -724,13 +744,18 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                 ? inventory.warpScrolls
                                 : id === 'transform_scroll'
                                   ? inventory.transformScrolls
-                                  : inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0);
+                                  : id === 'dungeon_ticket'
+                                    ? inventory.dungeonTickets
+                                    : inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0);
                         const canBuy = inventory.gold >= price;
                         return (
                           <div
                             key={id}
-                            className={`flex items-center justify-between gap-2 rounded-md border bg-stone-950/80 p-2.5 ${
-                              id === 'mining_gloves' || id === 'warp_scroll' || id === 'transform_scroll'
+                            className={`flex items-center justify-between gap-2 rounded-md border bg-stone-950/80 p-2 ${
+                              id === 'mining_gloves' ||
+                              id === 'warp_scroll' ||
+                              id === 'transform_scroll' ||
+                              id === 'dungeon_ticket'
                                 ? 'border-sky-400/45'
                                 : 'border-amber-500/35'
                             }`}
@@ -1000,8 +1025,8 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
 
                 {shopCategory === 'equipment' && (
                   <div className="space-y-2.5">
-                    {/* Class Separation Sub-Tabs: Royal Knight vs Elf Archer vs Arcane Mage */}
-                    <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-amber-500/30 bg-stone-950/90 p-1 sm:grid-cols-3">
+                    {/* Class Separation Sub-Tabs: Royal Knight vs Elf Archer vs Arcane Mage vs Shadow Assassin */}
+                    <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-amber-500/30 bg-stone-950/90 p-1 sm:grid-cols-2 lg:grid-cols-4">
                       <button
                         type="button"
                         onClick={() => setShopClassTab('knight')}
@@ -1056,6 +1081,24 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                         />
                         <span>สายจอมเวท (Mage)</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setShopClassTab('assassin')}
+                        className={`knight-btn knight-ornate-btn inline-flex min-w-fit items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-[11px] font-extrabold transition-all ${
+                          shopClassTab === 'assassin'
+                            ? 'knight-ornate-btn-active text-rose-100'
+                            : 'text-amber-200/75 hover:text-rose-100'
+                        }`}
+                      >
+                        <img
+                          src={ASSASSIN_CLASS_LOGO_URL}
+                          alt="Shadow Assassin"
+                          referrerPolicy="no-referrer"
+                          draggable={false}
+                          className="h-5 w-5 object-contain"
+                        />
+                        <span>สายแอสซาซิน (Assassin)</span>
+                      </button>
                     </div>
 
                     {SHOP_EQUIPMENT_TIERS.map((tier) => {
@@ -1086,7 +1129,9 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                     ? 'สายจอมเวท'
                                     : shopClassTab === 'elf'
                                       ? 'สายเอลฟ์'
-                                      : 'สายอัศวิน'}
+                                      : shopClassTab === 'assassin'
+                                        ? 'สายแอสซาซิน'
+                                        : 'สายอัศวิน'}
                                   )
                                 </div>
                                 <div className="text-[10px] text-amber-100/75">

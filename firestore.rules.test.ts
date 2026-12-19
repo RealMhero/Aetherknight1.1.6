@@ -176,6 +176,52 @@ export const DIRTY_DOZEN_SECURITY_CASES: readonly DirtyDozenCase[] = [
       updatedAt: 'REQUEST_TIME',
     },
   },
+  {
+    id: 13,
+    name: 'Inventory integer overflow / negative tamper on character slot',
+    collectionPath: 'users/member_uid/characters/slot_1',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'member_uid', email: 'member@example.com', email_verified: true },
+    payload: {
+      gold: 999999999,
+      hpPotions: -5,
+      updatedAt: 'REQUEST_TIME',
+    },
+  },
+  {
+    id: 14,
+    name: 'Anti-rollback saveRevision downgrade attempt',
+    collectionPath: 'users/member_uid/characters/slot_1',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'member_uid', email: 'member@example.com', email_verified: true },
+    payload: {
+      saveRevision: 0,
+      updatedAt: 'REQUEST_TIME',
+    },
+  },
+  {
+    id: 15,
+    name: 'Non-participant trade receipt creation or third-party read',
+    collectionPath: 'trades/trade_999',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    payload: {
+      tradeId: 'trade_999',
+      partyAUid: 'alice_uid',
+      partyAName: 'Alice',
+      partyAGold: 100,
+      partyAItems: [],
+      partyBUid: 'bob_uid',
+      partyBName: 'Bob',
+      partyBGold: 0,
+      partyBItems: [],
+      completedAt: 1760000000000,
+      createdAt: 'REQUEST_TIME',
+    },
+  },
 ];
 
 export const VALID_MEMBER_FLOW_CASES = [
@@ -197,4 +243,11 @@ export const VALID_MEMBER_FLOW_CASES = [
     operation: 'list' as const,
     expected: 'ALLOW' as const,
   },
+  {
+    name: 'Participant writes and reads own immutable /trades/{tradeId} receipt',
+    collectionPath: 'trades/trade_1760000000000_1',
+    operation: 'create' as const,
+    expected: 'ALLOW' as const,
+  },
 ];
+

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Ban, Crown, Flag, ShieldAlert, Swords, Timer, UserPlus, Users, X } from 'lucide-react';
+import { ArrowLeftRight, Ban, Crown, Flag, ShieldAlert, Swords, Timer, UserPlus, Users, X } from 'lucide-react';
 import {
+  ASSASSIN_CLASS_LOGO_URL,
   ELF_CLASS_LOGO_URL,
   KNIGHT_CLASS_LOGO_URL,
   MAGE_CLASS_LOGO_URL,
@@ -18,6 +19,7 @@ export interface TargetPlayerStatusProps {
   onChallengePvp: (targetId: string, targetName: string) => void;
   onAddFriend: (player: RemotePlayerSummary) => void;
   onInviteGuild: (targetId: string, targetName: string) => void;
+  onRequestTrade?: (targetId: string, targetName: string) => void;
   onForfeitPvp: () => void;
 }
 
@@ -31,6 +33,7 @@ export const TargetPlayerStatus: React.FC<TargetPlayerStatusProps> = React.memo(
     onChallengePvp,
     onAddFriend,
     onInviteGuild,
+    onRequestTrade,
     onForfeitPvp,
   }) => {
     const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
@@ -64,11 +67,13 @@ export const TargetPlayerStatus: React.FC<TargetPlayerStatusProps> = React.memo(
     const isPvpOpponent = pvp.active && pvp.opponentId === target.id;
     const hpPct = Math.max(0, Math.min(100, (target.hp / Math.max(1, target.maxHp)) * 100));
     const classLogoUrl =
-      target.characterClass === 'mage'
-        ? MAGE_CLASS_LOGO_URL
-        : target.characterClass === 'elf'
-          ? ELF_CLASS_LOGO_URL
-          : KNIGHT_CLASS_LOGO_URL;
+      target.characterClass === 'assassin'
+        ? ASSASSIN_CLASS_LOGO_URL
+        : target.characterClass === 'mage'
+          ? MAGE_CLASS_LOGO_URL
+          : target.characterClass === 'elf'
+            ? ELF_CLASS_LOGO_URL
+            : KNIGHT_CLASS_LOGO_URL;
 
     const isGuildLeader = guild?.role === 'leader' || guild?.role === 'vice_leader';
 
@@ -280,6 +285,26 @@ export const TargetPlayerStatus: React.FC<TargetPlayerStatusProps> = React.memo(
                 <UserPlus className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
                 <span>เพิ่มเพื่อน</span>
               </button>
+
+              {onRequestTrade && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={pvp.active}
+                  onClick={() => {
+                    setMenuPos(null);
+                    onRequestTrade(target.id, target.name);
+                  }}
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] font-bold transition-colors ${
+                    pvp.active
+                      ? 'cursor-not-allowed text-stone-500'
+                      : 'text-amber-200 hover:bg-amber-500/20'
+                  }`}
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                  <span>เทรดไอเทม (แลกเปลี่ยน)</span>
+                </button>
+              )}
 
               {isGuildLeader && (
                 <button

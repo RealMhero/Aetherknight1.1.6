@@ -289,6 +289,7 @@ export interface GroundContactParams {
   isSliding: boolean;
   isDead: boolean;
   customPelvisYOverride: number | null;
+  airLift?: number;
 }
 
 export interface GroundContactResult {
@@ -377,10 +378,11 @@ export function computeGroundedPelvisY(
     targetPelvisY = floorSafeY;
   }
 
+  const extraAirLift = Math.max(0, sanitizeFinite(params.airLift ?? 0, 0));
   out.pelvisY = THREE.MathUtils.clamp(
-    sanitizeFinite(targetPelvisY + params.hoverLift, 0.93),
+    sanitizeFinite(targetPelvisY + params.hoverLift + extraAirLift, 0.93),
     0.44,
-    1.56,
+    1.56 + extraAirLift,
   );
   out.runFlightLift = runFlightLift;
 }

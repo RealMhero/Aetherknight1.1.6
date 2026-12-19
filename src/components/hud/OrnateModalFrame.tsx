@@ -54,20 +54,20 @@ export const OrnateModalFrame: React.FC<{
   children: React.ReactNode;
 }> = React.memo(({ title, headingId, onClose, className = '', bodyClassName = '', children }) => (
   <div
-    className={`relative flex max-h-[92dvh] flex-col select-none drop-shadow-[0_18px_36px_rgba(0,0,0,0.92)] ${className}`}
+    className={`relative flex max-h-[94dvh] flex-col select-none drop-shadow-[0_18px_36px_rgba(0,0,0,0.92)] ${className}`}
   >
-    {/* Top Ornate Cap with Banner Title & Top-Right X Rosette */}
-    <div className="relative z-10 aspect-[760/139] w-full shrink-0">
+    {/* Top Ornate Cap with Banner Title & Top-Right X Rosette (capped height for landscape phones) */}
+    <div className="relative z-10 aspect-[760/139] max-h-[clamp(48px,15dvh,88px)] w-full shrink-0">
       <img
         src={resolveAssetUrl('/ui/modal-top.webp')}
         alt=""
         draggable={false}
         className="pointer-events-none block h-full w-full select-none object-fill"
       />
-      <div className="pointer-events-none absolute left-[31%] top-[44.5%] flex h-[22%] w-[38%] items-center justify-center px-2">
+      <div className="pointer-events-none absolute left-[28%] top-[43%] flex h-[26%] w-[44%] items-center justify-center px-2">
         <h2
           id={headingId}
-          className="font-display truncate text-center text-[clamp(11px,1.65vw,17px)] font-extrabold tracking-wider text-stone-900 drop-shadow-[0_1px_0_rgba(255,248,225,0.65)]"
+          className="font-display truncate text-center text-[clamp(11px,1.5vw,16px)] font-extrabold tracking-wider text-stone-900 drop-shadow-[0_1px_0_rgba(255,248,225,0.65)]"
         >
           {title}
         </h2>
@@ -77,14 +77,14 @@ export const OrnateModalFrame: React.FC<{
           type="button"
           onClick={onClose}
           aria-label="ปิดหน้าต่าง"
-          className="tactile-hud-btn absolute left-[91.2%] top-[29.5%] h-[38%] w-[7.2%] rounded-full transition-colors hover:bg-amber-300/20 hover:ring-2 hover:ring-amber-300/60 focus-visible:outline-2 focus-visible:outline-amber-300"
+          className="tactile-hud-btn absolute left-[91.2%] top-[28%] h-[42%] w-[7.2%] rounded-full transition-colors hover:bg-amber-300/20 hover:ring-2 hover:ring-amber-300/60 focus-visible:outline-2 focus-visible:outline-amber-300"
         />
       )}
     </div>
 
     {/* Seamless Tileable Middle Parchment Interior continuous with modal-top and modal-bot */}
     <div
-      className={`relative z-0 -my-px min-h-0 flex-1 overflow-y-auto px-[7.6%] pb-2.5 pt-1.5 text-amber-100 ${bodyClassName}`}
+      className={`relative z-0 -my-px min-h-0 flex-1 overflow-y-auto px-[5.5%] pb-2 pt-1 text-amber-100 ${bodyClassName}`}
       style={{
         backgroundImage: `url('${resolveAssetUrl('/ui/modal-mid.webp')}')`,
         backgroundSize: '100% auto',
@@ -97,7 +97,7 @@ export const OrnateModalFrame: React.FC<{
     </div>
 
     {/* Bottom Ornate Cap with Lions, Ruby Fleur-de-lis & Chains */}
-    <div className="pointer-events-none relative z-10 aspect-[760/74] w-full shrink-0">
+    <div className="pointer-events-none relative z-10 aspect-[760/74] max-h-[clamp(22px,7.5dvh,44px)] w-full shrink-0">
       <img
         src={resolveAssetUrl('/ui/modal-bot.webp')}
         alt=""

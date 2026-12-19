@@ -27,7 +27,14 @@ import {
 import { type EquippedGearMap } from '../game/progression';
 import { createProceduralTextures, type ProceduralTexturePack } from '../game/textures';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
-import { ELF_CLASS_LOGO_URL, KNIGHT_CLASS_LOGO_URL, MAGE_CARD_URL, MAGE_CLASS_LOGO_URL, resolveAssetUrl } from '../config/assetManifest';
+import {
+  ASSASSIN_CLASS_LOGO_URL,
+  ELF_CLASS_LOGO_URL,
+  KNIGHT_CLASS_LOGO_URL,
+  MAGE_CARD_URL,
+  MAGE_CLASS_LOGO_URL,
+  resolveAssetUrl,
+} from '../config/assetManifest';
 
 const CHAR_SELECT_BG_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgFxjwTGIcDg2jbh5-fSO7su-HaImIP_aOTv1ehqpOkf97iRVe7DNy3IHGKhNGV8qLofD88EhXf4ijD3jvfCY2wLGvHAM8MqaNJiWjgI9cmQdO4TVi8YHubljDHZi590C_IillCBc17SkgwDKFLf6MkULEKqtr7rp5dNBD0K3z89Us7Heiq8-l-lszeYYeY/s2688/4464.jpg';
@@ -57,6 +64,7 @@ const PREVIEW_GEAR_LV50: EquippedGearMap = {
   sword: 'lv50',
   bow: 'lv50',
   orb: 'lv50',
+  dagger: 'lv50',
 };
 
 const _scratchCamGoal = new THREE.Vector3();
@@ -164,7 +172,13 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
     const ch = slotCharsRef.current[slotId];
     if (save && ch) {
       const cls: CharacterClass =
-        save.characterClass === 'mage' ? 'mage' : save.characterClass === 'elf' ? 'elf' : 'knight';
+        save.characterClass === 'assassin'
+          ? 'assassin'
+          : save.characterClass === 'mage'
+            ? 'mage'
+            : save.characterClass === 'elf'
+              ? 'elf'
+              : 'knight';
       ch.triggerHeroicShowcasePose(cls);
     }
   };
@@ -302,13 +316,27 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
           char.group.position.set(px, py + 0.02, pz);
           char.group.rotation.y = slotId === 'slot_1' ? 0.24 : slotId === 'slot_4' ? -0.24 : 0.04;
           const charClass: CharacterClass =
-            save.characterClass === 'mage' ? 'mage' : save.characterClass === 'elf' ? 'elf' : 'knight';
+            save.characterClass === 'assassin'
+              ? 'assassin'
+              : save.characterClass === 'mage'
+                ? 'mage'
+                : save.characterClass === 'elf'
+                  ? 'elf'
+                  : 'knight';
           char.setCharacterClass(charClass);
           char.applyEquippedGear(
             save.equippedGear ?? PREVIEW_GEAR_LV50,
             typeof save.armorEquipped === 'boolean' ? save.armorEquipped : true,
           );
-          char.setWeaponMode(charClass === 'mage' ? 'orb' : charClass === 'elf' ? 'bow' : 'sword');
+          char.setWeaponMode(
+            charClass === 'assassin'
+              ? 'dagger'
+              : charClass === 'mage'
+                ? 'orb'
+                : charClass === 'elf'
+                  ? 'bow'
+                  : 'sword',
+          );
           char.setSelfIdentity(save.displayName, save.level, isGm);
           char.group.visible = curMode === 'slots';
         } else if (char) {
@@ -328,18 +356,22 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
         const cls = stageStateRef.current.createClass;
         previewChar.setCharacterClass(cls);
         previewChar.applyEquippedGear(PREVIEW_GEAR_LV50, true);
-        previewChar.setWeaponMode(cls === 'mage' ? 'orb' : cls === 'elf' ? 'bow' : 'sword');
+        previewChar.setWeaponMode(
+          cls === 'assassin' ? 'dagger' : cls === 'mage' ? 'orb' : cls === 'elf' ? 'bow' : 'sword',
+        );
         previewChar.setSelfIdentity(
-          cls === 'mage'
-            ? 'Arcane Mage · Lv.50 Preview'
-            : cls === 'elf'
-              ? 'Elf · Lv.50 Preview'
-              : 'Royal Knight · Lv.50 Preview',
+          cls === 'assassin'
+            ? 'Shadow Assassin · Lv.50 Preview'
+            : cls === 'mage'
+              ? 'Arcane Mage · Lv.50 Preview'
+              : cls === 'elf'
+                ? 'Elf · Lv.50 Preview'
+                : 'Royal Knight · Lv.50 Preview',
           50,
           false,
         );
         createRingMat.color.setHex(
-          cls === 'mage' ? 0xa855f7 : cls === 'elf' ? 0x38bdf8 : 0xfbbf24,
+          cls === 'assassin' ? 0xdc2626 : cls === 'mage' ? 0xa855f7 : cls === 'elf' ? 0x38bdf8 : 0xfbbf24,
         );
       }
     };
@@ -695,7 +727,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
           type="button"
           onClick={onSignOut}
           disabled={busy}
-          className="pointer-events-auto knight-btn knight-ornate-btn inline-flex min-w-fit items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-bold text-rose-100 disabled:opacity-50"
+          className="pointer-events-auto knight-btn inline-flex min-w-fit items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-400/50 bg-rose-950/75 px-3.5 py-2 text-xs font-bold text-rose-100 hover:bg-rose-900/80 disabled:opacity-50"
         >
           <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="hidden sm:inline">สลับบัญชี</span>
@@ -729,7 +761,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
               <button
                 type="button"
                 onClick={() => setMode('slots')}
-                className="knight-ornate-btn inline-flex min-w-fit shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3.5 py-1.5 text-[11px] font-bold text-amber-100"
+                className="knight-btn inline-flex min-w-fit shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg border border-amber-400/45 bg-stone-900/80 px-3.5 py-1.5 text-[11px] font-bold text-amber-100 hover:border-amber-300/80 hover:bg-stone-800/90"
               >
                 <ArrowLeft className="h-3 w-3" aria-hidden="true" />
                 <span>กลับ</span>
@@ -739,10 +771,10 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
             <button
               type="button"
               onClick={() => handleSwitchCreateClass('knight')}
-              className={`knight-btn knight-ornate-btn flex w-full items-center justify-start gap-2.5 rounded-xl p-2.5 text-left transition-all ${
+              className={`knight-btn flex w-full items-center justify-start gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
                 createClass === 'knight'
-                  ? 'knight-ornate-btn-active ring-2 ring-amber-300/80'
-                  : 'opacity-80 hover:opacity-100'
+                  ? 'border-amber-300/85 bg-amber-950/65 shadow-[0_0_16px_rgba(251,191,36,0.28)]'
+                  : 'border-amber-400/25 bg-stone-900/65 opacity-85 hover:border-amber-300/55 hover:opacity-100'
               }`}
             >
               <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-amber-300/60 bg-stone-950/85 p-0.5">
@@ -763,10 +795,10 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
             <button
               type="button"
               onClick={() => handleSwitchCreateClass('elf')}
-              className={`knight-btn knight-ornate-btn flex w-full items-center justify-start gap-2.5 rounded-xl p-2.5 text-left transition-all ${
+              className={`knight-btn flex w-full items-center justify-start gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
                 createClass === 'elf'
-                  ? 'knight-ornate-btn-active ring-2 ring-sky-300/80'
-                  : 'opacity-80 hover:opacity-100'
+                  ? 'border-sky-300/85 bg-sky-950/60 shadow-[0_0_16px_rgba(56,189,248,0.28)]'
+                  : 'border-amber-400/25 bg-stone-900/65 opacity-85 hover:border-sky-300/55 hover:opacity-100'
               }`}
             >
               <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-sky-300/60 bg-stone-950/85 p-0.5">
@@ -787,10 +819,10 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
             <button
               type="button"
               onClick={() => handleSwitchCreateClass('mage')}
-              className={`knight-btn knight-ornate-btn flex w-full items-center justify-start gap-2.5 rounded-xl p-2.5 text-left transition-all ${
+              className={`knight-btn flex w-full items-center justify-start gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
                 createClass === 'mage'
-                  ? 'knight-ornate-btn-active ring-2 ring-purple-300/80'
-                  : 'opacity-80 hover:opacity-100'
+                  ? 'border-purple-300/85 bg-purple-950/60 shadow-[0_0_16px_rgba(168,85,247,0.28)]'
+                  : 'border-amber-400/25 bg-stone-900/65 opacity-85 hover:border-purple-300/55 hover:opacity-100'
               }`}
             >
               <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-purple-300/60 bg-stone-950/85 p-0.5">
@@ -810,8 +842,32 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
 
             <button
               type="button"
+              onClick={() => handleSwitchCreateClass('assassin')}
+              className={`knight-btn flex w-full items-center justify-start gap-2.5 rounded-xl border p-2.5 text-left transition-all ${
+                createClass === 'assassin'
+                  ? 'border-rose-400/85 bg-rose-950/60 shadow-[0_0_16px_rgba(244,63,94,0.28)]'
+                  : 'border-amber-400/25 bg-stone-900/65 opacity-85 hover:border-rose-300/55 hover:opacity-100'
+              }`}
+            >
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-rose-400/65 bg-stone-950/85 p-0.5">
+                <img
+                  src={ASSASSIN_CLASS_LOGO_URL}
+                  alt="Shadow Assassin"
+                  referrerPolicy="no-referrer"
+                  draggable={false}
+                  className="h-full w-full object-contain"
+                />
+              </div>
+              <div className="min-w-0">
+                <div className="font-display text-xs font-black text-rose-300">Shadow Assassin</div>
+                <div className="text-[10.5px] text-rose-100/85">แอสซาซินกริชคู่ · ว่องไว คริโหด แปลงร่างหมาป่าทมิฬ</div>
+              </div>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setClassDetailOpen((prev) => !prev)}
-              className="knight-ornate-btn inline-flex w-full items-center justify-center gap-1.5 whitespace-normal rounded-lg px-4 py-2 text-center text-[11px] font-bold leading-snug text-sky-100"
+              className="knight-btn inline-flex w-full items-center justify-center gap-1.5 whitespace-normal rounded-lg border border-sky-400/45 bg-sky-950/55 px-4 py-2 text-center text-[11px] font-bold leading-snug text-sky-100 hover:border-sky-300/80 hover:bg-sky-900/65"
             >
               <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{classDetailOpen ? 'ซูมออกดูเต็มตัว' : 'คลิกตัวละคร / ซูมดูรายละเอียดอาชีพ'}</span>
@@ -842,7 +898,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
               <button
                 type="submit"
                 disabled={submitting}
-                className="knight-btn knight-ornate-btn knight-ornate-btn-active flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-black text-amber-100 disabled:opacity-60"
+                className="knight-btn flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-300/80 bg-gradient-to-b from-amber-600/90 to-amber-800/95 px-4 py-2.5 text-xs font-black text-amber-50 shadow-[0_4px_14px_rgba(245,158,11,0.35)] hover:brightness-110 disabled:opacity-60"
               >
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -860,32 +916,38 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
               <div className="flex items-center gap-2 border-b border-amber-400/25 bg-stone-950/95 px-3 py-2">
                 <img
                   src={
-                    createClass === 'mage'
-                      ? MAGE_CLASS_LOGO_URL
-                      : createClass === 'elf'
-                        ? ELF_CLASS_LOGO_URL
-                        : KNIGHT_CLASS_LOGO_URL
+                    createClass === 'assassin'
+                      ? ASSASSIN_CLASS_LOGO_URL
+                      : createClass === 'mage'
+                        ? MAGE_CLASS_LOGO_URL
+                        : createClass === 'elf'
+                          ? ELF_CLASS_LOGO_URL
+                          : KNIGHT_CLASS_LOGO_URL
                   }
                   alt={
-                    createClass === 'mage'
-                      ? 'Mage Crest'
-                      : createClass === 'elf'
-                        ? 'Elf Crest'
-                        : 'Knight Crest'
+                    createClass === 'assassin'
+                      ? 'Assassin Crest'
+                      : createClass === 'mage'
+                        ? 'Mage Crest'
+                        : createClass === 'elf'
+                          ? 'Elf Crest'
+                          : 'Knight Crest'
                   }
                   referrerPolicy="no-referrer"
                   draggable={false}
                   className="h-8 w-8 shrink-0 object-contain"
                 />
                 <span className="font-display text-xs font-black text-amber-200">
-                  {createClass === 'mage'
-                    ? 'Arcane Mage · จอมเวทอสุนีบาต'
-                    : createClass === 'elf'
-                      ? 'Elf Archer · นักธนูเอลฟ์'
-                      : 'Royal Knight · อัศวินหลวง'}
+                  {createClass === 'assassin'
+                    ? 'Shadow Assassin · แอสซาซินกริชคู่'
+                    : createClass === 'mage'
+                      ? 'Arcane Mage · จอมเวทอสุนีบาต'
+                      : createClass === 'elf'
+                        ? 'Elf Archer · นักธนูเอลฟ์'
+                        : 'Royal Knight · อัศวินหลวง'}
                 </span>
               </div>
-              {!cardImgFailed ? (
+              {!cardImgFailed && createClass !== 'assassin' ? (
                 <img
                   src={
                     createClass === 'mage'
@@ -908,28 +970,34 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
               ) : (
                 <div className="space-y-2 p-4 text-xs">
                   <div className="font-display text-base font-black text-amber-200">
-                    {createClass === 'mage'
-                      ? 'Arcane Mage (จอมเวทอสุนีบาต)'
-                      : createClass === 'elf'
-                        ? 'Elf (นักธนูเอลฟ์)'
-                        : 'Royal Knight (อัศวินหลวง)'}
+                    {createClass === 'assassin'
+                      ? 'Shadow Assassin (แอสซาซินกริชคู่)'
+                      : createClass === 'mage'
+                        ? 'Arcane Mage (จอมเวทอสุนีบาต)'
+                        : createClass === 'elf'
+                          ? 'Elf (นักธนูเอลฟ์)'
+                          : 'Royal Knight (อัศวินหลวง)'}
                   </div>
                   <p className="text-amber-100/80">
-                    {createClass === 'mage'
-                      ? 'จอมเวทตัวบางเลือดน้อย แต่ปลดปล่อยมหาเวทสายฟ้าม่วงที่รุนแรงที่สุดในเกมทั้งระยะไกลและวงกว้าง'
-                      : createClass === 'elf'
-                        ? 'นักธนูสมดุลคล่องตัว เลือดและพลังโจมตีปานกลาง พร้อมอัตราคริติคอลเฉียบคม (ถึกน้อยกว่าอัศวิน)'
-                        : 'อัศวินสายแทงค์เลือดเยอะและเกราะหนาที่สุด ยืนปะทะระยะประชิดได้อย่างมั่นคงพร้อมคอมโบดาบคู่ 9 ท่า'}
+                    {createClass === 'assassin'
+                      ? 'นักฆ่ากริชคู่จอมว่องไว เชี่ยวชาญการพุ่งประชิดสังหารและคริติคอลรุนแรง พร้อมพลังแปลงร่างเงาหมาป่าทมิฬโจมตีด้วยกรงเล็บ'
+                      : createClass === 'mage'
+                        ? 'จอมเวทตัวบางเลือดน้อย แต่ปลดปล่อยมหาเวทสายฟ้าม่วงที่รุนแรงที่สุดในเกมทั้งระยะไกลและวงกว้าง'
+                        : createClass === 'elf'
+                          ? 'นักธนูสมดุลคล่องตัว เลือดและพลังโจมตีปานกลาง พร้อมอัตราคริติคอลเฉียบคม (ถึกน้อยกว่าอัศวิน)'
+                          : 'อัศวินสายแทงค์เลือดเยอะและเกราะหนาที่สุด ยืนปะทะระยะประชิดได้อย่างมั่นคงพร้อมคอมโบดาบคู่ 9 ท่า'}
                   </p>
                 </div>
               )}
               <div className="flex items-center justify-between border-t border-amber-400/25 bg-stone-950/95 px-3 py-2 text-[11px]">
                 <span className="font-bold text-amber-200">
-                  {createClass === 'mage'
-                    ? 'อาวุธประจำอาชีพ: คฑาเวท (Mystic Staff)'
-                    : createClass === 'elf'
-                      ? 'อาวุธประจำอาชีพ: ธนู (Bow)'
-                      : 'อาวุธประจำอาชีพ: ดาบคู่ (Dual Swords)'}
+                  {createClass === 'assassin'
+                    ? 'อาวุธประจำอาชีพ: กริชคู่ (Dual Daggers)'
+                    : createClass === 'mage'
+                      ? 'อาวุธประจำอาชีพ: คฑาเวท (Mystic Staff)'
+                      : createClass === 'elf'
+                        ? 'อาวุธประจำอาชีพ: ธนู (Bow)'
+                        : 'อาวุธประจำอาชีพ: ดาบคู่ (Dual Swords)'}
                 </span>
                 <button
                   type="button"
@@ -979,48 +1047,54 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
               }
 
               const clsLabel =
-                save.characterClass === 'mage'
-                  ? 'Arcane Mage'
-                  : save.characterClass === 'elf'
-                    ? 'Elf'
-                    : 'Royal Knight';
+                save.characterClass === 'assassin'
+                  ? 'Assassin'
+                  : save.characterClass === 'mage'
+                    ? 'Arcane Mage'
+                    : save.characterClass === 'elf'
+                      ? 'Elf'
+                      : 'Royal Knight';
 
               return (
                 <button
                   key={slotId}
                   type="button"
                   onClick={() => handleSelectSlotWithPose(slotId)}
-                  className={`knight-btn knight-ornate-btn relative flex w-full flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl px-3 py-2.5 text-center transition-all ${
+                  className={`knight-btn relative flex w-full flex-col items-center justify-center gap-1 overflow-hidden rounded-2xl border px-4 py-3 text-center transition-all ${
                     isSelected
-                      ? 'knight-ornate-btn-active ring-2 ring-sky-300/85'
-                      : 'opacity-90 hover:opacity-100'
+                      ? 'border-sky-300/85 bg-sky-950/65 shadow-[0_0_18px_rgba(56,189,248,0.35)]'
+                      : 'border-amber-400/35 bg-stone-950/75 opacity-90 hover:border-amber-300/65 hover:opacity-100'
                   }`}
                 >
-                  <div className="absolute inset-0 pointer-events-none overflow-hidden z-0 opacity-25">
-                    <img
-                      src={
-                        save.characterClass === 'mage'
-                          ? MAGE_CARD_URL
-                          : save.characterClass === 'elf'
-                            ? ELF_CARD_URL
-                            : KNIGHT_CARD_URL
-                      }
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover object-top scale-125 translate-y-[-10%]"
-                    />
-                  </div>
+                  {save.characterClass !== 'assassin' && (
+                    <div className="absolute inset-0 pointer-events-none overflow-hidden z-0 opacity-25">
+                      <img
+                        src={
+                          save.characterClass === 'mage'
+                            ? MAGE_CARD_URL
+                            : save.characterClass === 'elf'
+                              ? ELF_CARD_URL
+                              : KNIGHT_CARD_URL
+                        }
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover object-top scale-125 translate-y-[-10%]"
+                      />
+                    </div>
+                  )}
                   <span className="absolute top-1 left-1.5 z-10 rounded bg-black/70 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-200/90 tabular-nums">
                     ช่องที่ {idx + 1}
                   </span>
                   <div className="relative z-10 mt-1 flex w-full items-center justify-center gap-1.5">
                     <img
                       src={
-                        save.characterClass === 'mage'
-                          ? MAGE_CLASS_LOGO_URL
-                          : save.characterClass === 'elf'
-                            ? ELF_CLASS_LOGO_URL
-                            : KNIGHT_CLASS_LOGO_URL
+                        save.characterClass === 'assassin'
+                          ? ASSASSIN_CLASS_LOGO_URL
+                          : save.characterClass === 'mage'
+                            ? MAGE_CLASS_LOGO_URL
+                            : save.characterClass === 'elf'
+                              ? ELF_CLASS_LOGO_URL
+                              : KNIGHT_CLASS_LOGO_URL
                       }
                       alt={clsLabel}
                       referrerPolicy="no-referrer"
@@ -1037,11 +1111,13 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                   <div className="relative z-10 flex w-full items-center justify-center gap-3 text-[10px] text-amber-200/85">
                     <span
                       className={
-                        save.characterClass === 'mage'
-                          ? 'text-purple-300 font-bold'
-                          : save.characterClass === 'elf'
-                            ? 'text-sky-300 font-bold'
-                            : 'text-amber-300 font-bold'
+                        save.characterClass === 'assassin'
+                          ? 'text-rose-300 font-bold'
+                          : save.characterClass === 'mage'
+                            ? 'text-purple-300 font-bold'
+                            : save.characterClass === 'elf'
+                              ? 'text-sky-300 font-bold'
+                              : 'text-amber-300 font-bold'
                       }
                     >
                       {clsLabel}
@@ -1060,7 +1136,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => onEnterWorld(selectedSlotId)}
-                className="knight-btn knight-ornate-btn knight-ornate-btn-active inline-flex w-auto min-w-fit max-w-[92vw] items-center justify-center gap-2.5 whitespace-nowrap rounded-2xl px-7 py-2.5 text-sm font-black text-amber-100 disabled:opacity-60 sm:text-base"
+                className="knight-btn inline-flex w-auto min-w-fit max-w-[92vw] items-center justify-center gap-2.5 whitespace-nowrap rounded-2xl border border-amber-300/85 bg-gradient-to-b from-amber-600/90 to-amber-800/95 px-7 py-2.5 text-sm font-black text-amber-50 shadow-[0_6px_20px_rgba(245,158,11,0.38)] hover:brightness-110 disabled:opacity-60 sm:text-base"
               >
                 <Shield className="h-4.5 w-4.5 shrink-0 text-amber-300" aria-hidden="true" />
                 <span>
@@ -1082,7 +1158,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                     setRenameError(null);
                     setRenameModalSlot(selectedSlotId);
                   }}
-                  className="knight-btn knight-ornate-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-extrabold text-sky-100 disabled:opacity-50"
+                  className="knight-btn inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-sky-400/55 bg-sky-950/75 px-4 py-2.5 text-xs font-extrabold text-sky-100 hover:border-sky-300/85 hover:bg-sky-900/80 disabled:opacity-50"
                 >
                   <Edit3 className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
                   <span>ตั้งชื่อตัวละคร</span>
@@ -1096,7 +1172,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                   setDeleteError(null);
                   setConfirmDeleteSlot(selectedSlotId);
                 }}
-                className="knight-btn knight-ornate-btn inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-extrabold text-rose-100 disabled:opacity-50"
+                className="knight-btn inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-rose-400/55 bg-rose-950/75 px-4 py-2.5 text-xs font-extrabold text-rose-100 hover:border-rose-300/85 hover:bg-rose-900/80 disabled:opacity-50"
               >
                 <Trash2 className="h-4 w-4 shrink-0 text-rose-300" aria-hidden="true" />
                 <span>ลบตัวละคร</span>
@@ -1149,14 +1225,14 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                   setRenameError(null);
                   setRenameModalSlot(null);
                 }}
-                className="knight-ornate-btn min-w-fit flex-1 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-bold text-amber-100"
+                className="knight-btn min-w-fit flex-1 whitespace-nowrap rounded-xl border border-amber-400/40 bg-stone-900/85 px-4 py-2.5 text-xs font-bold text-amber-100 hover:bg-stone-800/90"
               >
                 ยกเลิก
               </button>
               <button
                 type="submit"
                 disabled={renaming}
-                className="knight-ornate-btn knight-ornate-btn-active min-w-fit flex-1 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-extrabold text-amber-100 disabled:opacity-60"
+                className="knight-btn min-w-fit flex-1 whitespace-nowrap rounded-xl border border-amber-300/80 bg-gradient-to-b from-amber-600/90 to-amber-800/95 px-4 py-2.5 text-xs font-extrabold text-amber-50 hover:brightness-110 disabled:opacity-60"
               >
                 {renaming ? 'กำลังบันทึก...' : 'ยืนยันบันทึกชื่อ'}
               </button>
@@ -1195,7 +1271,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                   setDeleteError(null);
                   setConfirmDeleteSlot(null);
                 }}
-                className="knight-ornate-btn min-w-fit flex-1 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-bold text-amber-100"
+                className="knight-btn min-w-fit flex-1 whitespace-nowrap rounded-xl border border-amber-400/40 bg-stone-900/85 px-4 py-2.5 text-xs font-bold text-amber-100 hover:bg-stone-800/90"
               >
                 ยกเลิก
               </button>
@@ -1203,7 +1279,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                 type="button"
                 disabled={deleting}
                 onClick={() => void handleConfirmDelete()}
-                className="knight-ornate-btn min-w-fit flex-1 whitespace-nowrap rounded-xl px-4 py-2.5 text-xs font-extrabold text-rose-100 disabled:opacity-60"
+                className="knight-btn min-w-fit flex-1 whitespace-nowrap rounded-xl border border-rose-400/75 bg-rose-900/85 px-4 py-2.5 text-xs font-extrabold text-rose-100 hover:bg-rose-800/95 disabled:opacity-60"
               >
                 {deleting ? 'กำลังลบ...' : 'ยืนยันลบถาวร'}
               </button>

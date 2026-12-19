@@ -2,7 +2,36 @@ import * as THREE from 'three';
 import type { SkillKitId, SkillSlot } from '../skills';
 
 export type CharacterLocomotionState = 'idle' | 'walk' | 'run';
-export type WeaponMode = 'sword' | 'bow' | 'orb';
+export type WeaponMode = 'sword' | 'bow' | 'orb' | 'dagger';
+
+export interface WeaponGripMountConfig {
+  readonly fallbackPosition: readonly [number, number, number];
+  readonly offset: readonly [number, number, number];
+  readonly rotation: readonly [number, number, number];
+}
+
+/**
+ * Locked dual-dagger hand-grip configuration for Assassin.
+ * Note on rig handedness: character faces +Z while the gameplay camera looks from -Z (behind).
+ * - `daggerGroup` (`rig.rightArm`, +X, screen-left = visual LEFT hand): forward grip (+Z), slightly inward (-X).
+ * - `leftDaggerGroup` (`rig.leftArm`, -X, screen-right = visual RIGHT hand): reverse grip (-Z), slightly inward (+X).
+ * Offsets are applied relative to the active GLB palm socket so blades stay seated inside curled fists with no floating.
+ */
+export const ASSASSIN_DAGGER_GRIP_CONFIG: {
+  readonly leftSocket: WeaponGripMountConfig;
+  readonly rightSocket: WeaponGripMountConfig;
+} = {
+  leftSocket: {
+    fallbackPosition: [0.024, -0.042, 0.01],
+    offset: [0, 0, 0],
+    rotation: [-Math.PI * 0.535, 0, -0.25],
+  },
+  rightSocket: {
+    fallbackPosition: [-0.022, -0.044, 0.006],
+    offset: [0, 0, 0],
+    rotation: [Math.PI * 0.65, 0, 0.14],
+  },
+};
 
 export interface AttackImpactEvent {
   worldOrigin: THREE.Vector3;
@@ -76,6 +105,17 @@ export interface CharacterRig {
   leftSeraphOrbMount: THREE.Group;
   orbTipAuraGroup: THREE.Group;
   leftOrbTipAuraGroup: THREE.Group;
+  daggerGroup: THREE.Group;
+  leftDaggerGroup: THREE.Group;
+  assTransformSwordRightGroup: THREE.Group;
+  assTransformSwordLeftGroup: THREE.Group;
+  wolfClawRightGroup: THREE.Group;
+  wolfClawLeftGroup: THREE.Group;
+  wolfShadowAuraGroup: THREE.Group;
+  wolfShadowElectricGroup: THREE.Group;
+  wolfRisingShadowGroup: THREE.Group;
+  wolfRisingEmbers: THREE.Points;
+  wolfDarkMistParticles: THREE.Points;
   slashTrailMesh: THREE.Mesh;
   leftSlashTrailMesh: THREE.Mesh;
   bashTrailMesh: THREE.Mesh;
@@ -98,6 +138,8 @@ export interface CharacterRig {
   upgradeBowDefaultAura: THREE.Group;
   upgradeOrbAuraGroup: THREE.Group;
   leftUpgradeOrbAuraGroup: THREE.Group;
+  upgradeDaggerAuraGroup: THREE.Group;
+  leftUpgradeDaggerAuraGroup: THREE.Group;
   handLightningRightGroup: THREE.Group;
   handLightningLeftGroup: THREE.Group;
   orbHandLightningRightGroup: THREE.Group;
@@ -109,6 +151,8 @@ export interface CharacterRig {
   bowUpgradeMist: THREE.Points;
   baseOrbLightningGroup: THREE.Group;
   leftBaseOrbLightningGroup: THREE.Group;
+  baseDaggerLightningGroup: THREE.Group;
+  leftBaseDaggerLightningGroup: THREE.Group;
   butterflyRoot: THREE.Group;
   butterflyMotion: THREE.Group;
   butterflyLeftWing: THREE.Group;
@@ -158,6 +202,16 @@ export interface BodyElectricSlot {
   isCore: boolean;
 }
 
+export interface WolfRisingPlumeSlot {
+  mesh: THREE.Mesh;
+  phase: number;
+  speed: number;
+  angle: number;
+  radius: number;
+  baseScaleX: number;
+  baseScaleY: number;
+}
+
 export interface WeaponMaterialPaletteRefs {
   swordBladeMat: THREE.MeshStandardMaterial;
   swordGuardMat: THREE.MeshStandardMaterial;
@@ -180,6 +234,11 @@ export interface CharacterBuildResult {
   leftSeraphicOrbMeshes: THREE.Object3D[];
   seraphicProceduralOrbMeshes: THREE.Object3D[];
   leftSeraphicProceduralOrbMeshes: THREE.Object3D[];
+  baseDaggerMeshes: THREE.Object3D[];
+  leftBaseDaggerMeshes: THREE.Object3D[];
+  assTransformProceduralSwordMeshes: THREE.Object3D[];
+  assTransformSwordLightningSlotsRight: LightningRibbonSlot[];
+  assTransformSwordLightningSlotsLeft: LightningRibbonSlot[];
   lightningRibbons: LightningRibbonSlot[];
   circleLightningRibbons: CircleLightningSlot[];
   handLightningRightSlots: CircleLightningSlot[];
@@ -193,11 +252,21 @@ export interface CharacterBuildResult {
   leftBaseOrbLightningSlots: CircleLightningSlot[];
   seraphOrbLightningSlots: CircleLightningSlot[];
   leftSeraphOrbLightningSlots: CircleLightningSlot[];
+  baseDaggerLightningSlots: LightningRibbonSlot[];
+  leftBaseDaggerLightningSlots: LightningRibbonSlot[];
+  wolfShadowElectricSlots: BodyElectricSlot[];
   bodyElectricSlots: BodyElectricSlot[];
+  wolfRisingPlumes: WolfRisingPlumeSlot[];
+  wolfShadowCylMatOuter: THREE.ShaderMaterial;
+  wolfShadowCylMatInner: THREE.ShaderMaterial;
+  wolfShadowPlumeMatA: THREE.ShaderMaterial;
+  wolfShadowPlumeMatB: THREE.ShaderMaterial;
   bladeAuraMat: THREE.ShaderMaterial;
+  assTransformSwordGlowMat: THREE.ShaderMaterial;
   upgradeSwordAuraMat: THREE.ShaderMaterial;
   upgradeBowAuraMat: THREE.ShaderMaterial;
   upgradeOrbAuraMat: THREE.ShaderMaterial;
+  upgradeDaggerAuraMat: THREE.ShaderMaterial;
   gripRingMat: THREE.ShaderMaterial;
   baseBowRingMat: THREE.ShaderMaterial;
   baseOrbRingMat: THREE.ShaderMaterial;
@@ -212,6 +281,12 @@ export interface CharacterBuildResult {
   auraParticleRadii: Float32Array;
   auraParticleSpeeds: Float32Array;
   auraParticlePositions: Float32Array;
+  wolfRisingEmberPositions: Float32Array;
+  wolfRisingEmberPhases: Float32Array;
+  wolfRisingEmberSpeeds: Float32Array;
+  wolfDarkMistPositions: Float32Array;
+  wolfDarkMistPhases: Float32Array;
+  wolfDarkMistSpeeds: Float32Array;
   bowMotePositions: Float32Array;
   bowMoteSeeds: Float32Array;
   bowMistPositions: Float32Array;
