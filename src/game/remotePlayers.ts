@@ -676,16 +676,13 @@ export class RemotePlayerManager {
           this.world?.spawnSlamShockwave(_s1.set(pos.x, pos.y + 0.14, pos.z), 0xdc2626);
         }
       } else {
-        const sparkHex = impact.isSlideCombo || impact.comboStep === 3 ? 0xf43f5e : 0xdc2626;
+        const sparkHex = impact.isSlideCombo || impact.comboStep === 3 ? 0xf8fafc : 0xe2e8f0;
         this.world?.spawnPunchSparks(
           impact.worldOrigin,
           impact.forwardDir,
-          impact.isSlideCombo || impact.comboStep === 3 ? 22 : 14,
+          impact.isSlideCombo ? 14 : impact.comboStep === 3 ? 12 : 9,
           sparkHex,
         );
-        if (impact.isSlideCombo) {
-          this.world?.spawnSlamShockwave(_s1.set(pos.x, pos.y + 0.14, pos.z), 0xdc2626);
-        }
       }
       return;
     }

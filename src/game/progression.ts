@@ -1487,7 +1487,7 @@ export function sanitizeGearSpecialOptions(raw: unknown): GearSpecialOptionsMap 
   const out: GearSpecialOptionsMap = {};
   const entries = Object.entries(raw as Record<string, unknown>);
   for (const [key, val] of entries) {
-    if (Object.keys(out).length >= 54) break;
+    if (Object.keys(out).length >= 60) break;
     const parts = key.split(':');
     if (parts.length !== 2) continue;
     if (!isValidArmorSetTier(parts[0]) || !GEAR_PIECE_ORDER.includes(parts[1] as GearPieceSlot)) {

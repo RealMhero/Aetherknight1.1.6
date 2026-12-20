@@ -13,9 +13,8 @@ export interface WeaponGripMountConfig {
 /**
  * Locked dual-dagger hand-grip configuration for Assassin.
  * Note on rig handedness: character faces +Z while the gameplay camera looks from -Z (behind).
- * - `daggerGroup` (`rig.rightArm`, +X, screen-left = visual LEFT hand): forward grip (+Z), slightly inward (-X).
- * - `leftDaggerGroup` (`rig.leftArm`, -X, screen-right = visual RIGHT hand): reverse grip (-Z), slightly inward (+X).
- * Offsets are applied relative to the active GLB palm socket so blades stay seated inside curled fists with no floating.
+ * Both daggers are held in reverse grip (blade trailing along pinky `-Z` and slightly downward `-Y`,
+ * angled outward `±X` away from thighs/hips) so Idle rests naturally at hips and Sprint trails cleanly behind hands.
  */
 export const ASSASSIN_DAGGER_GRIP_CONFIG: {
   readonly leftSocket: WeaponGripMountConfig;
@@ -24,12 +23,12 @@ export const ASSASSIN_DAGGER_GRIP_CONFIG: {
   leftSocket: {
     fallbackPosition: [0.024, -0.042, 0.01],
     offset: [0, 0, 0],
-    rotation: [-Math.PI * 0.535, 0, -0.25],
+    rotation: [-Math.PI * 0.58, 0, 0.16],
   },
   rightSocket: {
     fallbackPosition: [-0.022, -0.044, 0.006],
     offset: [0, 0, 0],
-    rotation: [Math.PI * 0.65, 0, 0.14],
+    rotation: [-Math.PI * 0.58, 0, -0.16],
   },
 };
 
@@ -160,6 +159,7 @@ export interface CharacterRig {
   butterflyWhiteAura: THREE.Mesh;
   butterflyOrangeAura: THREE.Mesh;
   butterflyMotes: THREE.Points;
+  assassinSprintDustPoints: THREE.Points;
 }
 
 export interface LightningRibbonSlot {
@@ -292,6 +292,7 @@ export interface CharacterBuildResult {
   bowMistPositions: Float32Array;
   bowMistSeeds: Float32Array;
   butterflyMotePositions: Float32Array;
+  assassinSprintDustPositions: Float32Array;
   slashCrescentGeo: THREE.BufferGeometry;
   spinCrescentGeo: THREE.BufferGeometry;
   disposables: Array<{ dispose: () => void }>;

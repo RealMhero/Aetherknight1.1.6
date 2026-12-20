@@ -73,7 +73,7 @@ service cloud.firestore {
     }
 
     function isValidGearSpecialOptions(opts) {
-      return opts is map && opts.size() <= 54;
+      return opts is map && opts.size() <= 60;
     }
 
     function isValidUserAccountCreate(data, userId) {
@@ -225,6 +225,7 @@ service cloud.firestore {
         (!('createdAt' in data) || data.createdAt is timestamp) &&
         (!('createdAt' in prev) || !(prev.createdAt is timestamp) || data.createdAt == prev.createdAt) &&
         data.diff(prev).addedKeys().hasOnly([
+          'userId', 'slotId', 'characterClass',
           'displayName', 'characterNameLocked',
           'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
           'gold', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',

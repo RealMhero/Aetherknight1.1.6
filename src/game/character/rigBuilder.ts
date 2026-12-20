@@ -1006,7 +1006,7 @@ export function buildCharacterRig(
   }
 
   // =========================================================================
-  // ASSASSIN DUAL DAGGERS (FORWARD RIGHT + REVERSE GRIP LEFT) & WOLF CLAWS
+  // ASSASSIN DUAL DAGGERS (DUAL REVERSE GRIP) & WOLF CLAWS
   // =========================================================================
   const daggerGroup = new THREE.Group();
   daggerGroup.position.set(
@@ -1014,7 +1014,7 @@ export function buildCharacterRig(
     ASSASSIN_DAGGER_GRIP_CONFIG.rightSocket.fallbackPosition[1],
     ASSASSIN_DAGGER_GRIP_CONFIG.rightSocket.fallbackPosition[2],
   );
-  // Visual left hand (screen-left, +X): blade tip forward (+Z) and angled slightly inward (-X)
+  // Right hand (+X): curved blade in reverse grip (-Z, slightly downward -Y, outward +X)
   daggerGroup.rotation.set(
     ASSASSIN_DAGGER_GRIP_CONFIG.rightSocket.rotation[0],
     ASSASSIN_DAGGER_GRIP_CONFIG.rightSocket.rotation[1],
@@ -1029,7 +1029,7 @@ export function buildCharacterRig(
     ASSASSIN_DAGGER_GRIP_CONFIG.leftSocket.fallbackPosition[1],
     ASSASSIN_DAGGER_GRIP_CONFIG.leftSocket.fallbackPosition[2],
   );
-  // Visual right hand (screen-right, -X): blade tip backward (-Z) and angled slightly inward (+X)
+  // Left hand (-X): curved blade in reverse grip (-Z, slightly downward -Y, outward -X)
   leftDaggerGroup.rotation.set(
     ASSASSIN_DAGGER_GRIP_CONFIG.leftSocket.rotation[0],
     ASSASSIN_DAGGER_GRIP_CONFIG.leftSocket.rotation[1],
@@ -1875,6 +1875,29 @@ export function buildCharacterRig(
   butterflyMotes.frustumCulled = false;
   butterflyMotion.add(butterflyMotes);
 
+  // Light dust trail particles beneath Assassin running boots
+  const ASSASSIN_DUST_COUNT = 22;
+  const assassinSprintDustPositions = new Float32Array(ASSASSIN_DUST_COUNT * 3);
+  for (let i = 0; i < ASSASSIN_DUST_COUNT; i++) {
+    assassinSprintDustPositions[i * 3 + 1] = -999;
+  }
+  const assassinDustGeo = trackGeo(new THREE.BufferGeometry());
+  assassinDustGeo.setAttribute('position', new THREE.BufferAttribute(assassinSprintDustPositions, 3));
+  const assassinDustMat = new THREE.PointsMaterial({
+    map: textures.sparkSprite,
+    color: 0xd6d3d1,
+    size: 0.24,
+    transparent: true,
+    opacity: 0.34,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+  });
+  disposables.push(assassinDustMat);
+  const assassinSprintDustPoints = new THREE.Points(assassinDustGeo, assassinDustMat);
+  assassinSprintDustPoints.visible = false;
+  assassinSprintDustPoints.frustumCulled = false;
+  group.add(assassinSprintDustPoints);
+
   return {
     rig: {
       root: group,
@@ -1978,6 +2001,7 @@ export function buildCharacterRig(
       butterflyWhiteAura,
       butterflyOrangeAura,
       butterflyMotes,
+      assassinSprintDustPoints,
     },
     baseSwordMeshes,
     leftBaseSwordMeshes,
@@ -2052,6 +2076,7 @@ export function buildCharacterRig(
     bowMistPositions,
     bowMistSeeds,
     butterflyMotePositions: bfMotePositions,
+    assassinSprintDustPositions,
     slashCrescentGeo,
     spinCrescentGeo,
     disposables,

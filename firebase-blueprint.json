@@ -419,6 +419,10 @@
           "type": "integer",
           "description": "Remaining Seraph transformation duration in seconds."
         },
+        "transformCooldownSec": {
+          "type": "integer",
+          "description": "Remaining cooldown seconds before Seraph transformation can be used again."
+        },
         "transformUnlocked": {
           "type": "boolean",
           "description": "Whether Seraph transformation mode has been unlocked via the Lv.30 Village Chief quest."

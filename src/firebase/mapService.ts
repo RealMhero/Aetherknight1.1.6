@@ -1717,7 +1717,7 @@ function buildMutableCharacterFields(user: User, save: PlayerSaveData): Record<s
   });
   const pieceCounts = reconciledGear.pieceCounts;
   const gearUpgradeLevels = reconciledGear.gearUpgradeLevels;
-  const gearSpecialOptions = reconciledGear.gearSpecialOptions;
+  const gearSpecialOptions = sanitizeGearSpecialOptions(reconciledGear.gearSpecialOptions);
   const gearItems = reconciledGear.gearItems;
   const equippedGearIds = reconciledGear.equippedGearIds;
   const equippedSet = getDominantArmorTier(equippedGear);
@@ -3007,6 +3007,7 @@ export async function saveCharacterSlot(
   const runSave = async (): Promise<number> => {
     const mutable = buildMutableCharacterFields(activeUser, normalizedSave);
     let resolvedRevision = clampInt(mutable.saveRevision, 0, 0, 1_000_000_000);
+    let finalOp: OperationType = OperationType.UPDATE;
 
     try {
       if (USE_REALTIME_DATABASE && rtdb) {
@@ -3034,6 +3035,7 @@ export async function saveCharacterSlot(
       };
 
       const writeSlot = async (payloadToWrite: Record<string, unknown>, timeoutMs = 14000): Promise<void> => {
+        finalOp = OperationType.UPDATE;
         try {
           await withFirestoreTimeout(updateDoc(slotRef, payloadToWrite), timeoutMs);
         } catch (updateErr) {
@@ -3050,6 +3052,24 @@ export async function saveCharacterSlot(
         }
       };
 
+      const recreateVerifiedSlot = async (basePayload: Record<string, unknown>): Promise<void> => {
+        const recreatedPayload: Record<string, unknown> = {
+          ...guardedUpdatePayload,
+          userId: uid,
+          slotId,
+          characterClass: basePayload.characterClass,
+          displayName: basePayload.displayName,
+          ...(basePayload.characterNameLocked ? { characterNameLocked: true } : {}),
+          saveRevision: basePayload.saveRevision,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        finalOp = OperationType.DELETE;
+        await withFirestoreTimeout(deleteDoc(slotRef), 10000);
+        finalOp = OperationType.CREATE;
+        await withFirestoreTimeout(setDoc(slotRef, recreatedPayload), 14000);
+      };
+
       try {
         await writeSlot(guardedUpdatePayload, 14000);
       } catch (firstErr) {
@@ -3058,21 +3078,28 @@ export async function saveCharacterSlot(
           // Inspect existing server document on permission error so legacy fields, stale revisions,
           // or locked name/class metadata can be reconciled safely without weakening security rules.
           let healedPayload: Record<string, unknown> | null = null;
+          let hasCorruptedIdentity = false;
+          let serverDataSnapshot: Record<string, unknown> | null = null;
           try {
+            finalOp = OperationType.GET;
             const serverSnap = await withFirestoreTimeout(getDocFromServer(slotRef), 10000);
             if (!serverSnap.exists()) {
               removeLocalCharacterSlot(uid, slotId);
               throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
             }
             const serverData = serverSnap.data() as Record<string, unknown>;
+            serverDataSnapshot = serverData;
             const cleanupPatch = buildLegacyCleanupFields(serverData);
-            const serverClass =
+            const hasValidServerClass =
               serverData.characterClass === 'knight' ||
               serverData.characterClass === 'elf' ||
               serverData.characterClass === 'mage' ||
-              serverData.characterClass === 'assassin'
-                ? serverData.characterClass
-                : characterClass;
+              serverData.characterClass === 'assassin';
+            hasCorruptedIdentity =
+              ('userId' in serverData && serverData.userId !== uid) ||
+              ('slotId' in serverData && serverData.slotId !== slotId) ||
+              ('characterClass' in serverData && !hasValidServerClass);
+            const serverClass = hasValidServerClass ? (serverData.characterClass as CharacterClass) : characterClass;
             const serverLocked = serverData.characterNameLocked === true;
             const serverDisplayName =
               serverLocked &&
@@ -3104,7 +3131,36 @@ export async function saveCharacterSlot(
             }
             healedPayload = guardedUpdatePayload;
           }
-          await writeSlot(healedPayload, 14000);
+          if (hasCorruptedIdentity && serverDataSnapshot) {
+            await recreateVerifiedSlot(healedPayload);
+          } else {
+            try {
+              await writeSlot(healedPayload, 14000);
+            } catch (retryErr) {
+              if (isFirebasePermissionError(retryErr) && serverDataSnapshot) {
+                const payloadKeys = Object.keys(healedPayload).filter((k) => !CHARACTER_SLOT_ALLOWED_KEYS.has(k));
+                const serverUnknownKeys = Object.keys(serverDataSnapshot).filter((k) => !CHARACTER_SLOT_ALLOWED_KEYS.has(k));
+                console.warn('[saveCharacterSlot] Retry permission-denied diagnostics; recreating verified owner slot:', {
+                  slotId,
+                  payloadUnknownKeys: payloadKeys,
+                  serverUnknownKeys,
+                  serverHasUserId: 'userId' in serverDataSnapshot,
+                  serverSlotIdMatch: serverDataSnapshot.slotId === slotId,
+                  serverClass: serverDataSnapshot.characterClass,
+                  createdAtIsTs: isFirestoreTimestampLike(serverDataSnapshot.createdAt),
+                  lastMapId: healedPayload.lastMapId,
+                  specialOptCount:
+                    healedPayload.gearSpecialOptions && typeof healedPayload.gearSpecialOptions === 'object'
+                      ? Object.keys(healedPayload.gearSpecialOptions as object).length
+                      : 0,
+                  gearItemsLen: Array.isArray(healedPayload.gearItems) ? healedPayload.gearItems.length : -1,
+                });
+                await recreateVerifiedSlot(healedPayload);
+              } else {
+                throw retryErr;
+              }
+            }
+          }
         } else if (isTransientFirestoreError(firstErr)) {
           // Single backoff retry for temporary WebChannel/mobile stalls
           await new Promise<void>((resolve) => {
@@ -3127,7 +3183,7 @@ export async function saveCharacterSlot(
         console.warn('[saveCharacterSlot] Transient timeout/network stall on', slotPath, '— keeping local backup for next sync.');
         throw new Error('unavailable: firestore operation timed out');
       }
-      handleFirestoreError(err, OperationType.UPDATE, slotPath);
+      handleFirestoreError(err, finalOp, slotPath);
     }
   };
 

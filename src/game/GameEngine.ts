@@ -11032,17 +11032,26 @@ export class FantasyGameEngine {
           : 0xdc2626
         : isDagger
           ? impact.isSlideCombo || impact.comboStep === 3
-            ? 0xf43f5e
-            : 0xdc2626
+            ? 0xf8fafc
+            : 0xe2e8f0
           : this.character.transformed
             ? 0xd8b4fe
             : impact.isSlideCombo || impact.comboStep === 3
               ? 0xfde047
               : 0x8ef9ff;
+      const sparkCount = isDagger
+        ? impact.isSlideCombo
+          ? 16
+          : impact.comboStep === 3
+            ? 14
+            : 10
+        : impact.isSlideCombo || impact.comboStep === 3
+          ? 30
+          : 20;
       this.world.spawnPunchSparks(
         impact.worldOrigin,
         impact.forwardDir,
-        impact.isSlideCombo || impact.comboStep === 3 ? 30 : 20,
+        sparkCount,
         sparkTint,
       );
 
