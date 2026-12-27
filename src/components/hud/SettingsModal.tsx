@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getGoldTextColorClass, MAX_GOLD } from '../../shared/gold';
 import {
   Coins,
   Crown,
@@ -21,10 +22,10 @@ import { type GameSettings, type QualityLevel } from '../../game/settings';
 import { soundManager } from '../../game/soundManager';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
-const QUALITY_OPTIONS: ReadonlyArray<{ id: QualityLevel; label: string }> = [
-  { id: 'low', label: 'ต่ำ' },
-  { id: 'medium', label: 'กลาง' },
-  { id: 'high', label: 'สูง' },
+const QUALITY_OPTIONS: ReadonlyArray<{ id: QualityLevel; label: string; hint: string }> = [
+  { id: 'low', label: 'ต่ำ', hint: 'ปิดเงา · ปิด Bloom · ปิดเมฆลอย · ลื่นไหลสูงสุด' },
+  { id: 'medium', label: 'กลาง', hint: 'เงามาตรฐาน · แสงนุ่มนวล · หมอกสมดุล · ภาพสวยลื่น' },
+  { id: 'high', label: 'สูง', hint: 'เงาคมชัด · แสง HDR จัดเต็ม · มุมมองโปร่งใสสมจริง' },
 ];
 
 interface SettingsModalProps {
@@ -43,9 +44,11 @@ interface SettingsModalProps {
   isGmAccount?: boolean;
   playerLevel?: number;
   playerGold?: number;
+  playerCash?: number;
   onGmAddLevels?: (delta: number) => void;
   onGmSetLevel?: (level: number) => void;
   onGmAddGold?: (amount: number) => void;
+  onGmAddCash?: (amount: number) => void;
   onGmSpawnAllItems?: () => void;
   onGmSpawnItem?: (itemId: BagItemId, qty: number) => void;
   onGmMaxUpgrades?: () => void;
@@ -67,9 +70,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   isGmAccount = false,
   playerLevel = 1,
   playerGold = 0,
+  playerCash = 0,
   onGmAddLevels,
   onGmSetLevel,
   onGmAddGold,
+  onGmAddCash,
   onGmSpawnAllItems,
   onGmSpawnItem,
   onGmMaxUpgrades,
@@ -283,11 +288,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 />
               </div>
 
-              {/* Quality (Effects & Grass) */}
+              {/* Quality (Draw distance, background mist blur, sharpness) */}
               <div className="border-t border-amber-500/25 pt-2">
-                <div className="mb-1 flex items-center justify-between">
+                <div className="mb-1 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-amber-200">คุณภาพของเกม</span>
-                  <span className="text-[10px] text-amber-200/70">ต่ำปิดหญ้า · เอฟเฟค</span>
+                  <span className="text-[10px] text-amber-200/70">ความคมชัด · เงา · แสงเอฟเฟค</span>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {QUALITY_OPTIONS.map((opt) => {
@@ -309,6 +314,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                     );
                   })}
                 </div>
+                <p className="mt-1 text-[10px] text-amber-100/75">
+                  {QUALITY_OPTIONS.find((opt) => opt.id === settings.quality)?.hint}
+                </p>
               </div>
             </div>
 
@@ -351,7 +359,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 >
                   <div>
                     <div className="text-xs font-bold text-amber-100">ปิดการเคลื่อนไหวของฉาก</div>
-                    <div className="text-[10px] text-amber-200/70">หยุดหญ้า ต้นไม้ เมฆ</div>
+                    <div className="text-[10px] text-amber-200/70">หยุดต้นไม้ น้ำ เมฆ</div>
                   </div>
                   <span
                     aria-hidden="true"
@@ -452,7 +460,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   <span>แผงควบคุม Super GM (sova2519@gmail.com)</span>
                 </span>
                 <span className="font-display text-[11px] font-bold text-red-200 tabular-nums">
-                  Lv.{playerLevel}/{MAX_PLAYER_LEVEL} · {playerGold.toLocaleString()} G
+                  Lv.{playerLevel}/{MAX_PLAYER_LEVEL} ·{' '}
+                  <span className={getGoldTextColorClass(playerGold, 'text-red-200')}>
+                    {playerGold.toLocaleString()} G
+                  </span>{' '}
+                  · <span className="text-emerald-300">{playerCash.toLocaleString()} C</span>
                 </span>
               </div>
 
@@ -520,13 +532,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 <button
                   type="button"
                   onClick={() => {
-                    onGmAddGold?.(10000000);
-                    notifyGm('เติมเงินสูงสุด 10,000,000 G เรียบร้อย');
+                    onGmAddGold?.(MAX_GOLD);
+                    notifyGm('เติมเงินสูงสุด 1,000,000,000 G เรียบร้อย');
                   }}
                   className="knight-btn knight-ornate-btn knight-ornate-btn-active flex w-full min-w-fit items-center justify-center gap-1 whitespace-nowrap rounded-md px-3 py-2 text-[11px] font-black text-amber-50"
                 >
                   <Coins className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>MAX 10M G</span>
+                  <span>MAX 1000M G</span>
+                </button>
+              </div>
+
+              {/* Cash Controls */}
+              <div className="grid grid-cols-1 gap-1.5 min-[420px]:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onGmAddCash?.(5000);
+                    notifyGm('เสก Cash +5,000 C เรียบร้อย');
+                  }}
+                  className="knight-btn knight-ornate-btn flex w-full min-w-fit items-center justify-center gap-1 whitespace-nowrap rounded-md border-emerald-400/55 px-3 py-2 text-[11px] font-extrabold text-emerald-200"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                  <span>+5K C</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onGmAddCash?.(50000);
+                    notifyGm('เสก Cash +50,000 C เรียบร้อย');
+                  }}
+                  className="knight-btn knight-ornate-btn flex w-full min-w-fit items-center justify-center gap-1 whitespace-nowrap rounded-md border-emerald-400/55 px-3 py-2 text-[11px] font-extrabold text-emerald-200"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                  <span>+50K C</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onGmAddCash?.(100_000_000);
+                    notifyGm('เติม Cash สูงสุด 100,000,000 C เรียบร้อย');
+                  }}
+                  className="knight-btn knight-ornate-btn knight-ornate-btn-active flex w-full min-w-fit items-center justify-center gap-1 whitespace-nowrap rounded-md border-emerald-400/75 px-3 py-2 text-[11px] font-black text-emerald-100"
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-200" aria-hidden="true" />
+                  <span>MAX 100M C</span>
                 </button>
               </div>
 

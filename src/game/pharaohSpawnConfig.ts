@@ -123,9 +123,9 @@ function isSafePharaohMonsterPoint(
   // Keep clear of North Sanctuary dais, steps, altar & Pharaoh statue
   if (z <= -25.0 && Math.abs(x) <= 9.2) return false;
 
-  // Keep clear of Floor 1 South warp portal safe zone (0, 36.8) or basement South centerpiece brazier (0, 37.2)
+  // Keep clear of Floor 1 South warp portal safe zone (0, 40.2) or basement South centerpiece brazier (0, 37.2)
   if (floorIdx === 0) {
-    if (Math.hypot(x, z - 36.8) < 13.8) return false;
+    if (Math.hypot(x, z - 40.2) < 13.8) return false;
   } else {
     if (Math.hypot(x, z - 37.2) < 3.6) return false;
   }

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { getGoldTextColorClass } from '../../shared/gold';
 import {
   ArrowLeft,
   Castle,
@@ -6,6 +7,7 @@ import {
   Coins,
   Crown,
   Lock,
+  Navigation,
   ScrollText,
   ShieldCheck,
   Skull,
@@ -13,6 +15,7 @@ import {
   Unlock,
   XCircle,
 } from 'lucide-react';
+import type { QuestAutoWalkHudState, QuestAutoWalkTargetKind } from '../../game/GameEngine';
 import { makeGearPieceItemId, PIECE_SLOT_LABEL_TH } from '../../game/inventory';
 import type { CharacterClass, TransformQuestStatus } from '../../game/mapData';
 import { getClassPrimaryWeaponSlot, type GearPieceSlot } from '../../game/progression';
@@ -37,6 +40,9 @@ export interface VillageChiefModalProps {
   onClose: () => void;
   onAcceptQuest: () => { ok: boolean; message: string };
   onCompleteQuest: () => { ok: boolean; message: string };
+  questAutoWalk?: QuestAutoWalkHudState;
+  onStartQuestAutoWalk?: (kind: QuestAutoWalkTargetKind) => void;
+  onStopQuestAutoWalk?: () => void;
   onCreateGuild: (guildName: string) => Promise<{ ok: boolean; message: string }> | { ok: boolean; message: string };
   onOpenGuildModal?: () => void;
 }
@@ -58,6 +64,9 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
     onClose,
     onAcceptQuest,
     onCompleteQuest,
+    questAutoWalk,
+    onStartQuestAutoWalk,
+    onStopQuestAutoWalk,
     onCreateGuild,
     onOpenGuildModal,
   }) => {
@@ -174,7 +183,7 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                     </div>
                     <p className="text-[11px] text-amber-100/75">
                       {classLabel} · Lv.{playerLevel} · เงินคงเหลือ{' '}
-                      <strong className="text-amber-300 tabular-nums">{playerGold.toLocaleString()} G</strong>
+                      <strong className={`tabular-nums ${getGoldTextColorClass(playerGold, 'text-amber-300')}`}>{playerGold.toLocaleString()} G</strong>
                     </p>
                   </div>
                 </div>
@@ -594,23 +603,53 @@ export const VillageChiefModal: React.FC<VillageChiefModalProps> = React.memo(
                         <span>{playerLevel >= 30 ? 'รับภารกิจ' : `ต้องเลเวลครบ 30 (Lv.${playerLevel}/30)`}</span>
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={!canComplete}
-                        onClick={handleComplete}
-                        className={`knight-ornate-btn inline-flex items-center gap-1.5 rounded-lg px-5 py-2 text-xs font-extrabold ${
-                          canComplete
-                            ? 'knight-ornate-btn-active text-amber-100 shadow-[0_0_20px_rgba(245,158,11,0.45)] hover:brightness-110'
-                            : 'cursor-not-allowed opacity-60 text-stone-300'
-                        }`}
-                      >
-                        <Sparkles className="h-4 w-4 text-amber-300" aria-hidden="true" />
-                        <span>
-                          {canComplete
-                            ? 'ส่งเควส · ปลดล็อคแปลงร่าง & รับรางวัล'
-                            : `กำลังล่า Lv.33 (${Math.min(TARGET_KILLS, questKills)}/${TARGET_KILLS})`}
-                        </span>
-                      </button>
+                      <>
+                        {!canComplete && onStartQuestAutoWalk && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (
+                                questAutoWalk?.active &&
+                                questAutoWalk.targetKind === 'transform_quest'
+                              ) {
+                                onStopQuestAutoWalk?.();
+                              } else {
+                                onStartQuestAutoWalk('transform_quest');
+                                onClose();
+                              }
+                            }}
+                            className={`knight-ornate-btn inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-extrabold hover:brightness-110 ${
+                              questAutoWalk?.active && questAutoWalk.targetKind === 'transform_quest'
+                                ? 'text-rose-200'
+                                : 'knight-ornate-btn-active text-emerald-100'
+                            }`}
+                          >
+                            <Navigation className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                            <span>
+                              {questAutoWalk?.active && questAutoWalk.targetKind === 'transform_quest'
+                                ? 'หยุดวิ่งอัตโนมัติ'
+                                : 'วิ่งไปหาเป้าหมาย'}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!canComplete}
+                          onClick={handleComplete}
+                          className={`knight-ornate-btn inline-flex items-center gap-1.5 rounded-lg px-5 py-2 text-xs font-extrabold ${
+                            canComplete
+                              ? 'knight-ornate-btn-active text-amber-100 shadow-[0_0_20px_rgba(245,158,11,0.45)] hover:brightness-110'
+                              : 'cursor-not-allowed opacity-60 text-stone-300'
+                          }`}
+                        >
+                          <Sparkles className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                          <span>
+                            {canComplete
+                              ? 'ส่งเควส · ปลดล็อคแปลงร่าง & รับรางวัล'
+                              : `กำลังล่า Lv.33 (${Math.min(TARGET_KILLS, questKills)}/${TARGET_KILLS})`}
+                          </span>
+                        </button>
+                      </>
                     )}
 
                     <button

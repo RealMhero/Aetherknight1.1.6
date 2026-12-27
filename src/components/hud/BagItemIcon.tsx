@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import {
   BAG_ITEM_DEFS,
   type BagItemId,
+  CASH_POTION_DEFS,
   getSetPieceIconPath,
+  isCashPotionId,
   parseGearPieceItemId,
   type SetPieceKey,
 } from '../../game/inventory';
@@ -809,6 +811,18 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
       );
     }
 
+    if (isCashPotionId(itemId)) {
+      const def = CASH_POTION_DEFS[itemId];
+      return (
+        <img
+          src={resolveAssetUrl(def.icon)}
+          alt={def.nameTh}
+          draggable={false}
+          className={`${className} select-none object-contain`}
+        />
+      );
+    }
+
     switch (itemId) {
       case 'hp_potion':
         return <RemoteBagIcon logicalPath="/ui/drops/hp-potion.webp" className={className} />;
@@ -948,6 +962,9 @@ export const SkillIconBadge: React.FC<{
   className?: string;
 }> = React.memo(({ icon, alt, className = 'h-full w-full' }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [icon]);
   const isBareToken = typeof icon === 'string' && !icon.includes('/') && !icon.startsWith('http') && !icon.startsWith('data:');
 
   return (

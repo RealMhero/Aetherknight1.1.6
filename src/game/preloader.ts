@@ -12,11 +12,20 @@ import {
   ModelByteProgressTracker,
 } from './assetDownloader';
 import { preloadBlacksmithNpcModel } from './blacksmithNpc';
-import { preloadCharacterGlbModels } from './character/glbModels';
-import type { FantasyGameEngine, HudSnapshot } from './GameEngine';
+import {
+  ensureCharacterSliceLoaded,
+  getCharacterPreloadUrls,
+  getCharacterUrlsForAppearance,
+  preloadCharacterGlbModels,
+} from './character/glbModels';
+import { resolveBossKindForMap, type FantasyGameEngine, type HudSnapshot } from './GameEngine';
 import { ACTIVE_MAP_ID, type PlayerSaveData, type WorldMapData } from './mapData';
-import { preloadAllMonsterGlbModels } from './monsterGlbModels';
-import type { GameSettings } from './settings';
+import {
+  getMonsterGlbFilesForMap,
+  preloadAllMonsterGlbModels,
+  preloadMonsterGlbModelsForMap,
+} from './monsterGlbModels';
+import { shouldUseLowMemoryAssetMode, type GameSettings } from './settings';
 import { preloadVillageGuardModel } from './villageGuard';
 import { preloadVillageNpcModels } from './villageNpcs';
 import { preloadPharaohWorldModels } from './world/pharaohModels';
@@ -58,15 +67,83 @@ export async function preloadAllGameResources(
     isCancelled,
   } = options;
 
-  const tracker = new ModelByteProgressTracker(ALL_PRELOAD_MODEL_URLS);
+  const lowMem = shouldUseLowMemoryAssetMode();
   let highestPct = 2;
-  let latestLabel = 'กำลังโหลดข้อมูลแผนที่และโมเดลมอนสเตอร์ 3D ทั้งหมด...';
+  let latestLabel = 'กำลังโหลดข้อมูลแผนที่และโมเดลมอนสเตอร์ 3D...';
+  onProgress(highestPct, latestLabel);
+
+  const [mapResult, engineMod, hudMod] = await Promise.all([
+    preloadAllWorldMaps(ACTIVE_MAP_ID, (done, total, mapName) => {
+      if (!isCancelled()) {
+        latestLabel = `โหลดข้อมูลแมพ "${mapName}" (${done}/${total}) และแพทช์ 3D...`;
+        onProgress(Math.max(highestPct, 3), latestLabel);
+      }
+    }),
+    import('./GameEngine'),
+    import('../components/GameHUD'),
+  ]);
+
+  if (isCancelled()) return null;
+
+  const savedPre = getLatestSave();
+  const savedExtraCharUrls = savedPre
+    ? getCharacterUrlsForAppearance({
+        characterClass: savedPre.characterClass ?? 'knight',
+        armorTiers: [
+          savedPre.equippedSet ?? 'lv1',
+          ...(savedPre.equippedGear?.armor && savedPre.equippedGear.armor !== 'none'
+            ? [savedPre.equippedGear.armor]
+            : []),
+        ],
+        weaponTiers: [
+          ...(savedPre.equippedGear?.sword && savedPre.equippedGear.sword !== 'none'
+            ? [savedPre.equippedGear.sword]
+            : []),
+          ...(savedPre.equippedGear?.bow && savedPre.equippedGear.bow !== 'none'
+            ? [savedPre.equippedGear.bow]
+            : []),
+          ...(savedPre.equippedGear?.orb && savedPre.equippedGear.orb !== 'none'
+            ? [savedPre.equippedGear.orb]
+            : []),
+          ...(savedPre.equippedGear?.dagger && savedPre.equippedGear.dagger !== 'none'
+            ? [savedPre.equippedGear.dagger]
+            : []),
+        ],
+        includeTransform: Boolean(savedPre.isTransformed),
+      })
+    : [];
+
+  const needPharaoh =
+    !lowMem ||
+    mapResult.mapData.biome === 'ghost_wasteland' ||
+    mapResult.mapData.biome === 'pharaoh_temple';
+
+  const activeBossKind = resolveBossKindForMap(mapResult.mapData);
+  const trackerUrls = lowMem
+    ? Array.from(
+        new Set([
+          ...getCharacterPreloadUrls(savedExtraCharUrls),
+          '/models/npc1-v1.glb',
+          '/models/npcyam-v1.glb',
+          '/models/npc2-v1.glb',
+          '/models/npc3-v1.glb',
+          '/models/npc4-v1.glb',
+          '/models/tonmai1-v1.glb',
+          ...(needPharaoh ? ['/models/mapfalo-v1.glb', '/models/mapacc-v1.glb'] : []),
+          ...getMonsterGlbFilesForMap(mapResult.mapData, activeBossKind).map(
+            (f) => `/models/${f}`,
+          ),
+        ]),
+      )
+    : ALL_PRELOAD_MODEL_URLS;
+
+  const tracker = new ModelByteProgressTracker(trackerUrls);
 
   const emitProgress = (label?: string) => {
     if (isCancelled()) return;
     if (label) latestLabel = label;
     const snap = tracker.getSnapshot();
-    highestPct = Math.max(highestPct, Math.min(84, Math.round(3 + snap.fraction * 81)));
+    highestPct = Math.max(highestPct, Math.min(84, Math.round(4 + snap.fraction * 80)));
     onProgress(highestPct, latestLabel, snap.loadedMb, snap.totalMb);
   };
 
@@ -82,57 +159,103 @@ export async function preloadAllGameResources(
     emitProgress(`เตือน: โหลดไฟล์ ${logicalPath.split('/').pop() ?? logicalPath} ไม่สำเร็จ (${reason})`);
   };
 
-  // Stage 1: Fetch all 6 maps (including Demon Dungeon), all monster & boss GLBs, hero/armor/wing/weapon GLBs, NPC GLBs, tree GLB, pharaoh GLBs & UI media upfront without letting single optional asset failure crash the app
-  const [mapResult, engineMod, hudMod] = await Promise.all([
-    preloadAllWorldMaps(ACTIVE_MAP_ID, (done, total, mapName) => {
-      emitProgress(`โหลดข้อมูลแมพ "${mapName}" (${done}/${total}) และแพทช์ 3D...`);
-    }),
-    import('./GameEngine'),
-    import('../components/GameHUD'),
-    preloadUiAndMediaAssets().catch((err) => {
+  if (lowMem) {
+    await preloadUiAndMediaAssets().catch((err) => {
       recordFailure('ui-media-assets', err);
-    }),
-    preloadCharacterGlbModels((_frac, label) => {
+    });
+    if (isCancelled()) return null;
+    await yieldNextFrame();
+    await preloadCharacterGlbModels((_frac, label) => {
       emitProgress(label);
-    }, onBytes).catch((err) => {
+    }, onBytes, savedExtraCharUrls).catch((err) => {
       recordFailure('character-models', err);
-    }),
-    preloadBlacksmithNpcModel((_frac, label) => {
+    });
+    if (isCancelled()) return null;
+    await yieldNextFrame();
+    await preloadBlacksmithNpcModel((_frac, label) => {
       emitProgress(label);
     }, onBytes).catch((err) => {
       recordFailure('npc1-v1.glb', err);
       return null;
-    }),
-    preloadVillageNpcModels((_frac, label) => {
+    });
+    await preloadVillageNpcModels((_frac, label) => {
       emitProgress(label);
     }, onBytes).catch((err) => {
       recordFailure('village-npcs', err);
-    }),
-    preloadVillageGuardModel((_frac, label) => {
+    });
+    await preloadVillageGuardModel((_frac, label) => {
       emitProgress(label);
     }, onBytes).catch((err) => {
       recordFailure('npcyam-v1.glb', err);
       return null;
-    }),
-    preloadTreeGlbModel((loaded, total, meta) =>
+    });
+    await preloadTreeGlbModel((loaded, total, meta) =>
       onBytes('/models/tonmai1-v1.glb', loaded, total, meta),
     ).catch((err) => {
       recordFailure('tonmai1-v1.glb', err);
       return null;
-    }),
-    preloadPharaohWorldModels(onBytes).catch((err) => {
-      recordFailure('pharaoh-models', err);
-    }),
-    preloadAllMonsterGlbModels(
+    });
+    if (needPharaoh) {
+      await preloadPharaohWorldModels(onBytes).catch((err) => {
+        recordFailure('pharaoh-models', err);
+      });
+    }
+    await preloadMonsterGlbModelsForMap(
+      mapResult.mapData,
+      activeBossKind,
+      (_frac, label) => emitProgress(label),
       onBytes,
-      (done, total) => {
-        emitProgress(`กำลังโหลดโมเดลมอนสเตอร์และบอสทั้งหมด (${done}/${total})...`);
-      },
-      yieldNextFrame,
     ).catch((err) => {
       recordFailure('monster-models', err);
-    }),
-  ]);
+    });
+  } else {
+    await Promise.all([
+      preloadUiAndMediaAssets().catch((err) => {
+        recordFailure('ui-media-assets', err);
+      }),
+      preloadCharacterGlbModels((_frac, label) => {
+        emitProgress(label);
+      }, onBytes).catch((err) => {
+        recordFailure('character-models', err);
+      }),
+      preloadBlacksmithNpcModel((_frac, label) => {
+        emitProgress(label);
+      }, onBytes).catch((err) => {
+        recordFailure('npc1-v1.glb', err);
+        return null;
+      }),
+      preloadVillageNpcModels((_frac, label) => {
+        emitProgress(label);
+      }, onBytes).catch((err) => {
+        recordFailure('village-npcs', err);
+      }),
+      preloadVillageGuardModel((_frac, label) => {
+        emitProgress(label);
+      }, onBytes).catch((err) => {
+        recordFailure('npcyam-v1.glb', err);
+        return null;
+      }),
+      preloadTreeGlbModel((loaded, total, meta) =>
+        onBytes('/models/tonmai1-v1.glb', loaded, total, meta),
+      ).catch((err) => {
+        recordFailure('tonmai1-v1.glb', err);
+        return null;
+      }),
+      preloadPharaohWorldModels(onBytes).catch((err) => {
+        recordFailure('pharaoh-models', err);
+      }),
+      preloadAllMonsterGlbModels(
+        onBytes,
+        (done, total) => {
+          emitProgress(`กำลังโหลดโมเดลมอนสเตอร์และบอสทั้งหมด (${done}/${total})...`);
+        },
+        yieldNextFrame,
+      ).catch((err) => {
+        recordFailure('monster-models', err);
+      }),
+    ]);
+  }
+  void ensureCharacterSliceLoaded;
 
   if (isCancelled()) return null;
 

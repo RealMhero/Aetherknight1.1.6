@@ -8,6 +8,12 @@ import {
   parseGlbArrayBuffer,
 } from './assetDownloader';
 import { createBannerNameplateTexture } from './nameplateRenderer';
+import {
+  capObjectTexturesResolution,
+  collectMaterialTextures,
+  disposeUnusedGltfScene,
+} from './performanceOptimizer';
+import { shouldUseLowMemoryAssetMode } from './settings';
 import type { ProceduralTexturePack } from './textures';
 
 export type VillageNpcKind = 'shopkeeper' | 'skill_master' | 'village_chief';
@@ -107,15 +113,22 @@ export async function preloadVillageNpcModels(
   const loader = new GLTFLoader();
   let completed = 0;
 
+  const concurrency = shouldUseLowMemoryAssetMode() ? 1 : kinds.length;
+  let cursor = 0;
+
   loadAllPromise = (async () => {
-    await Promise.all(
-      kinds.map(async (kind) => {
+    const worker = async () => {
+      while (cursor < kinds.length) {
+        const kind = kinds[cursor++];
         const spec = NPC_SPECS[kind];
         try {
           const buffer = await fetchArrayBufferWithProgress(spec.url, (loaded, total, meta) => {
             onBytes?.(spec.url, loaded, total, meta);
           });
           const gltf = await parseGlbArrayBuffer(loader, buffer);
+          if (shouldUseLowMemoryAssetMode()) {
+            capObjectTexturesResolution(gltf.scene, 512, 256);
+          }
           gltf.scene.updateMatrixWorld(true);
           const rawParts: CachedNpcPart[] = [];
           const totalBox = new THREE.Box3();
@@ -152,6 +165,7 @@ export async function preloadVillageNpcModels(
             }
             rawParts.push({ geometry: geo, material: mat });
           });
+          const retainedTextures = new Set<THREE.Texture>();
           if (rawParts.length > 0 && !totalBox.isEmpty()) {
             const size = new THREE.Vector3();
             const center = new THREE.Vector3();
@@ -165,9 +179,11 @@ export async function preloadVillageNpcModels(
               part.geometry.applyMatrix4(normMat);
               part.geometry.computeBoundingBox();
               part.geometry.computeBoundingSphere();
+              collectMaterialTextures(part.material, retainedTextures);
             }
             cachedNpcModels[kind] = { parts: rawParts };
           }
+          disposeUnusedGltfScene(gltf.scene, retainedTextures);
         } catch (err) {
           const reason = err instanceof Error ? err.message : `ไม่สามารถโหลด ${spec.url} ได้`;
           reportAssetFailure({
@@ -182,8 +198,10 @@ export async function preloadVillageNpcModels(
           completed += 1;
           onProgress?.(completed / kinds.length, `กำลังโหลด ${spec.label}...`);
         }
-      }),
-    );
+      }
+    };
+
+    await Promise.all(Array.from({ length: Math.min(concurrency, kinds.length) }, () => worker()));
 
     for (const cb of [...readyListeners]) {
       readyListeners.delete(cb);
@@ -292,8 +310,8 @@ export class VillageNpc {
     for (const part of asset.parts) {
       const mat = part.material.clone();
       const mesh = new THREE.Mesh(part.geometry, mat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       if (!this.npcMesh) this.npcMesh = mesh;
       this.modelHolder.add(mesh);
       this.disposables.push(mat);

@@ -20,14 +20,20 @@ import {
   type MonsterKind,
 } from './progression.ts';
 import type { PlayerPreferences } from './settings.ts';
-import { PLAYABLE_RADIUS, TERRAIN_SIZE } from './terrain.ts';
+
+export const PLAYABLE_RADIUS = 84;
+export const TERRAIN_SIZE = 340;
 
 export const VILLAGE_MAP_ID = 'village_stamina_v1';
+export const VILLAGE_PLAZA_CENTER = { x: 0, z: -7.5 } as const;
+export const VILLAGE_PLAZA_SPAWN_RADIUS = 3.8;
+export const VILLAGE_PLAZA_SPAWN = { x: 0, z: -5.4, yaw: round2(Math.PI) } as const;
 export const HEAVEN_FOREST_MAP_ID = 'heaven_forest_v1';
 export const DEMON_CAVE_MAP_ID = 'demon_cave_v1';
 export const GHOST_WASTELAND_MAP_ID = 'ghost_wasteland_v1';
 export const PHARAOH_TEMPLE_MAP_ID = 'pharaoh_temple_v1';
 export { DEMON_DUNGEON_MAP_ID };
+export const ICE_VALLEY_MAP_ID = 'ice_valley_v1';
 
 // Starting map: หมู่บ้านสเตมิน่า
 export const ACTIVE_MAP_ID = VILLAGE_MAP_ID;
@@ -54,7 +60,8 @@ export type MapBiome =
   | 'demon_cave'
   | 'ghost_wasteland'
   | 'pharaoh_temple'
-  | 'demon_dungeon';
+  | 'demon_dungeon'
+  | 'ice_valley';
 
 export const MAP_SCENE_IMAGES: Record<string, string> = {
   [VILLAGE_MAP_ID]: resolveAssetUrl('/src/assets/images/map_scene_village_1796758157907.jpg'),
@@ -63,12 +70,14 @@ export const MAP_SCENE_IMAGES: Record<string, string> = {
   [GHOST_WASTELAND_MAP_ID]: resolveAssetUrl('/src/assets/images/map_scene_ghost_wasteland_1796758157629.jpg'),
   [PHARAOH_TEMPLE_MAP_ID]: '/assets/aistudio/1797088654496_6bb84b96.jpg',
   [DEMON_DUNGEON_MAP_ID]: '/assets/aistudio/1797672764593_654103b7.jpg',
+  [ICE_VALLEY_MAP_ID]: '/assets/aistudio/1798296852699_920948b6.jpg',
   village: resolveAssetUrl('/src/assets/images/map_scene_village_1796758157907.jpg'),
   heaven_forest: resolveAssetUrl('/src/assets/images/map_scene_heaven_forest_1796758157903.jpg'),
   demon_cave: resolveAssetUrl('/src/assets/images/map_scene_demon_cave_1796758158653.jpg'),
   ghost_wasteland: resolveAssetUrl('/src/assets/images/map_scene_ghost_wasteland_1796758157629.jpg'),
   pharaoh_temple: '/assets/aistudio/1797088654496_6bb84b96.jpg',
   demon_dungeon: '/assets/aistudio/1797672764593_654103b7.jpg',
+  ice_valley: '/assets/aistudio/1798296852699_920948b6.jpg',
 };
 
 export const MAP_BIOME_LABELS: Record<MapBiome, string> = {
@@ -78,6 +87,7 @@ export const MAP_BIOME_LABELS: Record<MapBiome, string> = {
   ghost_wasteland: 'แดนต้องคำสาป · มอนสเตอร์ Lv.33 - Lv.50',
   pharaoh_temple: 'วิหารโบราณแห่งฟาโร · มอนสเตอร์ Lv.51 - บอส Lv.60',
   demon_dungeon: 'ดันเจี้ยน 6 ห้อง · เวลา 10 นาที · มินิบอส Lv.65 · บอส Lv.70',
+  ice_valley: 'หุบเขาน้ำแข็ง · มอนสเตอร์ Lv.72 - มหาเทพบอสยอดเขา Lv.105',
 };
 
 export const MAP_LIMITS = {
@@ -154,6 +164,7 @@ export interface GuardSpawnDef {
   z: number;
   patrolRadius: number;
   name: string;
+  yaw?: number;
 }
 
 export type LandmarkKind =
@@ -164,7 +175,8 @@ export type LandmarkKind =
   | 'corner_graveyard'
   | 'cave_pillar'
   | 'ghost_crypt'
-  | 'pharaoh_entrance';
+  | 'pharaoh_entrance'
+  | 'ice_valley_entrance';
 
 export interface LandmarkDef {
   kind: LandmarkKind;
@@ -216,6 +228,8 @@ export interface PlayerSaveData {
   manaHits: number;
   highestDamage: number;
   gold: number;
+  cash?: number;
+  cashPotions?: Record<string, number>;
   hpPotions: number;
   expPotions: number;
   divineElixirs: number;
@@ -274,8 +288,11 @@ export interface PlayerSaveData {
 
 const VALID_MONSTER_KINDS: ReadonlySet<MonsterKind> = new Set([
   'lv3_deer',
+  'lv5_fierce_deer',
   'lv6_wolf',
+  'lv9_alpha_wolf',
   'lv11_bear',
+  'lv15_black_bear',
   'lv18_panther_boss',
   'lv20_bat',
   'lv23_spider',
@@ -296,6 +313,11 @@ const VALID_MONSTER_KINDS: ReadonlySet<MonsterKind> = new Set([
   'lv63_dun_zealot',
   'lv65_dungeon_miniboss',
   'lv70_dungeon_finalboss',
+  'lv72_frost_wolf',
+  'lv78_ice_bear',
+  'lv84_frost_knight',
+  'lv90_ice_titan_boss',
+  'lv100_summit_raid_boss',
 ]);
 
 const LEGACY_MONSTER_KIND_MAP: Record<string, MonsterKind> = {
@@ -320,6 +342,7 @@ const VALID_BIOMES: ReadonlySet<MapBiome> = new Set([
   'ghost_wasteland',
   'pharaoh_temple',
   'demon_dungeon',
+  'ice_valley',
 ]);
 
 const VALID_LANDMARK_KINDS: ReadonlySet<LandmarkKind> = new Set([
@@ -331,6 +354,7 @@ const VALID_LANDMARK_KINDS: ReadonlySet<LandmarkKind> = new Set([
   'cave_pillar',
   'ghost_crypt',
   'pharaoh_entrance',
+  'ice_valley_entrance',
 ]);
 
 function round2(n: number): number {
@@ -345,49 +369,77 @@ function seededRand(seed: number): () => number {
   };
 }
 
-// 1. Map 1: หมู่บ้านสเตมิน่า (Starter Safe Village + Patrolling Guards + Crystal Mine Yard + Warp to ป่าใต้ภูเขาสวรรค์)
+// 1. Map 1: หมู่บ้านสเตมิน่า (Expanded 96m 6-Zone Medieval Valley — zero overlaps, lush pine valley backdrop)
 export function buildVillageStaminaMapData(): WorldMapData {
   const rand = seededRand(10101);
-  const treeCoords: TreeCoord[] = [];
-  for (let i = 0; i < 62 && treeCoords.length < 24; i++) {
-    const r = 34 + rand() * 32;
-    const ang = rand() * Math.PI * 2;
-    const x = Math.cos(ang) * r;
-    const z = Math.sin(ang) * r;
-    if (Math.abs(x) < 10 && z < 8 && z > -42) continue;
-    // Keep back-of-village Crystal Mining Yard clear (center z = 48, x in [-12..12])
-    if (Math.abs(x) < 13 && z > 35 && z < 61) continue;
-    // Keep front of Blacksmith Cottage clear
-    if (Math.hypot(x + 20, z - 31) < 5) continue;
-    treeCoords.push({
-      x: round2(x),
-      z: round2(z),
-      scale: round2(0.85 + rand() * 0.45),
-      rotY: round2(rand() * Math.PI * 2),
-      isMagic: rand() < 0.25,
-    });
-  }
+  const treeCoords: TreeCoord[] = [
+    // Skill Master (Zone 4 NW terrace x=-46, z=-18) pine grove frame
+    { x: -64.0, z: -26.0, scale: 1.32, rotY: 0.4, isMagic: false },
+    { x: -65.5, z: -15.0, scale: 1.18, rotY: 1.8, isMagic: false },
+    { x: -62.0, z: -3.5, scale: 1.36, rotY: 2.9, isMagic: false },
+    { x: -55.0, z: -36.0, scale: 1.24, rotY: 0.9, isMagic: false },
+    { x: -42.0, z: -36.5, scale: 1.2, rotY: 4.1, isMagic: false },
+    { x: -30.0, z: -33.0, scale: 1.08, rotY: 1.2, isMagic: false },
+    { x: -24.5, z: -24.5, scale: 1.12, rotY: 2.3, isMagic: false },
+    // Village Chief (Zone 3 N plateau x=0, z=-36) alpine pine backdrop
+    { x: -24.0, z: -50.0, scale: 1.42, rotY: 0.7, isMagic: false },
+    { x: -11.0, z: -54.5, scale: 1.48, rotY: 2.1, isMagic: false },
+    { x: 11.0, z: -54.5, scale: 1.4, rotY: 3.4, isMagic: false },
+    { x: 22.0, z: -50.5, scale: 1.3, rotY: 5.0, isMagic: false },
+    { x: 31.0, z: -44.0, scale: 1.18, rotY: 1.5, isMagic: false },
+    // Mining Zone (Zone 1 NE cliff x=49, z=-24) ridge pines
+    { x: 58.0, z: -41.0, scale: 1.25, rotY: 2.4, isMagic: false },
+    { x: 69.0, z: -28.0, scale: 1.34, rotY: 4.2, isMagic: false },
+    { x: 68.0, z: -12.0, scale: 1.22, rotY: 0.6, isMagic: false },
+    { x: 56.5, z: -2.0, scale: 1.12, rotY: 3.5, isMagic: false },
+    // Blacksmith (Zone 2 SE x=42, z=16) riverside pine framing
+    { x: 58.0, z: 9.0, scale: 1.28, rotY: 0.8, isMagic: false },
+    { x: 59.5, z: 22.0, scale: 1.32, rotY: 3.1, isMagic: false },
+    { x: 51.0, z: 34.0, scale: 1.2, rotY: 5.4, isMagic: false },
+    { x: 40.0, z: 39.0, scale: 1.14, rotY: 1.9, isMagic: false },
+    // Campsite & South Gate (Zone 5 S) pine framing
+    { x: 20.5, z: 42.5, scale: 1.16, rotY: 2.8, isMagic: false },
+    { x: 14.0, z: 54.0, scale: 1.28, rotY: 0.3, isMagic: false },
+    { x: -13.5, z: 54.0, scale: 1.26, rotY: 4.5, isMagic: false },
+    { x: -19.5, z: 12.5, scale: 1.04, rotY: 1.7, isMagic: false },
+    // Residential (Zone 6 SW) cozy framing
+    { x: -46.5, z: 7.5, scale: 1.28, rotY: 1.1, isMagic: false },
+    { x: -49.5, z: 22.0, scale: 1.34, rotY: 3.7, isMagic: false },
+    { x: -47.0, z: 38.0, scale: 1.2, rotY: 2.2, isMagic: false },
+    { x: -34.0, z: 47.0, scale: 1.16, rotY: 5.1, isMagic: false },
+    { x: -24.5, z: 49.5, scale: 1.12, rotY: 0.5, isMagic: false },
+    // Distant valley ring pines for natural horizon depth
+    { x: -72.0, z: 6.0, scale: 1.48, rotY: 1.3, isMagic: false },
+    { x: -64.0, z: 42.0, scale: 1.52, rotY: 2.7, isMagic: false },
+    { x: -44.0, z: 62.0, scale: 1.44, rotY: 4.0, isMagic: false },
+    { x: 46.0, z: 58.0, scale: 1.46, rotY: 1.9, isMagic: false },
+    { x: 70.0, z: 40.0, scale: 1.5, rotY: 3.3, isMagic: false },
+    { x: 74.0, z: 6.0, scale: 1.42, rotY: 5.2, isMagic: false },
+    { x: -4.0, z: -68.0, scale: 1.58, rotY: 0.8, isMagic: false },
+    { x: 18.0, z: -66.0, scale: 1.54, rotY: 2.6, isMagic: false },
+    { x: -36.0, z: -58.0, scale: 1.52, rotY: 4.4, isMagic: false },
+  ];
 
   const rockCoords: RockCoord[] = [];
-  for (let i = 0; i < 18; i++) {
-    const r = 36 + rand() * 26;
+  for (let i = 0; i < 10; i++) {
+    const r = 64 + rand() * 14;
     const ang = rand() * Math.PI * 2;
     const rx = Math.cos(ang) * r;
     const rz = Math.sin(ang) * r;
-    if (Math.abs(rx) < 13 && rz > 35 && rz < 61) continue;
-    const s = 0.65 + rand() * 0.9;
+    if (Math.abs(rx) < 12 && rz > 44) continue;
+    const s = 0.85 + rand() * 1.1;
     rockCoords.push({
       x: round2(rx),
       z: round2(rz),
-      sx: round2(s),
-      sy: round2(s * 0.72),
-      sz: round2(s),
-      rx: 0.1,
+      sx: round2(s * (0.95 + rand() * 0.35)),
+      sy: round2(s * (0.58 + rand() * 0.28)),
+      sz: round2(s * (0.9 + rand() * 0.35)),
+      rx: round2((rand() - 0.5) * 0.25),
       ry: round2(rand() * Math.PI * 2),
-      rz: 0.1,
-      hue: 0.28,
-      sat: 0.08,
-      light: 0.85,
+      rz: round2((rand() - 0.5) * 0.25),
+      hue: round2(0.08 + rand() * 0.06),
+      sat: round2(0.06 + rand() * 0.08),
+      light: round2(0.56 + rand() * 0.14),
     });
   }
 
@@ -395,43 +447,34 @@ export function buildVillageStaminaMapData(): WorldMapData {
     mapId: VILLAGE_MAP_ID,
     name: 'หมู่บ้านสเตมิน่า',
     biome: 'village',
-    version: 7,
-    playableRadius: 68,
+    version: 13,
+    playableRadius: 76,
     terrainSize: TERRAIN_SIZE,
-    playerSpawn: { x: 0, z: 14, yaw: round2(Math.PI) },
+    playerSpawn: { ...VILLAGE_PLAZA_SPAWN },
     bossSpawn: { x: 0, z: 0, name: 'เขตปลอดภัย', level: 0 },
-    shrineCenter: { x: 0, z: 0 },
-    castlePos: { x: 0, y: 48, z: -125 },
+    shrineCenter: { x: 0, z: -36 },
+    castlePos: { x: 0, y: 48, z: -135 },
     portals: [
       {
         id: 'portal_village_to_forest',
         label: 'ป่าใต้ภูเขาสวรรค์',
         targetMapId: HEAVEN_FOREST_MAP_ID,
         x: 0,
-        z: -32,
-        rotY: 0,
+        z: 71,
+        rotY: round2(Math.PI),
         colorHex: '#38bdf8',
         spawnX: 0,
-        spawnZ: 34,
+        spawnZ: 161.5,
         spawnYaw: round2(Math.PI),
       },
     ],
+    // Single stationary guard standing watch in front of the empty SW cottage (-26, 3.5)
     guardSpawns: [
-      { x: -10, z: 6, patrolRadius: 7, name: 'ทหารยาม' },
-      { x: 10, z: 6, patrolRadius: 7, name: 'ทหารยาม' },
-      { x: -8, z: -16, patrolRadius: 8, name: 'ทหารยาม' },
-      { x: 8, z: -16, patrolRadius: 8, name: 'ทหารยาม' },
-      { x: 0, z: 22, patrolRadius: 6, name: 'ทหารยาม' },
+      { x: -22.13, z: 5.0, patrolRadius: 0, yaw: 1.2, name: 'ทหารยาม' },
     ],
     landmarks: [
-      { kind: 'village_fountain', x: 0, z: 0, rotY: 0, label: 'ลานน้ำพุหมู่บ้านสเตมิน่า' },
-      { kind: 'village_house', x: -18, z: 12, rotY: 0.85, label: 'โรงเตี๊ยมสเตมิน่า' },
-      { kind: 'village_house', x: 19, z: 10, rotY: -0.95, label: 'คลังอาวุธอัศวิน' },
-      { kind: 'village_house', x: -20, z: -12, rotY: 1.95, label: 'หอพักทหารยาม' },
-      { kind: 'village_house', x: 20, z: -12, rotY: -1.95, label: 'เรือนสมุนไพร' },
-      { kind: 'village_house', x: -24, z: 26, rotY: 0.45, label: 'กระท่อมช่างตีเหล็ก' },
-      { kind: 'village_house', x: 24, z: 25, rotY: -0.45, label: 'กระท่อมนักผจญภัย' },
-      { kind: 'village_crystal_mine', x: 0, z: 48, rotY: 0, label: 'เหมืองแร่คริสตั้นท้ายหมู่บ้าน' },
+      // Mining Zone crystal ores live on Zone 1 NE High Cliff (x:49, z:-24, y:4.2) built by staminaVillageLayout.ts
+      { kind: 'village_crystal_mine', x: 49, z: -24, rotY: 0, label: 'เขตเหมืองแร่คริสตั้น' },
     ],
     monsterSpawns: [],
     crystalCoords: [],
@@ -440,39 +483,77 @@ export function buildVillageStaminaMapData(): WorldMapData {
   };
 }
 
-// 2. Map 2: ป่าใต้ภูเขาสวรรค์ (Current Arena + Corner Cave Portal -> ถ้ำปีศาจ + Corner Graveyard Portal -> ป่าร้างวิญญาณ + Lv.3,5,10,15 Monsters)
+// 2. Map 2: ป่าใต้ภูเขาสวรรค์ (Expanded Valley + River & Waterfalls + Mountain Cave Portal -> ถ้ำปีศาจ + Graveyard Plateau Portal -> ป่าร้างวิญญาณ)
 export function buildHeavenForestMapData(): WorldMapData {
-  const treeRand = seededRand(202607);
+  const treeRand = seededRand(202629);
   const treeCoords: TreeCoord[] = [];
 
-  for (let i = 0; i < 185 && treeCoords.length < MAP_LIMITS.maxTrees; i++) {
-    const isOuter = i < 120;
-    const minR = isOuter ? 44 : 16;
-    const maxR = isOuter ? 105 : 44;
+  const isInRiver = (x: number, z: number, pad = 18.5): boolean => {
+    const segs: ReadonlyArray<[number, number, number, number]> = [
+      [-110, -116, -92, -76],
+      [-92, -76, -76, -22],
+      [-76, -22, -62, 64],
+      [-62, 64, -44, 152],
+    ];
+    for (const [ax, az, bx, bz] of segs) {
+      const vx = bx - ax;
+      const vz = bz - az;
+      const t = Math.max(0, Math.min(1, ((x - ax) * vx + (z - az) * vz) / (vx * vx + vz * vz)));
+      if (Math.hypot(x - (ax + vx * t), z - (az + vz * t)) < pad) return true;
+    }
+    return false;
+  };
+
+  const onEastRoad = (px: number, pz: number, pad: number): boolean => {
+    const roadSegs: ReadonlyArray<[number, number, number, number]> = [
+      [0, 56, 34, 32],
+      [34, 32, 68, 8],
+      [68, 8, 102, -16],
+      [102, -16, 132, -36],
+      [132, -36, 155, -52],
+      [0, 56, -20, 48],
+      [-20, 48, -40, 42],
+      [-22, 46, -36, 18],
+      [-36, 18, -44, -12],
+      [-44, -12, -56, -42],
+    ];
+    for (const [ax, az, bx, bz] of roadSegs) {
+      const vx = bx - ax;
+      const vz = bz - az;
+      const t = Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / (vx * vx + vz * vz)));
+      if (Math.hypot(px - (ax + vx * t), pz - (az + vz * t)) < pad) return true;
+    }
+    return false;
+  };
+
+  for (let i = 0; i < 1200 && treeCoords.length < 140; i++) {
+    const isOuter = i < 650;
+    const minR = isOuter ? 80 : 28;
+    const maxR = isOuter ? 170 : 88;
     const r = minR + Math.sqrt(treeRand()) * (maxR - minR);
     const angle = treeRand() * Math.PI * 2;
     const x = Math.cos(angle) * r;
     const z = Math.sin(angle) * r;
 
-    const pathCurveX = Math.sin(z * 0.12) * 3.5;
-    if (z < 14 && z > -55 && Math.abs(x - pathCurveX) < 7.5) continue;
-    if (Math.hypot(x, z) < 11) continue;
-    // Keep corner cave (-56, -56), corner graveyard (54, -54), south portal (0, 44), and both entrance roads clear
-    if (Math.hypot(x + 56, z + 56) < 16) continue;
-    if (Math.hypot(x - 54, z + 54) < 14) continue;
-    if (Math.hypot(x, z - 44) < 10) continue;
-    if (x < -4 && z < -14 && x > -58 && z > -58) {
-      const t = Math.min(1, Math.max(0, (-x - 6) / 50));
-      if (Math.abs(z - (-24 - t * 32)) < 5.5) continue;
-    }
-    if (x > 4 && z < -14 && x < 56 && z > -56) {
-      const t = Math.min(1, Math.max(0, (x - 6) / 48));
-      if (Math.abs(z - (-24 - t * 30)) < 5.2) continue;
-    }
+    if (z > 158 && Math.abs(x) < 28) continue;
+    if (Math.hypot(x, z - 161.5) < 16.0 || Math.hypot(x, z - 56) < 20.0) continue;
+    if (Math.hypot(x - 18, z - 50) < 10.0 || Math.hypot(x + 18, z - 50) < 10.0) continue;
+    if (Math.hypot(x + 34, z - 24) < 13.0) continue;
+    if (Math.abs(x) < 13.5 && z > -158 && z < 172) continue;
+    if (Math.hypot(x, z + 148) < 28.0 || Math.hypot(x, z + 184) < 34.0) continue;
+    if (x > 102 && z > -86 && z < -8) continue;
+    if (onEastRoad(x, z, 13.5)) continue;
+    if (isInRiver(x, z)) continue;
+    if (Math.hypot(x + 56, z + 42) < 20.0) continue;
+    if (Math.hypot(x + 108, z - 14) < 15.0 || Math.hypot(x + 44, z + 18) < 14.0) continue;
+    if (Math.abs(z - 42) < 11.0 && x < -20 && x > -106) continue;
+    if (Math.abs(z + 2) < 11.0 && x < -42 && x > -108) continue;
+    if (Math.hypot(x + 140, z + 82) < 22.0) continue;
+    if (z < -158) continue;
 
     let tooClose = false;
     for (const t of treeCoords) {
-      if (Math.hypot(t.x - x, t.z - z) < 5.2) {
+      if (Math.hypot(t.x - x, t.z - z) < 15.0) {
         tooClose = true;
         break;
       }
@@ -482,37 +563,43 @@ export function buildHeavenForestMapData(): WorldMapData {
     treeCoords.push({
       x: round2(x),
       z: round2(z),
-      scale: round2(0.78 + treeRand() * 0.72),
+      scale: round2(0.95 + treeRand() * 0.9),
       rotY: round2(treeRand() * Math.PI * 2),
-      isMagic: treeRand() < 0.42,
+      isMagic: treeRand() < 0.28,
     });
   }
 
-  const rockRand = seededRand(202608);
+  const rockRand = seededRand(202630);
   const rockCoords: RockCoord[] = [];
-  for (let i = 0; i < 58 && rockCoords.length < MAP_LIMITS.maxRocks; i++) {
-    const r = 13 + rockRand() * 72;
+  for (let i = 0; i < 220 && rockCoords.length < 28; i++) {
+    const r = 28 + rockRand() * 140;
     const ang = rockRand() * Math.PI * 2;
     const x = Math.cos(ang) * r;
     const z = Math.sin(ang) * r;
-    if (Math.hypot(x + 56, z + 56) < 15 || Math.hypot(x - 54, z + 54) < 13) continue;
-    if (x < -4 && z < -14 && x > -58 && z > -58) {
-      const t = Math.min(1, Math.max(0, (-x - 6) / 50));
-      if (Math.abs(z - (-24 - t * 32)) < 5.0) continue;
-    }
-    const s = 0.62 + rockRand() * 1.45;
+    if (z > 158 && Math.abs(x) < 28) continue;
+    if (Math.abs(x) < 14.0 && z > -158 && z < 172) continue;
+    if (Math.hypot(x, z + 148) < 28 || Math.hypot(x, z - 56) < 20) continue;
+    if (x > 102 && z > -86 && z < -8) continue;
+    if (onEastRoad(x, z, 12.0)) continue;
+    if (Math.hypot(x + 56, z + 42) < 20) continue;
+    if (isInRiver(x, z)) continue;
+    if (Math.abs(z - 42) < 13.0 && x < -20 && x > -108) continue;
+    if (Math.abs(z + 2) < 13.0 && x < -42 && x > -110) continue;
+    if (Math.hypot(x + 140, z + 82) < 22.0) continue;
+    if (z < -158) continue;
+    const s = 0.72 + rockRand() * 1.15;
     rockCoords.push({
       x: round2(x),
       z: round2(z),
-      sx: round2(s * (0.9 + rockRand() * 0.35)),
-      sy: round2(s * (0.68 + rockRand() * 0.34)),
-      sz: round2(s * (0.9 + rockRand() * 0.3)),
-      rx: round2(rockRand() * 0.35),
+      sx: round2(s * (0.95 + rockRand() * 0.35)),
+      sy: round2(s * (0.58 + rockRand() * 0.25)),
+      sz: round2(s * (0.95 + rockRand() * 0.3)),
+      rx: round2(rockRand() * 0.22),
       ry: round2(rockRand() * Math.PI * 2),
-      rz: round2(rockRand() * 0.35),
-      hue: round2(0.32 + (rockRand() - 0.5) * 0.18),
+      rz: round2(rockRand() * 0.22),
+      hue: round2(0.32 + (rockRand() - 0.5) * 0.12),
       sat: round2(0.08 + rockRand() * 0.08),
-      light: round2(0.78 + rockRand() * 0.26),
+      light: round2(0.76 + rockRand() * 0.2),
     });
   }
 
@@ -520,86 +607,133 @@ export function buildHeavenForestMapData(): WorldMapData {
     mapId: HEAVEN_FOREST_MAP_ID,
     name: 'ป่าใต้ภูเขาสวรรค์',
     biome: 'heaven_forest',
-    version: 8,
-    playableRadius: PLAYABLE_RADIUS,
-    terrainSize: TERRAIN_SIZE,
-    playerSpawn: { x: 0, z: 32, yaw: round2(Math.PI) },
-    bossSpawn: { x: 0, z: -34, name: 'เสือดำปีศาจ', level: 18 },
-    shrineCenter: { x: 0, z: -34 },
-    castlePos: { x: 0, y: 44, z: -108 },
+    version: 23,
+    playableRadius: 175,
+    terrainSize: 720,
+    playerSpawn: { x: 0, z: 161.5, yaw: round2(Math.PI) },
+    bossSpawn: { x: -56, z: -42, name: 'เสือดำปีศาจ', level: 18 },
+    shrineCenter: { x: -56, z: -42 },
+    castlePos: { x: -44, y: 52, z: -184 },
     portals: [
       {
         id: 'portal_forest_to_village',
         label: 'หมู่บ้านสเตมิน่า',
         targetMapId: VILLAGE_MAP_ID,
         x: 0,
-        z: 44,
+        z: 169,
         rotY: 0,
         colorHex: '#fbbf24',
         spawnX: 0,
-        spawnZ: -24,
-        spawnYaw: 0,
+        spawnZ: 64.5,
+        spawnYaw: round2(Math.PI),
       },
       {
         id: 'portal_forest_to_cave',
         label: 'ถ้ำปีศาจ',
         targetMapId: DEMON_CAVE_MAP_ID,
-        x: -56,
-        z: -56,
-        rotY: round2(Math.PI * 0.25),
+        x: 0,
+        z: -148,
+        rotY: 0,
         colorHex: '#ef4444',
         spawnX: 0,
-        spawnZ: 30,
+        spawnZ: 55.5,
         spawnYaw: round2(Math.PI),
       },
       {
         id: 'portal_forest_to_ghost',
         label: 'ป่าร้างวิญญาณ',
         targetMapId: GHOST_WASTELAND_MAP_ID,
-        x: 54,
-        z: -54,
-        rotY: round2(-Math.PI * 0.25),
+        x: 155,
+        z: -52,
+        rotY: -0.87,
         colorHex: '#a855f7',
         spawnX: 0,
-        spawnZ: 30,
+        spawnZ: 77.5,
+        spawnYaw: round2(Math.PI),
+      },
+      {
+        id: 'portal_forest_to_ice',
+        label: 'หุบเขาน้ำแข็ง',
+        targetMapId: ICE_VALLEY_MAP_ID,
+        x: -140,
+        z: -82,
+        rotY: 1.05,
+        colorHex: '#38bdf8',
+        spawnX: 0,
+        spawnZ: 152,
         spawnYaw: round2(Math.PI),
       },
     ],
     guardSpawns: [],
     landmarks: [
-      { kind: 'corner_cave', x: -56, z: -56, rotY: round2(Math.PI * 0.25), label: 'ปากถ้ำปีศาจ' },
-      { kind: 'corner_graveyard', x: 54, z: -54, rotY: round2(-Math.PI * 0.25), label: 'สุสานป่าลึก' },
+      { kind: 'corner_cave', x: 0, z: -156, rotY: 0, label: 'ปากถ้ำปีศาจ' },
+      { kind: 'corner_graveyard', x: 156.5, z: -53.2, rotY: -0.87, label: 'สุสานป่าลึก' },
+      { kind: 'ice_valley_entrance', x: -141.7, z: -83.0, rotY: 1.05, label: 'ทางเข้าหุบเขาน้ำแข็ง' },
     ],
-    // Evenly distributed level-grouped zones across the entire forest (clear of portals & boss arena)
-    monsterSpawns: [
-      { x: -20, z: 22, kind: 'lv3_deer', count: 3 },
-      { x: 20, z: 22, kind: 'lv3_deer', count: 3 },
-      { x: -42, z: 24, kind: 'lv3_deer', count: 3 },
-      { x: 42, z: 24, kind: 'lv3_deer', count: 3 },
-      { x: -62, z: 22, kind: 'lv3_deer', count: 3 },
-      { x: 62, z: 22, kind: 'lv3_deer', count: 3 },
-      { x: -24, z: 48, kind: 'lv3_deer', count: 3 },
-      { x: 24, z: 48, kind: 'lv3_deer', count: 3 },
-      { x: -46, z: 46, kind: 'lv3_deer', count: 3 },
-      { x: 46, z: 46, kind: 'lv3_deer', count: 3 },
-      { x: -16, z: 0, kind: 'lv6_wolf', count: 3 },
-      { x: 16, z: 0, kind: 'lv6_wolf', count: 3 },
-      { x: -38, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: 38, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: -64, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: 64, z: -2, kind: 'lv6_wolf', count: 3 },
-      { x: -54, z: -24, kind: 'lv6_wolf', count: 3 },
-      { x: 54, z: -24, kind: 'lv6_wolf', count: 3 },
-      { x: -32, z: -26, kind: 'lv11_bear', count: 3 },
-      { x: 32, z: -26, kind: 'lv11_bear', count: 3 },
-      { x: -66, z: -28, kind: 'lv11_bear', count: 3 },
-      { x: 66, z: -28, kind: 'lv11_bear', count: 3 },
-      { x: -22, z: -50, kind: 'lv11_bear', count: 3 },
-      { x: 22, z: -50, kind: 'lv11_bear', count: 3 },
-      { x: -34, z: -64, kind: 'lv11_bear', count: 3 },
-      { x: 34, z: -64, kind: 'lv11_bear', count: 3 },
-      { x: 0, z: -64, kind: 'lv11_bear', count: 3 },
-    ],
+    // 6 zones across the valley using existing local monster kinds so combat/models stay untouched
+    monsterSpawns: (() => {
+      const spawnRand = seededRand(202688);
+      const isWalkableSpot = (x: number, z: number): boolean => {
+        if (Math.hypot(x, z) > 156) return false;
+        if (z > 154 && Math.abs(x) < 30) return false;
+        if (Math.hypot(x, z - 161.5) < 18 || Math.hypot(x, z - 56) < 22) return false;
+        if (Math.abs(x) < 16.5 && z > -158 && z < 172) return false;
+        if (Math.hypot(x, z + 148) < 28 || Math.hypot(x, z + 184) < 34) return false;
+        if (onEastRoad(x, z, 15.5)) return false;
+        if (Math.hypot(x - 155, z + 52) < 24) return false;
+        if (Math.hypot(x + 140, z + 82) < 24) return false;
+        if (x > 102 && z > -86 && z < -8) return false;
+        if (isInRiver(x, z, 21.5)) return false;
+        if (Math.abs(z - 42) < 12.5 && x < -16 && x > -110) return false;
+        if (Math.abs(z + 2) < 12.5 && x < -38 && x > -110) return false;
+        if (Math.hypot(x + 56, z + 42) < 22) return false;
+        if (Math.hypot(x + 108, z - 14) < 14 || Math.hypot(x + 44, z + 18) < 13) return false;
+        if (Math.hypot(x + 113, z + 122) < 28) return false;
+        return true;
+      };
+      const zones: ReadonlyArray<{
+        kind: MonsterKind;
+        zMin: number;
+        zMax: number;
+        clusters: number;
+        count: number;
+      }> = [
+        // Balanced 2x: 6 zones x 12 clusters x 3 monsters = 216 monsters (72 clusters)
+        { kind: 'lv3_deer', zMin: 100, zMax: 138, clusters: 12, count: 3 },
+        { kind: 'lv5_fierce_deer', zMin: 60, zMax: 90, clusters: 12, count: 3 },
+        { kind: 'lv6_wolf', zMin: 16, zMax: 46, clusters: 12, count: 3 },
+        { kind: 'lv9_alpha_wolf', zMin: -22, zMax: 6, clusters: 12, count: 3 },
+        { kind: 'lv11_bear', zMin: -72, zMax: -34, clusters: 12, count: 3 },
+        { kind: 'lv15_black_bear', zMin: -136, zMax: -90, clusters: 12, count: 3 },
+      ];
+      const placed: MonsterSpawnCoord[] = [];
+      for (const zone of zones) {
+        const zonePlaced: MonsterSpawnCoord[] = [];
+        const minDists = [26, 22, 18, 14, 11];
+        for (const minDist of minDists) {
+          let attempts = 0;
+          while (zonePlaced.length < zone.clusters && attempts < 1400) {
+            attempts++;
+            const x = round2(-154 + spawnRand() * 308);
+            const z = round2(zone.zMin + spawnRand() * (zone.zMax - zone.zMin));
+            if (!isWalkableSpot(x, z)) continue;
+            let tooClose = false;
+            for (const other of zonePlaced) {
+              if (Math.hypot(other.x - x, other.z - z) < minDist) {
+                tooClose = true;
+                break;
+              }
+            }
+            if (tooClose) continue;
+            const entry: MonsterSpawnCoord = { x, z, kind: zone.kind, count: zone.count };
+            zonePlaced.push(entry);
+          }
+          if (zonePlaced.length >= zone.clusters) break;
+        }
+        placed.push(...zonePlaced);
+      }
+      return placed;
+    })(),
     crystalCoords: [],
     treeCoords,
     rockCoords,
@@ -610,13 +744,18 @@ export function buildHeavenForestMapData(): WorldMapData {
 export function buildDemonCaveMapData(): WorldMapData {
   const rand = seededRand(30303);
   const rockCoords: RockCoord[] = [];
-  for (let i = 0; i < 66 && rockCoords.length < MAP_LIMITS.maxRocks; i++) {
-    const isRing = i < 36;
-    const r = isRing ? 52 + rand() * 18 : 12 + rand() * 38;
-    const ang = isRing ? (i / 36) * Math.PI * 2 + rand() * 0.1 : rand() * Math.PI * 2;
+  for (let i = 0; i < 22 && rockCoords.length < MAP_LIMITS.maxRocks; i++) {
+    const isRing = i < 12;
+    const r = isRing ? 54 + rand() * 16 : 16 + rand() * 34;
+    const ang = isRing ? (i / 12) * Math.PI * 2 + rand() * 0.14 : rand() * Math.PI * 2;
     const x = Math.cos(ang) * r;
     const z = Math.sin(ang) * r;
-    if (Math.hypot(x, z - 36) < 9 || Math.hypot(x, z + 30) < 10 || Math.hypot(x, z + 44) < 9) continue;
+    if (
+      Math.hypot(x, z - 62) < 10 ||
+      Math.hypot(x, z + 30) < 10 ||
+      Math.hypot(x, z + 62) < 10 ||
+      (Math.abs(x) < 10 && Math.abs(z) > 50)
+    ) continue;
     const s = isRing ? 2.2 + rand() * 1.8 : 0.8 + rand() * 1.4;
     rockCoords.push({
       x: round2(x),
@@ -637,10 +776,10 @@ export function buildDemonCaveMapData(): WorldMapData {
     mapId: DEMON_CAVE_MAP_ID,
     name: 'ถ้ำปีศาจ',
     biome: 'demon_cave',
-    version: 8,
+    version: 10,
     playableRadius: 68,
     terrainSize: TERRAIN_SIZE,
-    playerSpawn: { x: 0, z: 30, yaw: round2(Math.PI) },
+    playerSpawn: { x: 0, z: 55.5, yaw: round2(Math.PI) },
     bossSpawn: { x: 0, z: -32, name: 'หนอนยักษ์ปีศาจ', level: 31 },
     shrineCenter: { x: 0, z: -32 },
     castlePos: { x: 0, y: 65, z: -135 },
@@ -650,12 +789,12 @@ export function buildDemonCaveMapData(): WorldMapData {
         label: 'ป่าใต้ภูเขาสวรรค์',
         targetMapId: HEAVEN_FOREST_MAP_ID,
         x: 0,
-        z: 38,
+        z: 62,
         rotY: 0,
         colorHex: '#38bdf8',
-        spawnX: -46,
-        spawnZ: -46,
-        spawnYaw: round2(Math.PI * 0.25),
+        spawnX: 0,
+        spawnZ: -139,
+        spawnYaw: 0,
       },
       {
         id: 'portal_cave_to_dungeon',
@@ -672,12 +811,10 @@ export function buildDemonCaveMapData(): WorldMapData {
     ],
     guardSpawns: [],
     landmarks: [
-      { kind: 'cave_pillar', x: -16, z: 12, rotY: 0.3 },
-      { kind: 'cave_pillar', x: 16, z: 12, rotY: -0.3 },
-      { kind: 'cave_pillar', x: -20, z: -14, rotY: 0.7 },
-      { kind: 'cave_pillar', x: 20, z: -14, rotY: -0.7 },
-      { kind: 'cave_pillar', x: -14, z: -34, rotY: 1.1 },
-      { kind: 'cave_pillar', x: 14, z: -34, rotY: -1.1 },
+      { kind: 'cave_pillar', x: -18, z: 12, rotY: 0.3 },
+      { kind: 'cave_pillar', x: 18, z: 12, rotY: -0.3 },
+      { kind: 'cave_pillar', x: -18, z: -26, rotY: 0.9 },
+      { kind: 'cave_pillar', x: 18, z: -26, rotY: -0.9 },
     ],
     // Evenly distributed cavern zones across the entire map (clear of south portal & boss pit)
     monsterSpawns: [
@@ -705,7 +842,7 @@ export function buildDemonCaveMapData(): WorldMapData {
       { x: 20, z: -48, kind: 'lv26_serpent', count: 3 },
       { x: -38, z: -44, kind: 'lv26_serpent', count: 3 },
       { x: 38, z: -44, kind: 'lv26_serpent', count: 3 },
-      { x: 0, z: -54, kind: 'lv26_serpent', count: 3 },
+      { x: -16, z: -54, kind: 'lv26_serpent', count: 3 },
     ],
     crystalCoords: [],
     treeCoords: [],
@@ -722,11 +859,11 @@ export function buildGhostWastelandMapData(): WorldMapData {
     const ang = rand() * Math.PI * 2;
     const x = Math.cos(ang) * r;
     const z = Math.sin(ang) * r;
-    if (Math.hypot(x, z - 36) < 9 || Math.hypot(x, z + 34) < 12) continue;
-    if (Math.abs(x) < 6 && z < 36 && z > -34) continue;
-    // Keep NE corner Pharaoh Temple entrance (58, -58) and SW approach trail clear
-    if (Math.hypot(x - 58, z + 58) < 17) continue;
-    if (x > 22 && z < -22 && x < 62 && z > -62) {
+    if (Math.hypot(x, z - 84) < 12 || Math.hypot(x, z + 34) < 12) continue;
+    if (Math.abs(x) < 6 && z < 88 && z > -34) continue;
+    // Keep NE corner Pharaoh Temple entrance (60, -60) and SW approach trail clear
+    if (Math.hypot(x - 60, z + 60) < 17) continue;
+    if (x > 22 && z < -22 && x < 64 && z > -64) {
       const diagPerp = Math.abs(x + z) * 0.7071;
       if (diagPerp < 5.5) continue;
     }
@@ -740,13 +877,14 @@ export function buildGhostWastelandMapData(): WorldMapData {
   }
 
   const rockCoords: RockCoord[] = [];
-  for (let i = 0; i < 42; i++) {
-    const r = 14 + rand() * 58;
+  for (let i = 0; i < 14; i++) {
+    const r = 18 + rand() * 54;
     const ang = rand() * Math.PI * 2;
     const rx = Math.cos(ang) * r;
     const rz = Math.sin(ang) * r;
-    if (Math.hypot(rx - 58, rz + 58) < 16) continue;
-    if (rx > 22 && rz < -22 && rx < 62 && rz > -62 && Math.abs(rx + rz) * 0.7071 < 5.0) continue;
+    if (Math.hypot(rx, rz - 84) < 12 || (Math.abs(rx) < 6 && rz > 36 && rz < 88)) continue;
+    if (Math.hypot(rx - 60, rz + 60) < 17) continue;
+    if (rx > 22 && rz < -22 && rx < 64 && rz > -64 && Math.abs(rx + rz) * 0.7071 < 5.0) continue;
     const s = 0.75 + rand() * 1.4;
     rockCoords.push({
       x: round2(rx),
@@ -767,10 +905,10 @@ export function buildGhostWastelandMapData(): WorldMapData {
     mapId: GHOST_WASTELAND_MAP_ID,
     name: 'ป่าร้างวิญญาณ',
     biome: 'ghost_wasteland',
-    version: 10,
-    playableRadius: PLAYABLE_RADIUS,
+    version: 12,
+    playableRadius: 90,
     terrainSize: TERRAIN_SIZE,
-    playerSpawn: { x: 0, z: 30, yaw: round2(Math.PI) },
+    playerSpawn: { x: 0, z: 77.5, yaw: round2(Math.PI) },
     bossSpawn: { x: 0, z: -34, name: 'ปีศาจยักษ์แดง', level: 50 },
     shrineCenter: { x: 0, z: -34 },
     castlePos: { x: 0, y: 65, z: -135 },
@@ -780,38 +918,36 @@ export function buildGhostWastelandMapData(): WorldMapData {
         label: 'ป่าใต้ภูเขาสวรรค์',
         targetMapId: HEAVEN_FOREST_MAP_ID,
         x: 0,
-        z: 38,
+        z: 84,
         rotY: 0,
         colorHex: '#38bdf8',
-        spawnX: 44,
-        spawnZ: -44,
-        spawnYaw: round2(-Math.PI * 0.25),
+        spawnX: 147.5,
+        spawnZ: -47.0,
+        spawnYaw: -0.87,
       },
       {
         id: 'portal_ghost_to_pharaoh',
         label: 'วิหารแห่งฟาโร',
         targetMapId: PHARAOH_TEMPLE_MAP_ID,
-        x: 58,
-        z: -58,
+        x: 60,
+        z: -60,
         rotY: round2(-Math.PI * 0.25),
         colorHex: '#f59e0b',
         spawnX: 0,
-        spawnZ: 33,
+        spawnZ: 34.5,
         spawnYaw: round2(Math.PI),
       },
     ],
     guardSpawns: [],
     landmarks: [
-      { kind: 'ghost_crypt', x: -15, z: 14, rotY: 0.5 },
-      { kind: 'ghost_crypt', x: 15, z: 14, rotY: -0.5 },
-      { kind: 'ghost_crypt', x: -22, z: -12, rotY: 0.9 },
-      { kind: 'ghost_crypt', x: 22, z: -12, rotY: -0.9 },
-      { kind: 'ghost_crypt', x: -16, z: -32, rotY: 1.3 },
-      { kind: 'ghost_crypt', x: 16, z: -32, rotY: -1.3 },
+      { kind: 'ghost_crypt', x: -18, z: 14, rotY: 0.5 },
+      { kind: 'ghost_crypt', x: 18, z: 14, rotY: -0.5 },
+      { kind: 'ghost_crypt', x: -20, z: -24, rotY: 1.1 },
+      { kind: 'ghost_crypt', x: 20, z: -24, rotY: -1.1 },
       {
         kind: 'pharaoh_entrance',
-        x: 58,
-        z: -58.2,
+        x: 60,
+        z: -60.2,
         rotY: round2(-Math.PI * 0.25),
         label: 'ทางเข้าวิหารแห่งฟาโร',
       },
@@ -859,10 +995,10 @@ export function buildPharaohTempleMapData(): WorldMapData {
     mapId: PHARAOH_TEMPLE_MAP_ID,
     name: 'วิหารแห่งฟาโร',
     biome: 'pharaoh_temple',
-    version: 5,
+    version: 7,
     playableRadius: 56,
     terrainSize: TERRAIN_SIZE,
-    playerSpawn: { x: 0, z: 33, yaw: round2(Math.PI) },
+    playerSpawn: { x: 0, z: 34.5, yaw: round2(Math.PI) },
     bossSpawn: {
       x: PHARAOH_BOSS_CONFIG.x,
       z: PHARAOH_BOSS_CONFIG.z,
@@ -877,11 +1013,11 @@ export function buildPharaohTempleMapData(): WorldMapData {
         label: 'ป่าร้างวิญญาณ',
         targetMapId: GHOST_WASTELAND_MAP_ID,
         x: 0,
-        z: 36.8,
+        z: 40.2,
         rotY: 0,
         colorHex: '#c084fc',
-        spawnX: 47,
-        spawnZ: -47,
+        spawnX: 53.5,
+        spawnZ: -53.5,
         spawnYaw: round2(-Math.PI * 0.25),
       },
     ],
@@ -944,6 +1080,63 @@ export function buildDemonDungeonMapData(): WorldMapData {
   };
 }
 
+export function buildIceValleyMapData(): WorldMapData {
+  return {
+    mapId: ICE_VALLEY_MAP_ID,
+    name: 'หุบเขาน้ำแข็ง',
+    biome: 'ice_valley',
+    version: 5,
+    playableRadius: 238,
+    terrainSize: 520,
+    playerSpawn: { x: 0, z: 152, yaw: round2(Math.PI) },
+    bossSpawn: { x: 0, z: -158, name: 'มหาเทพอสูรอัศวินน้ำแข็งนิรันดร์', level: 105 },
+    shrineCenter: { x: 0, z: 0 },
+    castlePos: { x: 0, y: 40.0, z: -182 },
+    portals: [
+      {
+        id: 'portal_ice_to_forest',
+        label: 'ป่าใต้ภูเขาสวรรค์',
+        targetMapId: HEAVEN_FOREST_MAP_ID,
+        x: 0,
+        z: 180,
+        rotY: 0,
+        colorHex: '#38bdf8',
+        spawnX: -133,
+        spawnZ: -78,
+        spawnYaw: round2(-2.09),
+      },
+    ],
+    guardSpawns: [],
+    landmarks: [],
+    monsterSpawns: [
+      { x: -12, z: 88, kind: 'lv72_frost_wolf', count: 2 },
+      { x: 10, z: 112, kind: 'lv72_frost_wolf', count: 2 },
+      { x: -98, z: 86, kind: 'lv72_frost_wolf', count: 3 },
+      { x: -108, z: 78, kind: 'lv72_frost_wolf', count: 3 },
+      { x: -88, z: 92, kind: 'lv72_frost_wolf', count: 2 },
+      { x: -70, z: 106, kind: 'lv72_frost_wolf', count: 2 },
+      { x: 52, z: 122, kind: 'lv72_frost_wolf', count: 2 },
+      { x: 82, z: 98, kind: 'lv72_frost_wolf', count: 3 },
+      { x: -102, z: 4, kind: 'lv78_ice_bear', count: 3 },
+      { x: -112, z: -6, kind: 'lv78_ice_bear', count: 3 },
+      { x: -94, z: 12, kind: 'lv78_ice_bear', count: 2 },
+      { x: -162, z: -16, kind: 'lv78_ice_bear', count: 2 },
+      { x: 0, z: 0, kind: 'lv90_ice_titan_boss', count: 1, respawnSec: 300 },
+      { x: 114, z: -18, kind: 'lv84_frost_knight', count: 3 },
+      { x: 128, z: -24, kind: 'lv84_frost_knight', count: 3 },
+      { x: 102, z: -24, kind: 'lv84_frost_knight', count: 2 },
+      { x: 122, z: -6, kind: 'lv84_frost_knight', count: 2 },
+      { x: 152, z: -48, kind: 'lv84_frost_knight', count: 2 },
+      { x: -34, z: -76, kind: 'lv84_frost_knight', count: 2 },
+      { x: 34, z: -106, kind: 'lv84_frost_knight', count: 2 },
+      { x: 4, z: -128, kind: 'lv84_frost_knight', count: 2 },
+    ],
+    crystalCoords: [],
+    treeCoords: [],
+    rockCoords: [],
+  };
+}
+
 export const WORLD_MAPS_REGISTRY: Record<string, WorldMapData> = {
   [VILLAGE_MAP_ID]: buildVillageStaminaMapData(),
   [HEAVEN_FOREST_MAP_ID]: buildHeavenForestMapData(),
@@ -951,6 +1144,7 @@ export const WORLD_MAPS_REGISTRY: Record<string, WorldMapData> = {
   [GHOST_WASTELAND_MAP_ID]: buildGhostWastelandMapData(),
   [PHARAOH_TEMPLE_MAP_ID]: buildPharaohTempleMapData(),
   [DEMON_DUNGEON_MAP_ID]: buildDemonDungeonMapData(),
+  [ICE_VALLEY_MAP_ID]: buildIceValleyMapData(),
 };
 
 export const ALL_DEFAULT_MAPS: WorldMapData[] = [
@@ -960,6 +1154,7 @@ export const ALL_DEFAULT_MAPS: WorldMapData[] = [
   WORLD_MAPS_REGISTRY[GHOST_WASTELAND_MAP_ID],
   WORLD_MAPS_REGISTRY[PHARAOH_TEMPLE_MAP_ID],
   WORLD_MAPS_REGISTRY[DEMON_DUNGEON_MAP_ID],
+  WORLD_MAPS_REGISTRY[ICE_VALLEY_MAP_ID],
 ];
 
 export const DEFAULT_WORLD_MAP: WorldMapData = WORLD_MAPS_REGISTRY[ACTIVE_MAP_ID];
@@ -1044,7 +1239,7 @@ export function sanitizeWorldMapData(raw: unknown): WorldMapData | null {
         x: round2(clampNum(m.x, 15, -400, 400)),
         z: round2(clampNum(m.z, 0, -400, 400)),
         kind: resolvedKind,
-        count: typeof m.count === 'number' ? Math.max(1, Math.min(4, Math.round(m.count))) : 3,
+        count: typeof m.count === 'number' ? Math.max(1, Math.min(obj.biome === 'heaven_forest' ? 10 : 4, Math.round(m.count))) : 3,
       };
       if (typeof m.y === 'number' && Number.isFinite(m.y)) {
         coord.y = round2(clampNum(m.y, 0, -120, 120));
@@ -1085,8 +1280,11 @@ export function sanitizeWorldMapData(raw: unknown): WorldMapData | null {
     .map((g) => ({
       x: round2(clampNum(g.x, 0, -400, 400)),
       z: round2(clampNum(g.z, 0, -400, 400)),
-      patrolRadius: round2(clampNum(g.patrolRadius, 6, 2, 24)),
+      patrolRadius: round2(clampNum(g.patrolRadius, 0, 0, 24)),
       name: typeof g.name === 'string' && g.name.trim() ? g.name.trim().slice(0, 48) : 'ทหารยาม',
+      ...(typeof g.yaw === 'number' && Number.isFinite(g.yaw)
+        ? { yaw: round2(clampNum(g.yaw, 0, -Math.PI * 4, Math.PI * 4)) }
+        : {}),
     }));
 
   const rawLandmarks = Array.isArray(obj.landmarks)

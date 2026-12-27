@@ -73,15 +73,17 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
 
     return (
       <>
-        {/* Social Action Toast */}
+        {/* Social Action Toast (Frameless text only, positioned cleanly below Combo bar) */}
         {socialToast && (
           <div
             role="status"
             aria-live="polite"
-            className={`pointer-events-none fixed left-1/2 top-[clamp(86px,15dvh,128px)] z-[65] max-w-[min(92vw,460px)] -translate-x-1/2 rounded-lg border px-4 py-2 text-center text-xs font-extrabold shadow-[0_12px_28px_rgba(0,0,0,0.85)] ${
-              socialToast.ok
-                ? 'border-emerald-300/80 bg-emerald-950/95 text-emerald-100'
-                : 'border-rose-400/85 bg-rose-950/95 text-rose-100'
+            style={{
+              textShadow:
+                '0 2px 6px rgba(0,0,0,0.98), 0 0 12px rgba(0,0,0,0.9), 0 1px 0 rgba(0,0,0,0.95)',
+            }}
+            className={`pointer-events-none fixed left-1/2 top-[clamp(122px,23dvh,172px)] z-[65] max-w-[min(92vw,480px)] -translate-x-1/2 text-center text-[clamp(12px,1.5vw,15px)] font-black tracking-wide ${
+              socialToast.ok ? 'text-emerald-200' : 'text-rose-200'
             }`}
           >
             {socialToast.text}

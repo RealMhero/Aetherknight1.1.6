@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Clock, Gift, Lock, Sparkles } from 'lucide-react';
+import { CheckCircle2, Clock, Coins, Gift, Loader2, Lock, Sparkles } from 'lucide-react';
+import type { PendingRewardRecord } from '../../firebase/redeemService';
 import type { InventoryState } from '../../game/inventory';
 import { SET_PIECE_NAMES_TH, makeGearPieceItemId } from '../../game/inventory';
 import type { CharacterClass } from '../../game/mapData';
@@ -29,13 +30,27 @@ export interface RewardModalProps {
   playerLevel: number;
   inventory: InventoryState;
   claimedLevelRewards: number[];
+  pendingRewards?: PendingRewardRecord[];
+  claimingRewardId?: string | null;
+  onClaimReward?: (reward: PendingRewardRecord) => Promise<{ ok: boolean; message: string }>;
   onClose: () => void;
   onOpenBag: () => void;
 }
 
 export const RewardModal: React.FC<RewardModalProps> = React.memo(
-  ({ characterClass, playerLevel, inventory, claimedLevelRewards, onClose, onOpenBag }) => {
+  ({
+    characterClass,
+    playerLevel,
+    inventory,
+    claimedLevelRewards,
+    pendingRewards = [],
+    claimingRewardId = null,
+    onClaimReward,
+    onClose,
+    onOpenBag,
+  }) => {
     const [posterFailed, setPosterFailed] = useState(false);
+    const [claimToast, setClaimToast] = useState<{ ok: boolean; text: string } | null>(null);
 
     useEffect(() => {
       const handleKey = (e: KeyboardEvent) => {
@@ -86,6 +101,99 @@ export const RewardModal: React.FC<RewardModalProps> = React.memo(
             onClose={onClose}
             bodyClassName="space-y-3"
           >
+            {/* Item Code Reward Mailbox (Claimable in-game) */}
+            {pendingRewards.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-emerald-400/50 bg-gradient-to-b from-emerald-950/60 via-stone-950/90 to-stone-950/95 p-3 shadow-inner">
+                <div className="flex items-center justify-between gap-2 border-b border-emerald-400/25 pb-2">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-emerald-200">
+                    <Gift className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+                    <span>กล่องของขวัญจากไอเทมโค้ด (กดรับเข้าตัวละคร)</span>
+                  </div>
+                  <span className="rounded border border-emerald-400/40 bg-stone-900 px-2 py-0.5 text-[10px] font-extrabold tabular-nums text-emerald-200">
+                    รอรับ {pendingRewards.filter((r) => !r.claimed).length} รายการ
+                  </span>
+                </div>
+
+                {claimToast && (
+                  <div
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${
+                      claimToast.ok
+                        ? 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200'
+                        : 'border-rose-400/50 bg-rose-950/70 text-rose-200'
+                    }`}
+                  >
+                    {claimToast.text}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  {pendingRewards.map((reward) => {
+                    const isClaiming = claimingRewardId === reward.rewardId;
+                    const isCurrency = reward.gold > 0 || reward.cash > 0;
+                    return (
+                      <div
+                        key={reward.rewardId}
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+                          reward.claimed
+                            ? 'border-stone-600/40 bg-stone-900/60 text-stone-300'
+                            : 'border-amber-400/55 bg-amber-950/35 text-amber-100'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-amber-300/60 bg-stone-900/90">
+                            {isCurrency ? (
+                              <Coins className="h-5 w-5 text-amber-300" aria-hidden="true" />
+                            ) : (
+                              <Gift className="h-5 w-5 text-emerald-300" aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-black text-amber-200">
+                              {reward.titleTh}
+                            </div>
+                            <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-100/85">
+                              {reward.rewardSummaryTh}
+                            </p>
+                          </div>
+                        </div>
+
+                        {reward.claimed ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-1 text-[10.5px] font-extrabold text-emerald-300">
+                            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>รับรางวัลแล้ว</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isClaiming || !onClaimReward}
+                            onClick={async () => {
+                              if (!onClaimReward) return;
+                              setClaimToast(null);
+                              const res = await onClaimReward(reward);
+                              setClaimToast({ ok: res.ok, text: res.message });
+                            }}
+                            className="knight-ornate-btn knight-ornate-btn-active inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[11px] font-extrabold text-amber-50 hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isClaiming ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" aria-hidden="true" />
+                                <span>กำลังรับ...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Gift className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                                <span>รับรางวัล</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Poster Artwork from 4101.jpg */}
             {!posterFailed && (
               <div className="overflow-hidden rounded-xl border border-amber-400/50 bg-stone-950/90 shadow-[0_8px_24px_rgba(0,0,0,0.75)]">

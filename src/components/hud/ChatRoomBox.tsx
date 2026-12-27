@@ -7,6 +7,8 @@ interface ChatRoomBoxProps {
   messages: ChatMessage[];
   wsConnected: boolean;
   onlineCount: number;
+  hasParty?: boolean;
+  hasGuild?: boolean;
   onSendChat: (channel: ChatChannel, text: string) => void;
   onSelectSender?: (senderName: string, senderId?: string) => void;
 }
@@ -28,7 +30,7 @@ const CHANNEL_TAG: Record<ChatChannel, { label: string; colorClass: string }> = 
 };
 
 export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
-  ({ messages, wsConnected, onlineCount, onSendChat, onSelectSender }) => {
+  ({ messages, wsConnected, onlineCount, hasParty = false, hasGuild = false, onSendChat, onSelectSender }) => {
     const [activeTab, setActiveTab] = useState<ChatChannel>('all');
     const [draft, setDraft] = useState('');
     const [minimized, setMinimized] = useState(true);
@@ -48,9 +50,25 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
     const sendChannel: ChatChannel =
       activeTab === 'all' || activeTab === 'system' ? 'world' : activeTab;
 
+    const sendBlockedReason =
+      sendChannel === 'party' && !hasParty
+        ? 'คุณยังไม่ได้อยู่ในปาร์ตี้'
+        : sendChannel === 'guild' && !hasGuild
+          ? 'คุณยังไม่ได้อยู่ในกิลด์'
+          : null;
+
+    const inputPlaceholder = sendBlockedReason
+      ? sendBlockedReason
+      : sendChannel === 'party'
+        ? 'พิมพ์ในช่องปาร์ตี้...'
+        : sendChannel === 'guild'
+          ? 'พิมพ์ในช่องกิลด์...'
+          : 'พิมพ์ในช่องโลก...';
+
     const handleSubmit = (e: React.FormEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (sendBlockedReason) return;
       const trimmed = censorChatMessage(draft.trim());
       if (!trimmed) return;
       onSendChat(sendChannel, trimmed);
@@ -155,7 +173,9 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
           >
             {filteredMessages.length === 0 ? (
               <div className="py-2 text-center text-[10px] text-amber-200/45">
-                ยังไม่มีข้อความในหมวดนี้ — ทักทายอัศวินคนอื่นได้เลย!
+                {sendBlockedReason
+                  ? `${sendBlockedReason} — เข้าร่วมเพื่อแชทแยกห้องแบบเรียลไทม์`
+                  : 'ยังไม่มีข้อความในหมวดนี้ — ทักทายอัศวินคนอื่นได้เลย!'}
               </div>
             ) : (
               <div className="space-y-0.5">
@@ -209,15 +229,16 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               maxLength={160}
-              placeholder="ป้อนข้อความ..."
+              disabled={Boolean(sendBlockedReason)}
+              placeholder={inputPlaceholder}
               aria-label="ป้อนข้อความแชท"
               onKeyDown={(e) => e.stopPropagation()}
               onKeyUp={(e) => e.stopPropagation()}
-              className="min-w-0 flex-1 bg-transparent px-1 text-[10.5px] text-amber-50 placeholder:text-amber-200/45 focus:outline-none sm:text-[11.5px]"
+              className="min-w-0 flex-1 bg-transparent px-1 text-[10.5px] text-amber-50 placeholder:text-amber-200/45 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 sm:text-[11.5px]"
             />
             <button
               type="submit"
-              disabled={!draft.trim()}
+              disabled={!draft.trim() || Boolean(sendBlockedReason)}
               aria-label="ส่งข้อความ"
               className="tactile-hud-btn relative flex aspect-[172/65] h-[clamp(22px,4.8dvh,30px)] shrink-0 items-center justify-center rounded-[4px] transition-all hover:brightness-115 disabled:opacity-45"
             >

@@ -62,9 +62,11 @@ export function buildWorldVfx(
           ? 0xc084fc
           : biome === 'pharaoh_temple'
             ? 0xf59e0b
-            : biome === 'village'
-              ? 0xfde68a
-              : 0xa7f3d0;
+            : biome === 'ice_valley'
+              ? 0xbae6fd
+              : biome === 'village'
+                ? 0xfde68a
+                : 0xa7f3d0;
   const ffMat = track(
     new THREE.PointsMaterial({
       map: textures.sparkSprite,
@@ -134,9 +136,9 @@ export function buildWorldVfx(
   };
 
   // 9. Pooled Ground-Slam Radial Shockwave VFX
-  const shockwaveRingGeo = track(new THREE.RingGeometry(0.45, 1.0, 48, 1));
+  const shockwaveRingGeo = track(new THREE.RingGeometry(0.45, 1.0, 24, 1));
   shockwaveRingGeo.rotateX(-Math.PI / 2);
-  const shockwaveDomeGeo = track(new THREE.SphereGeometry(1.0, 28, 14, 0, Math.PI * 2, 0, Math.PI * 0.5));
+  const shockwaveDomeGeo = track(new THREE.SphereGeometry(1.0, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5));
 
   interface ShockwaveSlot {
     ring: THREE.Mesh;

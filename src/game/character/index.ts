@@ -53,6 +53,8 @@ import {
   _tmpVec,
   _yAxis,
   ASSASSIN_DAGGER_GRIP_CONFIG,
+  ELF_BOW_GRIP_CONFIG,
+  KNIGHT_SWORD_GRIP_CONFIG,
   type AttackImpactEvent,
   type BodyElectricSlot,
   type CharacterLocomotionState,
@@ -83,11 +85,17 @@ import {
   createMageSeraphOrbGlbInstance,
   createSwordAuraGlbInstance,
   DEFAULT_HAND_GRIP_SOCKETS,
+  ensureCharacterSliceLoaded,
   getEquippedBowSpinePoints,
+  getEquippedBowStringMeta,
+  getEquippedOrbTipMeta,
   onCharacterGlbModelsReady,
+  preloadOptionalAssSkillVfxModel,
   preloadOptionalAssSwordModel,
+  preloadOptionalOrbAuraModel,
   type GlbCharacterVisualsHandle,
 } from './glbModels';
+import { shouldUseLowMemoryAssetMode } from '../settings';
 import { buildCharacterRig } from './rigBuilder';
 import { evaluateSkillChoreography, type SkillPoseState } from './skillChoreography';
 import {
@@ -123,6 +131,7 @@ export class ArticulatedCharacter {
   public transformed = false;
   public weaponUpgradeTier: UpgradeVisualTier = 0;
   public armorButterflyTier: UpgradeVisualTier = 0;
+  public armorUpgradeLevel = 0;
   private baseSwordMeshes: THREE.Object3D[] = [];
   private leftBaseSwordMeshes: THREE.Object3D[] = [];
   private seraphicSwordMeshes: THREE.Object3D[] = [];
@@ -167,6 +176,44 @@ export class ArticulatedCharacter {
   private selfGuildName = '';
   private selfNameSprite: THREE.Sprite | null = null;
   private selfNameplateHandle: ReturnType<typeof createBannerNameplateTexture> | null = null;
+  private chatBubbleSprite: THREE.Sprite | null = null;
+  private chatBubbleTexture: THREE.CanvasTexture | null = null;
+  private chatBubbleMat: THREE.SpriteMaterial | null = null;
+  private chatBubbleRemainingSec = 0;
+  private chatBubbleDurationSec = 5;
+  private chatBubbleWorldW = 0;
+  private chatBubbleWorldH = 0;
+  private chatBubbleExtraLiftY = 0;
+  private questStatusSprite: THREE.Sprite | null = null;
+  private questStatusTexture: THREE.CanvasTexture | null = null;
+  private questStatusMat: THREE.SpriteMaterial | null = null;
+  private questStatusKey: string | null = null;
+  private questStatusWorldW = 0;
+  private questStatusWorldH = 0;
+  private questStatusElapsed = 0;
+
+  // Class Support Buff Aura VFX & Attack Speed state
+  private attackSpeedMult = 1.0;
+  private buffAuraGroup: THREE.Group | null = null;
+  private buffRuneMesh: THREE.Mesh | null = null;
+  private buffRuneMat: THREE.MeshBasicMaterial | null = null;
+  private buffOuterRingMesh: THREE.Mesh | null = null;
+  private buffOuterRingMat: THREE.MeshBasicMaterial | null = null;
+  private buffRibbonA: THREE.Mesh | null = null;
+  private buffRibbonB: THREE.Mesh | null = null;
+  private buffRibbonMatA: THREE.MeshBasicMaterial | null = null;
+  private buffRibbonMatB: THREE.MeshBasicMaterial | null = null;
+  private buffMotesPoints: THREE.Points | null = null;
+  private buffMotesMat: THREE.PointsMaterial | null = null;
+  private buffMotePositions!: Float32Array;
+  private buffMotePhases!: Float32Array;
+  private buffMoteRadii!: Float32Array;
+  private buffMoteSpeeds!: Float32Array;
+  private buffAuraLv5 = false;
+  private buffAuraLv45 = false;
+  private buffAuraBlend = 0;
+  private buffAuraPulse = 0;
+  private buffAuraTime = 0;
 
   // Transformation sequence & aura state
   private transformAnimActive = false;
@@ -213,6 +260,9 @@ export class ArticulatedCharacter {
   private baseBowRingMat!: THREE.ShaderMaterial;
   private baseOrbRingMat!: THREE.ShaderMaterial;
   private orbSeraphRingMat!: THREE.ShaderMaterial;
+  private upgradeOrbTipMistMat!: THREE.ShaderMaterial;
+  private armorPlus15AuraMat!: THREE.ShaderMaterial;
+  private readonly armorAccentColorScratch = new THREE.Color(0x93c5fd);
   private bowStringMat!: THREE.MeshStandardMaterial;
   private weaponMaterials!: WeaponMaterialPaletteRefs;
   private featherWindUniforms = {
@@ -233,6 +283,8 @@ export class ArticulatedCharacter {
   private bowMoteSeeds!: Float32Array;
   private bowMistPositions!: Float32Array;
   private bowMistSeeds!: Float32Array;
+  private orbUpgradeMotePositions!: Float32Array;
+  private orbUpgradeMoteSeeds!: Float32Array;
   private butterflyMotePositions!: Float32Array;
   private assassinSprintDustPositions!: Float32Array;
   private readonly assassinDustVel = new Float32Array(22 * 3);
@@ -261,6 +313,7 @@ export class ArticulatedCharacter {
   private hitStopTimer = 0;
   private bowBackshotHasTarget = false;
   private combatStanceWeight = 0;
+  private orbCastPoseBlend = 0;
   private pelvisGaitYaw = 0;
   private smoothedSpinYaw = 0;
   private bowDrawAmount = 0;
@@ -326,6 +379,7 @@ export class ArticulatedCharacter {
   private slideProgress = 0;
   private slideDuration = 0.48;
   private slideCooldown = 0;
+  private mageBlinkTimer = 0;
   private plungeActive = false;
   private plungeElapsed = 0;
   private plungeSlamTimer = 0;
@@ -345,7 +399,7 @@ export class ArticulatedCharacter {
   private skillKit: SkillKitId = 'normal_sword';
   private skillSlot: SkillSlot = 1;
   private activeSkillId: string | null = null;
-  private activePosePreset: DualSwordPosePreset | BowPosePreset | MageOrbPosePreset | DaggerPosePreset | 'legacy' | null = null;
+  private activePosePreset: DualSwordPosePreset | BowPosePreset | MageOrbPosePreset | DaggerPosePreset | 'legacy' | 'buff' | null = null;
   private activeVfxPreset: string | null = null;
   private activeSkillSlotIndex = 0;
   private skillElapsed = 0;
@@ -355,6 +409,8 @@ export class ArticulatedCharacter {
   private skillIdCooldowns: Record<string, number> = {};
   private readonly skillMaxCooldowns: [number, number, number, number] = [3.5, 5.0, 6.5, 9.0];
   private shieldHiddenForThrow = false;
+  private rightSwordHiddenForSkill = false;
+  private lastHandMatrixSyncMs = -1;
   private skillSlamHoldTimer = 0;
   private pendingSkillJumpVel: number | null = null;
 
@@ -372,6 +428,7 @@ export class ArticulatedCharacter {
   constructor(textures: ProceduralTexturePack) {
     this.group = new THREE.Group();
     this.group.name = 'HeroKnightCharacter';
+    this.initClassBuffAura();
 
     const built = buildCharacterRig(this.group, textures);
     this.rig = built.rig;
@@ -424,6 +481,8 @@ export class ArticulatedCharacter {
     this.baseBowRingMat = built.baseBowRingMat;
     this.baseOrbRingMat = built.baseOrbRingMat;
     this.orbSeraphRingMat = built.orbSeraphRingMat;
+    this.upgradeOrbTipMistMat = built.upgradeOrbTipMistMat;
+    this.armorPlus15AuraMat = built.armorPlus15AuraMat;
     this.bowStringMat = built.bowStringMat;
     this.weaponMaterials = built.weaponMaterials;
     this.featherWindUniforms = built.featherWindUniforms;
@@ -441,6 +500,8 @@ export class ArticulatedCharacter {
     this.bowMoteSeeds = built.bowMoteSeeds;
     this.bowMistPositions = built.bowMistPositions;
     this.bowMistSeeds = built.bowMistSeeds;
+    this.orbUpgradeMotePositions = built.orbUpgradeMotePositions;
+    this.orbUpgradeMoteSeeds = built.orbUpgradeMoteSeeds;
     this.butterflyMotePositions = built.butterflyMotePositions;
     this.assassinSprintDustPositions = built.assassinSprintDustPositions;
     this.slashCrescentGeo = built.slashCrescentGeo;
@@ -501,6 +562,7 @@ export class ArticulatedCharacter {
       transparent: true,
       depthTest: false,
       depthWrite: false,
+      toneMapped: false,
     });
     const sprite = new THREE.Sprite(mat);
     const scaleFactor = 0.62;
@@ -519,56 +581,471 @@ export class ArticulatedCharacter {
     this.selfNameSprite = sprite;
   }
 
+  private clearChatBubble(): void {
+    if (this.chatBubbleSprite) {
+      this.chatBubbleSprite.removeFromParent();
+      this.chatBubbleSprite = null;
+    }
+    if (this.chatBubbleMat) {
+      this.chatBubbleMat.dispose();
+      this.chatBubbleMat = null;
+    }
+    if (this.chatBubbleTexture) {
+      this.chatBubbleTexture.dispose();
+      this.chatBubbleTexture = null;
+    }
+    this.chatBubbleRemainingSec = 0;
+  }
+
+  private clearQuestStatusLabel(): void {
+    if (this.questStatusSprite) {
+      this.questStatusSprite.removeFromParent();
+      this.questStatusSprite = null;
+    }
+    if (this.questStatusMat) {
+      this.questStatusMat.dispose();
+      this.questStatusMat = null;
+    }
+    if (this.questStatusTexture) {
+      this.questStatusTexture.dispose();
+      this.questStatusTexture = null;
+    }
+    this.questStatusKey = null;
+    this.questStatusWorldW = 0;
+    this.questStatusWorldH = 0;
+    this.questStatusElapsed = 0;
+  }
+
+  /**
+   * Show or clear a persistent overhead banner above the character head while auto-walking to a quest target.
+   */
+  public setQuestStatusLabel(primaryText: string | null, targetHint?: string | null): void {
+    const cleanPrimary = primaryText ? primaryText.replace(/\s+/g, ' ').trim().slice(0, 64) : '';
+    if (!cleanPrimary) {
+      if (this.questStatusSprite) {
+        this.clearQuestStatusLabel();
+      }
+      return;
+    }
+    const cleanHint = targetHint ? targetHint.replace(/\s+/g, ' ').trim().slice(0, 48) : '';
+    const cacheKey = `${cleanPrimary}|${cleanHint}`;
+    if (this.questStatusKey === cacheKey && this.questStatusSprite) {
+      return;
+    }
+    if (typeof document === 'undefined') return;
+
+    this.clearQuestStatusLabel();
+
+    const scale = 2;
+    const primaryFont = '800 18px "Noto Sans Thai", "Sarabun", system-ui, -apple-system, sans-serif';
+    const hintFont = '700 14px "Noto Sans Thai", "Sarabun", system-ui, -apple-system, sans-serif';
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    if (!mCtx) return;
+
+    mCtx.font = primaryFont;
+    const primaryW = mCtx.measureText(cleanPrimary).width;
+    let hintW = 0;
+    if (cleanHint) {
+      mCtx.font = hintFont;
+      hintW = mCtx.measureText(cleanHint).width;
+    }
+
+    const padX = 20;
+    const padY = 10;
+    const boxW = Math.ceil(Math.max(150, primaryW + 18, hintW) + padX * 2);
+    const boxH = cleanHint ? 56 : 38;
+    const margin = 8;
+    const totalW = boxW + margin * 2;
+    const totalH = boxH + margin * 2;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = totalW * scale;
+    canvas.height = totalH * scale;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.scale(scale, scale);
+
+    const bx = margin;
+    const by = margin;
+    const radius = 14;
+    const cx = bx + boxW * 0.5;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, radius);
+    const bgGrad = ctx.createLinearGradient(0, by, 0, by + boxH);
+    bgGrad.addColorStop(0, 'rgba(38, 24, 9, 0.94)');
+    bgGrad.addColorStop(1, 'rgba(13, 10, 8, 0.95)');
+    ctx.fillStyle = bgGrad;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#fbbf24';
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, radius);
+    ctx.stroke();
+
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(254, 243, 199, 0.28)';
+    ctx.beginPath();
+    ctx.roundRect(bx + 2.5, by + 2.5, boxW - 5, boxH - 5, Math.max(4, radius - 3));
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+    ctx.shadowBlur = 3;
+    ctx.shadowOffsetY = 1;
+
+    ctx.font = primaryFont;
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillText(cleanPrimary, cx, cleanHint ? by + padY + 11 : by + boxH * 0.5);
+
+    if (cleanHint) {
+      ctx.font = hintFont;
+      ctx.fillStyle = '#6ee7b7';
+      ctx.fillText(cleanHint, cx, by + boxH - padY - 8);
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+
+    const mat = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      opacity: 1,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    const pxToWorld = 0.0076;
+    const worldW = totalW * pxToWorld;
+    const worldH = totalH * pxToWorld;
+    sprite.scale.set(worldW, worldH, 1);
+    sprite.renderOrder = 30;
+
+    const guildLift = this.selfGuildName ? 0.09 : 0;
+    const baseHeadY = this.selfIsGm ? 2.42 : this.transformed ? 2.45 : 2.24;
+    const hoverLift = this.hoverBlend * 0.36;
+    sprite.position.set(0, baseHeadY + guildLift + hoverLift + 0.34 + worldH * 0.5, 0);
+    this.group.add(sprite);
+
+    this.questStatusTexture = texture;
+    this.questStatusMat = mat;
+    this.questStatusSprite = sprite;
+    this.questStatusKey = cacheKey;
+    this.questStatusWorldW = worldW;
+    this.questStatusWorldH = worldH;
+    this.questStatusElapsed = 0;
+  }
+
+  /**
+   * Show a crisp bordered overhead speech bubble for world chat messages.
+   * Automatically pops in, holds, fades out, and disposes after durationSec (default 5s).
+   */
+  public showChatBubble(
+    rawText: string,
+    durationSec = 5,
+    isGm = false,
+    extraLiftY = 0,
+  ): void {
+    const clean = rawText.replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!clean || typeof document === 'undefined') return;
+    this.clearChatBubble();
+
+    const scale = 2; // 2x supersampling for crisp Thai text
+    const fontSize = 20;
+    const lineHeight = 27;
+    const padX = 18;
+    const padY = 12;
+    const tailW = 16;
+    const tailH = 11;
+    const maxTextW = 320;
+    const maxLines = 3;
+
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    if (!mCtx) return;
+    const fontSpec = `700 ${fontSize}px "Noto Sans Thai", "Sarabun", system-ui, -apple-system, sans-serif`;
+    mCtx.font = fontSpec;
+
+    // Wrap text cleanly supporting Thai (no spaces) and English
+    const lines: string[] = [];
+    const tokens = clean.includes(' ') ? clean.split(' ') : [clean];
+    let currentLine = '';
+
+    const pushWrappedChunk = (word: string) => {
+      const candidate = currentLine ? `${currentLine} ${word}` : word;
+      if (mCtx.measureText(candidate).width <= maxTextW) {
+        currentLine = candidate;
+        return;
+      }
+      if (currentLine) {
+        lines.push(currentLine);
+        currentLine = '';
+      }
+      if (mCtx.measureText(word).width <= maxTextW) {
+        currentLine = word;
+        return;
+      }
+      // Character-level wrap (handles long Thai strings without spaces)
+      const chars = Array.from(word);
+      let chunk = '';
+      for (const ch of chars) {
+        const next = chunk + ch;
+        if (mCtx.measureText(next).width > maxTextW && chunk.length > 0) {
+          lines.push(chunk);
+          chunk = ch;
+        } else {
+          chunk = next;
+        }
+      }
+      currentLine = chunk;
+    };
+
+    for (const token of tokens) {
+      if (lines.length >= maxLines) break;
+      pushWrappedChunk(token);
+    }
+    if (currentLine && lines.length < maxLines) {
+      lines.push(currentLine);
+    }
+    if (lines.length === maxLines) {
+      let last = lines[maxLines - 1];
+      const joinedOriginal = clean;
+      const joinedWrapped = lines.join(' ').replace(/\s+/g, ' ');
+      if (joinedWrapped.length < joinedOriginal.length - 1) {
+        while (last.length > 1 && mCtx.measureText(`${last}…`).width > maxTextW) {
+          last = last.slice(0, -1);
+        }
+        lines[maxLines - 1] = `${last}…`;
+      }
+    }
+
+    let contentW = 64;
+    for (const line of lines) {
+      contentW = Math.max(contentW, mCtx.measureText(line).width);
+    }
+    const boxW = Math.ceil(contentW + padX * 2);
+    const boxH = Math.ceil(lines.length * lineHeight + padY * 2);
+    const margin = 8;
+    const totalW = boxW + margin * 2;
+    const totalH = boxH + tailH + margin * 2;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = totalW * scale;
+    canvas.height = totalH * scale;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.scale(scale, scale);
+
+    const bx = margin;
+    const by = margin;
+    const r = 12;
+    const cx = bx + boxW * 0.5;
+
+    // Rounded bubble path with integrated downward pointer tail
+    const traceBubble = () => {
+      ctx.beginPath();
+      ctx.moveTo(bx + r, by);
+      ctx.lineTo(bx + boxW - r, by);
+      ctx.quadraticCurveTo(bx + boxW, by, bx + boxW, by + r);
+      ctx.lineTo(bx + boxW, by + boxH - r);
+      ctx.quadraticCurveTo(bx + boxW, by + boxH, bx + boxW - r, by + boxH);
+      ctx.lineTo(cx + tailW * 0.5, by + boxH);
+      ctx.lineTo(cx, by + boxH + tailH);
+      ctx.lineTo(cx - tailW * 0.5, by + boxH);
+      ctx.lineTo(bx + r, by + boxH);
+      ctx.quadraticCurveTo(bx, by + boxH, bx, by + boxH - r);
+      ctx.lineTo(bx, by + r);
+      ctx.quadraticCurveTo(bx, by, bx + r, by);
+      ctx.closePath();
+    };
+
+    // Outer drop shadow for crisp separation from any world lighting
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    ctx.shadowBlur = 7;
+    ctx.shadowOffsetY = 2;
+    traceBubble();
+    const bgGrad = ctx.createLinearGradient(0, by, 0, by + boxH);
+    if (isGm) {
+      bgGrad.addColorStop(0, 'rgba(62, 12, 16, 0.96)');
+      bgGrad.addColorStop(1, 'rgba(26, 6, 9, 0.96)');
+    } else {
+      bgGrad.addColorStop(0, 'rgba(24, 18, 13, 0.96)');
+      bgGrad.addColorStop(1, 'rgba(11, 8, 6, 0.96)');
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fill();
+    ctx.restore();
+
+    // High-contrast outer border frame
+    traceBubble();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = isGm ? '#f87171' : '#f3cf85';
+    ctx.stroke();
+
+    // Subtle inner highlight border for crisp readability
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = isGm ? 'rgba(254, 202, 202, 0.35)' : 'rgba(255, 245, 214, 0.25)';
+    ctx.beginPath();
+    ctx.roundRect(bx + 3, by + 3, boxW - 6, boxH - 6, Math.max(4, r - 3));
+    ctx.stroke();
+    ctx.restore();
+
+    // Render crisp centered lines
+    ctx.font = fontSpec;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = isGm ? '#fee2e2' : '#fff9ec';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowBlur = 2.5;
+    ctx.shadowOffsetY = 1;
+    const textStartY = by + padY + lineHeight * 0.5;
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], cx, textStartY + i * lineHeight);
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+
+    const mat = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      opacity: 1,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    const pxToWorld = 0.0082;
+    const worldW = totalW * pxToWorld;
+    const worldH = totalH * pxToWorld;
+    sprite.scale.set(worldW, worldH, 1);
+    sprite.renderOrder = 32;
+
+    this.chatBubbleTexture = texture;
+    this.chatBubbleMat = mat;
+    this.chatBubbleSprite = sprite;
+    this.chatBubbleDurationSec = Math.max(1, durationSec);
+    this.chatBubbleRemainingSec = this.chatBubbleDurationSec;
+    this.chatBubbleWorldW = worldW;
+    this.chatBubbleWorldH = worldH;
+    this.chatBubbleExtraLiftY = extraLiftY;
+
+    const guildLift = this.selfGuildName ? 0.09 : 0;
+    const baseHeadY = this.selfIsGm ? 2.42 : this.transformed ? 2.45 : 2.24;
+    const hoverLift = this.hoverBlend * 0.36;
+    sprite.position.set(0, baseHeadY + guildLift + hoverLift + extraLiftY + 0.42 + worldH * 0.5, 0);
+    this.group.add(sprite);
+  }
+
+  private requestAppearanceAssets(includeTransform = false): void {
+    const bodyTiers: ArmorSetTier[] = [];
+    const pushArmor = (t: GearSlotTier | undefined) => {
+      if (t && t !== 'none' && !bodyTiers.includes(t)) bodyTiers.push(t);
+    };
+    pushArmor(this.armorTier);
+    pushArmor(this.equippedGear.armor);
+    pushArmor(this.equippedGear.helm);
+    if (bodyTiers.length === 0) bodyTiers.push('lv1');
+
+    const weaponTiers: ArmorSetTier[] = [];
+    const pushWeapon = (t: GearSlotTier | undefined) => {
+      if (t && t !== 'none' && !weaponTiers.includes(t)) weaponTiers.push(t);
+    };
+    pushWeapon(this.equippedGear.sword);
+    pushWeapon(this.equippedGear.bow);
+    pushWeapon(this.equippedGear.orb);
+    pushWeapon(this.equippedGear.dagger);
+    if (weaponTiers.length === 0) weaponTiers.push('lv1');
+
+    const needTransform =
+      includeTransform || this.transformed || this.transformAnimActive || this.transformBlend > 0.03;
+
+    void ensureCharacterSliceLoaded({
+      characterClass: this.characterClass,
+      armorTiers: bodyTiers,
+      weaponTiers,
+      includeTransform: needTransform,
+    });
+  }
+
   private attachGlbVisuals(): void {
-    if (this.glbVisuals) return;
-    const visuals = createGlbCharacterVisuals(this.group, this.rig, this.featherWindUniforms);
-    if (!visuals) return;
-    this.glbVisuals = visuals;
-
-    // Attach equipped normal dual swords (sword1..50.glb) onto right & left sword mounts
-    if (!this.equippedSwordGlbsAttached) {
-      let anyAttached = false;
-      for (const tier of ARMOR_SET_ORDER) {
-        const rightGlb = createEquippedSwordGlbInstance(tier);
-        const leftGlb = createEquippedSwordGlbInstance(tier);
-        if (rightGlb && leftGlb) {
-          this.rig.swordGroup.add(rightGlb.root);
-          this.rig.leftSwordGroup.add(leftGlb.root);
-          this.equippedSwordGlbMountsRight[tier] = rightGlb.root;
-          this.equippedSwordGlbMountsLeft[tier] = leftGlb.root;
-          this.disposables.push(rightGlb, leftGlb);
-          anyAttached = true;
-        }
-      }
-      this.equippedSwordGlbsAttached = anyAttached;
+    let changed = false;
+    if (!this.glbVisuals) {
+      const visuals = createGlbCharacterVisuals(this.group, this.rig, this.featherWindUniforms);
+      if (!visuals) return;
+      this.glbVisuals = visuals;
+      changed = true;
+    } else if (this.glbVisuals.syncMissingMeshes()) {
+      changed = true;
     }
 
-    // Attach equipped normal bows (bow1..50.glb) onto bowGroup & fit curved upgrade aura per bow model
-    if (!this.equippedBowGlbsAttached) {
-      let anyBowAttached = false;
-      for (const tier of ARMOR_SET_ORDER) {
-        const bowGlb = createEquippedBowGlbInstance(tier);
-        if (bowGlb) {
-          this.rig.bowGroup.add(bowGlb.root);
-          this.equippedBowGlbMounts[tier] = bowGlb.root;
-          this.disposables.push(bowGlb);
-          anyBowAttached = true;
-
-          const spinePts = getEquippedBowSpinePoints(tier);
-          if (spinePts) {
-            const curvedAura = buildCurvedBowAuraMeshGroup(
-              spinePts,
-              this.upgradeBowAuraMat,
-              this.disposables,
-            );
-            curvedAura.visible = false;
-            this.rig.upgradeBowAuraGroup.add(curvedAura);
-            this.equippedBowAuraGlbCurves[tier] = curvedAura;
-          }
-        }
+    // Attach equipped normal dual swords (sword1..50.glb) incrementally per tier
+    let allSwordsAttached = true;
+    for (const tier of ARMOR_SET_ORDER) {
+      if (this.equippedSwordGlbMountsRight[tier] && this.equippedSwordGlbMountsLeft[tier]) {
+        continue;
       }
-      this.equippedBowGlbsAttached = anyBowAttached;
+      const rightGlb = createEquippedSwordGlbInstance(tier);
+      const leftGlb = createEquippedSwordGlbInstance(tier);
+      if (rightGlb && leftGlb) {
+        this.rig.swordGroup.add(rightGlb.root);
+        this.rig.leftSwordGroup.add(leftGlb.root);
+        this.equippedSwordGlbMountsRight[tier] = rightGlb.root;
+        this.equippedSwordGlbMountsLeft[tier] = leftGlb.root;
+        this.disposables.push(rightGlb, leftGlb);
+        changed = true;
+      } else {
+        allSwordsAttached = false;
+      }
     }
+    this.equippedSwordGlbsAttached = allSwordsAttached;
+
+    // Attach equipped normal bows (bow1..50.glb) incrementally per tier
+    let allBowsAttached = true;
+    for (const tier of ARMOR_SET_ORDER) {
+      if (this.equippedBowGlbMounts[tier]) {
+        continue;
+      }
+      const bowGlb = createEquippedBowGlbInstance(tier);
+      if (bowGlb) {
+        this.rig.bowGroup.add(bowGlb.root);
+        this.equippedBowGlbMounts[tier] = bowGlb.root;
+        this.disposables.push(bowGlb);
+        changed = true;
+
+        const spinePts = getEquippedBowSpinePoints(tier);
+        if (spinePts) {
+          const curvedAura = buildCurvedBowAuraMeshGroup(
+            spinePts,
+            this.upgradeBowAuraMat,
+            this.disposables,
+          );
+          curvedAura.visible = false;
+          this.rig.upgradeBowAuraGroup.add(curvedAura);
+          this.equippedBowAuraGlbCurves[tier] = curvedAura;
+        }
+      } else {
+        allBowsAttached = false;
+      }
+    }
+    this.equippedBowGlbsAttached = allBowsAttached;
 
     // Attach transformed sword GLB (swordaura.glb) onto right & left seraphic mounts while keeping aura/lightning VFX
     if (!this.seraphSwordGlbAttached) {
@@ -579,41 +1056,49 @@ export class ArticulatedCharacter {
         this.rig.leftSeraphSwordMount.add(leftSwordGlb.root);
         this.disposables.push(rightSwordGlb, leftSwordGlb);
         this.seraphSwordGlbAttached = true;
+        changed = true;
       }
     }
 
     // Attach transformed bow GLBs (bowaura.glb & effbow-v1.glb) onto seraphBowMount
-    if (!this.seraphBowGlbAttached) {
+    if (!this.seraphBowGlbRoot) {
       const bowGlb = createBowAuraGlbInstance();
       if (bowGlb) {
         this.rig.seraphBowMount.add(bowGlb.root);
         this.seraphBowGlbRoot = bowGlb.root;
         this.disposables.push(bowGlb);
-        this.seraphBowGlbAttached = true;
+        changed = true;
       }
+    }
+    if (!this.elfBowGlbRoot) {
       const elfBowGlb = createElfBowAuraGlbInstance();
       if (elfBowGlb) {
         elfBowGlb.root.rotation.set(0, Math.PI * 0.5, 0);
         this.rig.seraphBowMount.add(elfBowGlb.root);
         this.elfBowGlbRoot = elfBowGlb.root;
         this.disposables.push(elfBowGlb);
+        changed = true;
       }
     }
+    this.seraphBowGlbAttached = Boolean(this.seraphBowGlbRoot || this.elfBowGlbRoot);
 
-    // Attach equipped normal orbs (orblv1..50.glb) onto right orbGroup
-    if (!this.equippedOrbGlbsAttached) {
-      let anyOrbAttached = false;
-      for (const tier of ARMOR_SET_ORDER) {
-        const orbGlb = createEquippedOrbGlbInstance(tier);
-        if (orbGlb) {
-          this.rig.orbGroup.add(orbGlb.root);
-          this.equippedOrbGlbMounts[tier] = orbGlb.root;
-          this.disposables.push(orbGlb);
-          anyOrbAttached = true;
-        }
+    // Attach equipped normal orbs (orblv1..50.glb) incrementally per tier
+    let allOrbsAttached = true;
+    for (const tier of ARMOR_SET_ORDER) {
+      if (this.equippedOrbGlbMounts[tier]) {
+        continue;
       }
-      this.equippedOrbGlbsAttached = anyOrbAttached;
+      const orbGlb = createEquippedOrbGlbInstance(tier);
+      if (orbGlb) {
+        this.rig.orbGroup.add(orbGlb.root);
+        this.equippedOrbGlbMounts[tier] = orbGlb.root;
+        this.disposables.push(orbGlb);
+        changed = true;
+      } else {
+        allOrbsAttached = false;
+      }
     }
+    this.equippedOrbGlbsAttached = allOrbsAttached;
 
     // Attach dual transformed orbs (mageorb-v1.glb) onto right & left seraph orb mounts
     if (!this.seraphOrbGlbAttached) {
@@ -626,31 +1111,60 @@ export class ArticulatedCharacter {
         this.seraphOrbGlbRootL = leftOrbGlb.root;
         this.disposables.push(rightOrbGlb, leftOrbGlb);
         this.seraphOrbGlbAttached = true;
+        changed = true;
       }
     }
 
-    // Attach equipped Assassin dual daggers (kitlv1..50.glb) onto right forward & left reverse dagger mounts
-    if (!this.equippedDaggerGlbsAttached) {
-      let anyDaggerAttached = false;
-      for (const tier of ARMOR_SET_ORDER) {
-        const rightDagger = createEquippedDaggerGlbInstance(tier);
-        const leftDagger = createEquippedDaggerGlbInstance(tier);
-        if (rightDagger && leftDagger) {
-          this.rig.daggerGroup.add(rightDagger.root);
-          this.rig.leftDaggerGroup.add(leftDagger.root);
-          this.equippedDaggerGlbMountsRight[tier] = rightDagger.root;
-          this.equippedDaggerGlbMountsLeft[tier] = leftDagger.root;
-          this.disposables.push(rightDagger, leftDagger);
-          anyDaggerAttached = true;
-        }
+    // Attach equipped Assassin dual daggers (kitlv1..50.glb) incrementally per tier
+    let allDaggersAttached = true;
+    for (const tier of ARMOR_SET_ORDER) {
+      if (this.equippedDaggerGlbMountsRight[tier] && this.equippedDaggerGlbMountsLeft[tier]) {
+        continue;
       }
-      this.equippedDaggerGlbsAttached = anyDaggerAttached;
+      const rightDagger = createEquippedDaggerGlbInstance(tier);
+      const leftDagger = createEquippedDaggerGlbInstance(tier);
+      if (rightDagger && leftDagger) {
+        this.rig.daggerGroup.add(rightDagger.root);
+        this.rig.leftDaggerGroup.add(leftDagger.root);
+        this.equippedDaggerGlbMountsRight[tier] = rightDagger.root;
+        this.equippedDaggerGlbMountsLeft[tier] = leftDagger.root;
+        this.disposables.push(rightDagger, leftDagger);
+        changed = true;
+      } else {
+        allDaggersAttached = false;
+      }
     }
+    this.equippedDaggerGlbsAttached = allDaggersAttached;
 
     // Attach Assassin Wolf Shadow Form twin transformation swords (asssword-v1.glb) onto left & right hand sockets
-    this.tryAttachAssTransformSwords();
+    if (this.characterClass === 'assassin' || !shouldUseLowMemoryAssetMode()) {
+      if (this.tryAttachAssTransformSwords()) {
+        changed = true;
+      }
+    }
 
-    this.glbVisuals.syncFromRig(this.rig, this.transformed || this.transformBlend > 0.03, this.characterClass);
+    if (changed) {
+      this.glbVisuals.syncFromRig(this.rig, this.transformed || this.transformBlend > 0.03, this.characterClass);
+      this.refreshAppearanceVisibility();
+    }
+  }
+
+  public setRightSwordHiddenForSkill(hidden: boolean): void {
+    if (this.rightSwordHiddenForSkill !== hidden) {
+      this.rightSwordHiddenForSkill = hidden;
+      this.refreshAppearanceVisibility();
+    }
+  }
+
+  public cancelActiveSkill(): void {
+    this.skillActive = false;
+    this.skillSlamHoldTimer = 0;
+    this.activeSkillId = null;
+    this.activePosePreset = null;
+    this.activeVfxPreset = null;
+    this.shieldHiddenForThrow = false;
+    this.rightSwordHiddenForSkill = false;
+    this.pendingSkillJumpVel = null;
     this.refreshAppearanceVisibility();
   }
 
@@ -685,6 +1199,7 @@ export class ArticulatedCharacter {
 
   public setCharacterClass(characterClass: CharacterClass): void {
     this.characterClass = characterClass;
+    this.requestAppearanceAssets();
     this.glbVisuals?.syncFromRig(
       this.rig,
       this.transformed || this.transformBlend > 0.03,
@@ -693,9 +1208,14 @@ export class ArticulatedCharacter {
     this.refreshAppearanceVisibility();
   }
 
-  public setUpgradeVisualTiers(weaponTier: UpgradeVisualTier, armorButterflyTier: UpgradeVisualTier): void {
+  public setUpgradeVisualTiers(
+    weaponTier: UpgradeVisualTier,
+    armorButterflyTier: UpgradeVisualTier,
+    armorUpgradeLevel?: number,
+  ): void {
     this.weaponUpgradeTier = weaponTier;
     this.armorButterflyTier = armorButterflyTier;
+    this.armorUpgradeLevel = armorUpgradeLevel ?? armorButterflyTier;
     this.refreshAppearanceVisibility();
   }
 
@@ -807,6 +1327,7 @@ export class ArticulatedCharacter {
     for (const s of slots) {
       this.applySlotMaterialPalette(s, this.equippedGear[s]);
     }
+    this.requestAppearanceAssets();
     this.refreshAppearanceVisibility();
   }
 
@@ -837,6 +1358,7 @@ export class ArticulatedCharacter {
     this.bowDrawAmount = 0;
     this.bowAimPitch = 0;
     this.bowIkWeight = 0;
+    this.requestAppearanceAssets();
     this.refreshAppearanceVisibility();
   }
 
@@ -848,10 +1370,14 @@ export class ArticulatedCharacter {
     this.attackActive = false;
     this.queuedAttack = false;
     this.slideActive = false;
+    this.mageBlinkTimer = 0;
     this.plungeSlamTimer = 0;
     this.shieldHiddenForThrow = false;
 
     const toSeraphic = !this.transformed;
+    if (toSeraphic) {
+      this.requestAppearanceAssets(true);
+    }
     this.transformToSeraphic = toSeraphic;
     this.transformAnimActive = true;
     this.transformAnimElapsed = 0;
@@ -877,6 +1403,9 @@ export class ArticulatedCharacter {
     this.plungeSlamTimer = 0;
     this.shieldHiddenForThrow = false;
 
+    if (next) {
+      this.requestAppearanceAssets(true);
+    }
     this.transformToSeraphic = next;
     this.transformAnimActive = true;
     this.transformAnimElapsed = 0;
@@ -925,8 +1454,16 @@ export class ArticulatedCharacter {
     }
   }
 
+  private syncHandMatricesOnce(): void {
+    const now = performance.now();
+    if (now - this.lastHandMatrixSyncMs > 4) {
+      this.lastHandMatrixSyncMs = now;
+      this.group.updateMatrixWorld(true);
+    }
+  }
+
   public getLeftHandWorldPos(out: THREE.Vector3): THREE.Vector3 {
-    this.group.updateMatrixWorld(true);
+    this.syncHandMatricesOnce();
     const targetObj =
       this.characterClass === 'assassin' && this.transformed
         ? this.rig.assTransformSwordLeftGroup
@@ -938,7 +1475,7 @@ export class ArticulatedCharacter {
   }
 
   public getRightHandWorldPos(out: THREE.Vector3): THREE.Vector3 {
-    this.group.updateMatrixWorld(true);
+    this.syncHandMatricesOnce();
     const targetObj =
       this.characterClass === 'assassin' && this.transformed
         ? this.rig.assTransformSwordRightGroup
@@ -979,11 +1516,27 @@ export class ArticulatedCharacter {
     const lY = THREE.MathUtils.lerp(baseSockets.left[1], seraphSockets.left[1], t);
     const lZ = THREE.MathUtils.lerp(baseSockets.left[2], seraphSockets.left[2], t);
 
-    // Dual Swords: seated directly inside curled left & right palms angling naturally forward with straight wrists
-    this.rig.swordGroup.position.set(rX, rY, rZ);
-    this.rig.swordGroup.rotation.set(Math.PI * 0.695, 0, -0.05);
-    this.rig.leftSwordGroup.position.set(lX, lY, lZ);
-    this.rig.leftSwordGroup.rotation.set(Math.PI * 0.695, 0, 0.05);
+    // Dual Swords: seated dead-center inside curled left & right fist cavities with straight wrists
+    this.rig.swordGroup.position.set(
+      rX + KNIGHT_SWORD_GRIP_CONFIG.rightSocket.offset[0],
+      rY + KNIGHT_SWORD_GRIP_CONFIG.rightSocket.offset[1],
+      rZ + KNIGHT_SWORD_GRIP_CONFIG.rightSocket.offset[2],
+    );
+    this.rig.swordGroup.rotation.set(
+      KNIGHT_SWORD_GRIP_CONFIG.rightSocket.rotation[0],
+      KNIGHT_SWORD_GRIP_CONFIG.rightSocket.rotation[1],
+      KNIGHT_SWORD_GRIP_CONFIG.rightSocket.rotation[2],
+    );
+    this.rig.leftSwordGroup.position.set(
+      lX + KNIGHT_SWORD_GRIP_CONFIG.leftSocket.offset[0],
+      lY + KNIGHT_SWORD_GRIP_CONFIG.leftSocket.offset[1],
+      lZ + KNIGHT_SWORD_GRIP_CONFIG.leftSocket.offset[2],
+    );
+    this.rig.leftSwordGroup.rotation.set(
+      KNIGHT_SWORD_GRIP_CONFIG.leftSocket.rotation[0],
+      KNIGHT_SWORD_GRIP_CONFIG.leftSocket.rotation[1],
+      KNIGHT_SWORD_GRIP_CONFIG.leftSocket.rotation[2],
+    );
 
     // Assassin Dual Daggers: locked left/right palm grip offsets & balanced front-back inward angles
     this.rig.daggerGroup.position.set(
@@ -1025,17 +1578,35 @@ export class ArticulatedCharacter {
     );
     this.rig.assTransformSwordLeftGroup.rotation.set(-0.22, -Math.PI * 0.48, 0.06);
 
-    // Bow: leather-wrapped central riser seated directly inside the curled left palm & thumb lock
-    this.rig.bowGroup.position.set(lX, lY, lZ);
-    this.rig.bowGroup.rotation.set(Math.PI * 0.48, 0, 0);
+    // Bow: leather-wrapped central riser seated dead-center inside the curled left fist cavity & thumb lock
+    this.rig.bowGroup.position.set(
+      lX + ELF_BOW_GRIP_CONFIG.leftSocket.offset[0],
+      lY + ELF_BOW_GRIP_CONFIG.leftSocket.offset[1],
+      lZ + ELF_BOW_GRIP_CONFIG.leftSocket.offset[2],
+    );
+    this.rig.bowGroup.rotation.set(
+      ELF_BOW_GRIP_CONFIG.leftSocket.rotation[0],
+      ELF_BOW_GRIP_CONFIG.leftSocket.rotation[1],
+      ELF_BOW_GRIP_CONFIG.leftSocket.rotation[2],
+    );
 
-    this.rig.handLightningRightGroup.position.set(rX, rY, rZ);
+    if (!useBow && !useDagger && this.weaponMode === 'sword') {
+      this.rig.handLightningRightGroup.position.copy(this.rig.swordGroup.position);
+    } else {
+      this.rig.handLightningRightGroup.position.set(rX, rY, rZ);
+    }
     this.rig.handLightningLeftGroup.position.copy(
       useBow ? this.rig.bowGroup.position : useDagger ? this.rig.leftDaggerGroup.position : this.rig.leftSwordGroup.position,
     );
 
-    // Mage Staff (t = 0): enclosed firmly inside the curled right palm; Seraph Orbs (t = 1): hover cleanly above palms
-    const orbRX = THREE.MathUtils.lerp(rX, seraphSockets.right[0] + 0.006, t);
+    // Mage Staff (t = 0): rested horizontally at hip height (orbCastPoseBlend = 0) and tilted cleanly into forward aim during casts/skills (orbCastPoseBlend = 1);
+    // Seraph Orbs (t = 1): hover cleanly above palms
+    const castT = THREE.MathUtils.clamp(this.orbCastPoseBlend, 0, 1);
+    const staffRx = THREE.MathUtils.lerp(1.91, 1.22, castT);
+    const staffRy = THREE.MathUtils.lerp(1.48, 0.04, castT);
+    const staffRz = THREE.MathUtils.lerp(-0.08, -0.07, castT);
+    const staffCarryOutX = 0.012 * (1 - castT);
+    const orbRX = THREE.MathUtils.lerp(rX + staffCarryOutX, seraphSockets.right[0] + 0.006, t);
     const orbRY = THREE.MathUtils.lerp(rY, seraphSockets.right[1] + 0.058, t);
     const orbRZ = THREE.MathUtils.lerp(rZ, seraphSockets.right[2] + 0.095, t);
     const orbLX = THREE.MathUtils.lerp(lX - 0.008, seraphSockets.left[0] - 0.006, t);
@@ -1043,12 +1614,16 @@ export class ArticulatedCharacter {
     const orbLZ = THREE.MathUtils.lerp(lZ + 0.068, seraphSockets.left[2] + 0.095, t);
     this.rig.orbGroup.position.set(orbRX, orbRY, orbRZ);
     this.rig.orbGroup.rotation.set(
-      THREE.MathUtils.lerp(1.22, 0, t),
-      THREE.MathUtils.lerp(0.04, 0, t),
-      THREE.MathUtils.lerp(-0.07, 0, t),
+      THREE.MathUtils.lerp(staffRx, 0, t),
+      THREE.MathUtils.lerp(staffRy, 0, t),
+      THREE.MathUtils.lerp(staffRz, 0, t),
     );
-    this.rig.orbTipAuraGroup.position.set(0, THREE.MathUtils.lerp(0.80, 0.135, t), 0);
-    this.rig.orbTipAuraGroup.scale.setScalar(THREE.MathUtils.lerp(1.22, 1.0, t));
+    const equippedOrbTier = this.equippedGear.orb !== 'none' ? this.equippedGear.orb : 'lv1';
+    const orbTipMeta = getEquippedOrbTipMeta(equippedOrbTier);
+    const staffTipY = orbTipMeta?.tipY ?? 0.80;
+    const staffTipScale = orbTipMeta ? THREE.MathUtils.clamp(orbTipMeta.tipRadius / 0.135, 1.0, 1.48) : 1.22;
+    this.rig.orbTipAuraGroup.position.set(0, THREE.MathUtils.lerp(staffTipY, 0.135, t), 0);
+    this.rig.orbTipAuraGroup.scale.setScalar(THREE.MathUtils.lerp(staffTipScale, 1.0, t));
     this.rig.leftOrbGroup.position.set(orbLX, orbLY, orbLZ);
     this.rig.orbHandLightningRightGroup.position.set(rX, rY, rZ);
     this.rig.orbHandLightningLeftGroup.position.set(lX, lY, lZ);
@@ -1118,7 +1693,18 @@ export class ArticulatedCharacter {
       this.skillDuration = slot === 1 ? 0.92 : slot === 2 ? 1.14 : slot === 3 ? 1.38 : 2.12;
     }
 
+    if (this.characterClass === 'mage') {
+      void preloadOptionalOrbAuraModel();
+    } else if (this.characterClass === 'assassin') {
+      void preloadOptionalAssSkillVfxModel();
+    }
+    this.requestAppearanceAssets(this.transformed || kit.startsWith('seraph_'));
+
     return { started: true, kit, slot };
+  }
+
+  public startSkillCooldownById(skillId: string, seconds: number): void {
+    this.skillIdCooldowns[skillId] = Math.max(0, Number(seconds.toFixed(2)));
   }
 
   public triggerSkillById(
@@ -1157,7 +1743,8 @@ export class ArticulatedCharacter {
           : skill.classId === 'assassin'
             ? 'dagger'
             : 'sword';
-    const targetKit: SkillKitId = `${skill.form === 'seraph' ? 'seraph_' : 'normal_'}${weaponPart}` as SkillKitId;
+    const formPrefix = skill.isBuff ? (this.transformed ? 'seraph_' : 'normal_') : (skill.form === 'seraph' ? 'seraph_' : 'normal_');
+    const targetKit: SkillKitId = `${formPrefix}${weaponPart}` as SkillKitId;
     const remCd = this.skillIdCooldowns[skill.id] ?? 0;
     if (
       this.dead ||
@@ -1192,9 +1779,16 @@ export class ArticulatedCharacter {
     if (skill.posePreset === 'bow_phoenix_strike') {
       this.pendingSkillJumpVel = 6.0;
     }
-    if (!this.armorEquipped) {
+    if (!this.armorEquipped && !skill.isBuff) {
       this.setArmorEquipped(true);
     }
+
+    if (skill.classId === 'mage') {
+      void preloadOptionalOrbAuraModel();
+    } else if (skill.classId === 'assassin') {
+      void preloadOptionalAssSkillVfxModel();
+    }
+    this.requestAppearanceAssets(this.transformed || skill.form === 'seraph');
 
     return { started: true, skillId: skill.id, kit: targetKit, slot: mappedSlot };
   }
@@ -1242,6 +1836,9 @@ export class ArticulatedCharacter {
     this.transformed = transformed;
     this.transformBlend = transformed ? 1 : 0;
     this.transformAnimActive = false;
+    if (transformed) {
+      this.requestAppearanceAssets(true);
+    }
     this.glbVisuals?.syncFromRig(this.rig, transformed, this.characterClass);
     this.refreshAppearanceVisibility();
   }
@@ -1308,7 +1905,7 @@ export class ArticulatedCharacter {
       const rMount = this.equippedSwordGlbMountsRight[tier];
       const lMount = this.equippedSwordGlbMountsLeft[tier];
       const showThisTier = !showSeraph && useSword && equippedSwordTier === tier;
-      if (rMount) rMount.visible = showThisTier;
+      if (rMount) rMount.visible = showThisTier && !this.rightSwordHiddenForSkill;
       if (lMount) lMount.visible = showThisTier;
 
       // STRICT RULE: Wolf Shadow Form hides/removes ALL dual daggers from both hands
@@ -1489,12 +2086,31 @@ export class ArticulatedCharacter {
       const runeMat = this.rig.auraRuneMesh.material as THREE.MeshBasicMaterial;
       runeMat.color.setHex(isAssassin ? 0xdc2626 : isMage ? 0xc084fc : 0xffffff);
 
-      // Armor Set Shoulder Butterfly (+6 small, +8 +white flicker, +13 orange, +15 large + white&orange aura)
-      const showButterfly = !this.dead && this.armorEquipped && bTier >= 6;
-      this.rig.butterflyRoot.visible = showButterfly;
-      this.rig.butterflyWhiteAura.visible = showButterfly && (bTier === 8 || bTier === 15);
-      this.rig.butterflyOrangeAura.visible = showButterfly && (bTier === 13 || bTier === 15);
-      this.rig.butterflyMotes.visible = showButterfly && bTier >= 8;
+      // Shoulder Butterfly disabled in favor of armor finish & +15 limb vapor-sparkle aura
+      this.rig.butterflyRoot.visible = false;
+      this.rig.butterflyWhiteAura.visible = false;
+      this.rig.butterflyOrangeAura.visible = false;
+      this.rig.butterflyMotes.visible = false;
+
+      this.glbVisuals?.updateArmorUpgradeVisuals(
+        this.armorEquipped,
+        this.equippedGear,
+        this.armorUpgradeLevel,
+        showSeraph,
+        this.idleTime,
+        this.characterClass,
+        this.armorAccentColorScratch,
+      );
+      const showPlus15LimbAura =
+        !showSeraph &&
+        !this.dead &&
+        this.armorEquipped &&
+        this.armorUpgradeLevel >= 15 &&
+        !this.shadowVanished &&
+        this.mageBlinkTimer <= 0.04;
+      for (let i = 0; i < this.rig.armorPlus15AuraNodes.length; i++) {
+        this.rig.armorPlus15AuraNodes[i].visible = showPlus15LimbAura;
+      }
     }
   }
 
@@ -1515,7 +2131,12 @@ export class ArticulatedCharacter {
       this.attackCooldown = 0;
     }
     if (this.attackActive) {
-      if (this.weaponMode !== 'bow' && this.attackProgress > 0.44) {
+      if (this.weaponMode === 'dagger' && !this.transformed && this.slideComboMode === 'none') {
+        const elapsed = this.attackProgress * this.attackDuration;
+        if ((elapsed >= 0.25 && elapsed <= 0.40) || this.attackProgress >= 0.56) {
+          this.queuedAttack = true;
+        }
+      } else if (this.weaponMode !== 'bow' && this.attackProgress > 0.44) {
         this.queuedAttack = true;
       }
       return false;
@@ -1537,6 +2158,10 @@ export class ArticulatedCharacter {
 
   public isAttacking(): boolean {
     return this.attackActive;
+  }
+
+  public isSlideComboAttack(): boolean {
+    return this.attackActive && this.slideComboMode !== 'none';
   }
 
   public canAutoNormalAttack(): boolean {
@@ -1583,10 +2208,22 @@ export class ArticulatedCharacter {
     this.attackActive = false;
     this.queuedAttack = false;
     this.plungeSlamTimer = 0;
+    if (this.characterClass === 'mage') {
+      // Mage performs a brief vanish-blink without sliding
+      this.slideActive = false;
+      this.slideForwardSpeed = 0;
+      this.mageBlinkTimer = 0.22;
+      this.slideCooldown = 1.4;
+      return true;
+    }
     this.slideActive = true;
     this.slideProgress = 0;
-    this.slideCooldown = 0.68;
+    this.slideCooldown = 1.7;
     return true;
+  }
+
+  public getSlideCooldown(): number {
+    return Math.max(0, this.slideCooldown);
   }
 
   public forceTriggerSlide(): void {
@@ -1597,6 +2234,13 @@ export class ArticulatedCharacter {
     this.plungeActive = false;
     this.airVolleyActive = false;
     this.plungeSlamTimer = 0;
+    if (this.characterClass === 'mage') {
+      this.slideActive = false;
+      this.slideForwardSpeed = 0;
+      this.mageBlinkTimer = 0.22;
+      this.slideCooldown = 0.2;
+      return;
+    }
     this.slideActive = true;
     this.slideProgress = 0;
     this.slideCooldown = 0.2;
@@ -1612,6 +2256,7 @@ export class ArticulatedCharacter {
     this.attackActive = false;
     this.queuedAttack = false;
     this.slideActive = false;
+    this.mageBlinkTimer = 0;
     this.plungeActive = true;
     this.plungeElapsed = 0;
     this.plungeSlamTimer = 0;
@@ -1690,6 +2335,7 @@ export class ArticulatedCharacter {
     this.queuedAttack = false;
     this.jumpCrouchActive = false;
     this.slideActive = false;
+    this.mageBlinkTimer = 0;
     this.plungeActive = false;
     this.plungeSlamTimer = 0;
     this.airVolleyActive = false;
@@ -1712,6 +2358,7 @@ export class ArticulatedCharacter {
     this.queuedAttack = false;
     this.jumpCrouchActive = false;
     this.slideActive = false;
+    this.mageBlinkTimer = 0;
     this.plungeActive = false;
     this.plungeSlamTimer = 0;
     this.airVolleyActive = false;
@@ -1759,6 +2406,9 @@ export class ArticulatedCharacter {
     this.queuedAttack = false;
     this.slideComboMode = 'none';
     this.bowBackshotHasTarget = false;
+    if (!fromSlide) {
+      this.combatForwardSpeed = 0;
+    }
 
     if (this.weaponMode === 'bow') {
       this.comboStep = 1;
@@ -1794,7 +2444,8 @@ export class ArticulatedCharacter {
           const stepDef = ASSASSIN_WOLF_CLAW_COMBO[this.comboStep - 1] ?? ASSASSIN_WOLF_CLAW_COMBO[0];
           this.attackDuration = stepDef.duration;
         } else {
-          this.attackDuration = this.comboStep === 1 ? 0.33 : this.comboStep === 2 ? 0.36 : 0.42;
+          // Normal-form Assassin ninja 3-hit combo: crisp rhythm aligned to 0.25s-0.40s cancel window
+          this.attackDuration = this.comboStep === 1 ? 0.42 : this.comboStep === 2 ? 0.46 : 0.56;
         }
       }
     } else if (fromSlide) {
@@ -1844,6 +2495,9 @@ export class ArticulatedCharacter {
     if (this.slideCooldown > 0) {
       this.slideCooldown = Math.max(0, this.slideCooldown - frameDt);
     }
+    if (this.mageBlinkTimer > 0) {
+      this.mageBlinkTimer = Math.max(0, this.mageBlinkTimer - frameDt);
+    }
     if (this.landingImpact > 0) {
       this.landingImpact = Math.max(0, this.landingImpact - dt * 3.4);
     }
@@ -1868,6 +2522,20 @@ export class ArticulatedCharacter {
       6.5,
       dt,
     );
+    const wantsOrbCastPose =
+      !this.transformed &&
+      this.weaponMode === 'orb' &&
+      (this.attackActive ||
+        this.skillActive ||
+        this.plungeActive ||
+        this.plungeSlamTimer > 0 ||
+        this.showcaseActive);
+    this.orbCastPoseBlend = THREE.MathUtils.damp(
+      this.orbCastPoseBlend,
+      wantsOrbCastPose ? 1 : 0,
+      wantsOrbCastPose ? 16 : 9,
+      dt,
+    );
 
     // Track angular turn velocity for natural lean & cape sway
     let yawDiff = this.group.rotation.y - this.prevCharYaw;
@@ -1877,23 +2545,28 @@ export class ArticulatedCharacter {
     const rawYawRate = dt > 0.001 ? yawDiff / dt : 0;
     this.smoothedYawRate = THREE.MathUtils.damp(this.smoothedYawRate, THREE.MathUtils.clamp(rawYawRate, -6, 6), 8, dt);
 
-    // Smooth locomotion state blend: 0 = idle, 1 = walk, 2 = run
+    // Smooth locomotion state blend: 0 = idle, 2 = run (walk mode removed)
     let targetBlend = 0;
     if (moveIntensity > 0.04) {
       this.showcaseActive = false;
-      targetBlend = isRunning
-        ? 1 + THREE.MathUtils.clamp((moveIntensity - 0.52) / 0.48, 0, 1)
-        : THREE.MathUtils.clamp(moveIntensity / 0.55, 0.3, 1);
-      this.locomotionState = isRunning ? 'run' : 'walk';
+      targetBlend = 2;
+      this.locomotionState = 'run';
     } else {
       this.locomotionState = 'idle';
     }
 
-    this.moveBlend = THREE.MathUtils.damp(this.moveBlend, targetBlend, 8.5, dt);
+    this.moveBlend = THREE.MathUtils.damp(this.moveBlend, targetBlend, 11.5, dt);
 
     if (this.moveBlend > 0.02) {
       const walkFreq = 6.2;
-      const runFreq = this.characterClass === 'assassin' ? 11.4 : 10.4;
+      const runFreq =
+        this.characterClass === 'assassin'
+          ? this.transformed
+            ? 12.0
+            : 11.6
+          : this.characterClass === 'knight'
+            ? 11.2
+            : 11.5;
       const freq =
         this.moveBlend <= 1
           ? THREE.MathUtils.lerp(4.0, walkFreq, this.moveBlend)
@@ -1928,10 +2601,10 @@ export class ArticulatedCharacter {
 
     const isAssassinRun = this.characterClass === 'assassin';
     const isAssassinHuman = isAssassinRun && !isWolfForm;
-    const hipFwdAmp = walkW * 0.44 + runW * (isAssassinRun ? 0.80 : 0.72);
-    const hipBackAmp = walkW * 0.36 + runW * (isAssassinRun ? 0.56 : 0.58);
-    const kneeSwingPeak = walkW * 0.64 + runW * (isAssassinRun ? 1.22 : 1.08);
-    const kneeStanceYield = walkW * 0.15 + runW * (isAssassinRun ? 0.36 : 0.25);
+    const hipFwdAmp = walkW * 0.44 + runW * (isAssassinHuman ? 0.74 : isAssassinRun ? 0.80 : 0.72);
+    const hipBackAmp = walkW * 0.36 + runW * (isAssassinHuman ? 0.58 : isAssassinRun ? 0.56 : 0.58);
+    const kneeSwingPeak = walkW * 0.64 + runW * (isAssassinHuman ? 1.14 : isAssassinRun ? 1.22 : 1.08);
+    const kneeStanceYield = walkW * 0.15 + runW * (isAssassinHuman ? 0.24 : isAssassinRun ? 0.36 : 0.25);
 
     const idleAliveW = idleW * (1 - this.combatStanceWeight) * (this.dead ? 0 : 1);
     const breathCycle = Math.sin(this.idleTime * 2.05);
@@ -1964,8 +2637,8 @@ export class ArticulatedCharacter {
     let rightHipX =
       (-Math.max(0, -s) * hipFwdAmp + Math.max(0, s) * hipBackAmp) +
       idleW * idleHipRightX;
-    let leftHipZ = -(idleSpread * idleW + 0.022 * activeGait) + weightShift * 0.012 * idleAliveW;
-    let rightHipZ = idleSpread * idleW + 0.022 * activeGait + weightShift * 0.012 * idleAliveW;
+    let leftHipZ = -(idleSpread * idleW) + 0.014 * activeGait + weightShift * 0.012 * idleAliveW;
+    let rightHipZ = (idleSpread * idleW) - 0.014 * activeGait + weightShift * 0.012 * idleAliveW;
     // Keep feet aligned cleanly along travel axis during walk/run and subtle in idle (no duck-foot splay)
     let leftHipY = (isAssassinHuman ? -0.04 : -0.024) * idleW;
     let rightHipY = (isAssassinHuman ? 0.04 : 0.032) * idleW;
@@ -1980,11 +2653,59 @@ export class ArticulatedCharacter {
     let leftKneeSwing = leftSwingClear + leftStanceCushion + idleW * idleKneeLeft;
     let rightKneeSwing = rightSwingClear + rightStanceCushion + idleW * idleKneeRight;
 
-    // 3-beat grounded foot roll: heel-strike dorsiflexion -> flat sole mid-stance -> toe push-off plantarflexion
-    const leftHeelStrike = Math.max(0, s) * Math.max(0, c * 0.65 + 0.55) * (walkW * 0.16 + runW * 0.10);
-    const rightHeelStrike = Math.max(0, -s) * Math.max(0, -c * 0.65 + 0.55) * (walkW * 0.16 + runW * 0.10);
-    const leftPushOff = Math.max(0, -s) * (walkW * 0.28 + runW * 0.46);
-    const rightPushOff = Math.max(0, s) * (walkW * 0.28 + runW * 0.46);
+    // Smooth continuous C1 biomechanical sprint gait for ALL grounded characters:
+    // high-knee forward lift -> loaded stance weight absorption -> powerful straight-leg rear push-off & toe drive
+    const s2 = Math.sin(this.gaitPhase * 2);
+    const c2 = Math.cos(this.gaitPhase * 2);
+    let runLeftHipTarget = leftHipX;
+    let runRightHipTarget = rightHipX;
+    let runLeftKneeTarget = leftKneeSwing;
+    let runRightKneeTarget = rightKneeSwing;
+    const runShiftC = Math.cos(this.gaitPhase - 0.14);
+    const pelvisYawRun =
+      Math.sin(this.gaitPhase - 0.14) *
+      (isWolfForm ? 0.19 : isAssassinHuman ? 0.175 : 0.165);
+    const pelvisRollRun = runShiftC * (isWolfForm ? 0.064 : 0.056);
+    const pelvisPitchRun =
+      (isWolfForm ? 0.088 : isAssassinHuman ? 0.072 : 0.066) +
+      Math.sin(this.gaitPhase * 2 - 0.85) * 0.028;
+
+    if (runW > 0.001) {
+      const ph = this.gaitPhase;
+      const driveAmp = isWolfForm ? 0.72 : isAssassinHuman ? 0.67 : hasSwordWeapon ? 0.67 : 0.68;
+      const forwardBias = isWolfForm ? 0.13 : isAssassinHuman ? 0.12 : 0.11;
+      const tuckAmp = isWolfForm ? 1.28 : 1.24;
+      const loadAmp = isWolfForm || hasSwordWeapon ? 0.40 : 0.37;
+
+      const hipFn = (p: number) =>
+        -driveAmp * Math.sin(p) - 0.075 * Math.sin(p * 2 + 0.35) - forwardBias;
+      const kneeFn = (p: number) => {
+        const swingTuck = Math.pow(Math.max(0, Math.cos(p - 0.12)), 1.55) * tuckAmp;
+        const stanceLoad = Math.pow(0.5 + 0.5 * Math.cos(p - 2.52), 3.6) * loadAmp;
+        return 0.08 + swingTuck + stanceLoad;
+      };
+      runLeftHipTarget = hipFn(ph);
+      runRightHipTarget = hipFn(ph + Math.PI);
+      runLeftKneeTarget = kneeFn(ph);
+      runRightKneeTarget = kneeFn(ph + Math.PI);
+
+      leftHipX = THREE.MathUtils.lerp(leftHipX, runLeftHipTarget, runW);
+      rightHipX = THREE.MathUtils.lerp(rightHipX, runRightHipTarget, runW);
+      leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, runLeftKneeTarget, runW);
+      rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, runRightKneeTarget, runW);
+
+      // Keep running feet narrow and aligned straight forward while countering pelvic roll & yaw
+      leftHipZ = THREE.MathUtils.lerp(leftHipZ, 0.014 - pelvisRollRun * 1.12, runW);
+      rightHipZ = THREE.MathUtils.lerp(rightHipZ, -0.014 - pelvisRollRun * 1.12, runW);
+      leftHipY = THREE.MathUtils.lerp(leftHipY, -pelvisYawRun * 0.60, runW);
+      rightHipY = THREE.MathUtils.lerp(rightHipY, -pelvisYawRun * 0.60, runW);
+    }
+
+    // 3-beat grounded foot roll: heel-strike dorsiflexion -> flat sole mid-stance -> explosive toe push-off
+    const leftHeelStrike = Math.max(0, s) * Math.max(0, c * 0.65 + 0.55) * (walkW * 0.16 + runW * 0.12);
+    const rightHeelStrike = Math.max(0, -s) * Math.max(0, -c * 0.65 + 0.55) * (walkW * 0.16 + runW * 0.12);
+    const leftPushOff = Math.max(0, -s) * (walkW * 0.28 + runW * 0.44);
+    const rightPushOff = Math.max(0, s) * (walkW * 0.28 + runW * 0.44);
     const leftFlatTarget = -(leftHipX + leftKneeSwing);
     const rightFlatTarget = -(rightHipX + rightKneeSwing);
     const leftStanceBlend = THREE.MathUtils.clamp(0.48 - 0.56 * c, 0, 1);
@@ -1993,35 +2714,71 @@ export class ArticulatedCharacter {
     const gaitAnkleRight = rightFlatTarget * rightStanceBlend + rightPushOff - rightHeelStrike;
     let leftAnkleX = idleW * -(idleHipLeftX + idleKneeLeft) + activeGait * gaitAnkleLeft;
     let rightAnkleX = idleW * -(idleHipRightX + idleKneeRight) + activeGait * gaitAnkleRight;
+    if (runW > 0.001) {
+      const ankFn = (p: number, h: number, k: number) => {
+        const flat = -(pelvisPitchRun + h + k);
+        const stanceEnv = Math.pow(0.5 + 0.5 * Math.sin(p - Math.PI * 0.48), 2.0);
+        const pushOff = Math.pow(Math.max(0, Math.cos(p - 4.25)), 1.6) * 0.45;
+        const preContactDorsi = Math.pow(Math.max(0, Math.cos(p - 1.55)), 1.8) * 0.16;
+        const swingRelax = (1 - stanceEnv) * -0.06;
+        return flat * stanceEnv + pushOff - preContactDorsi + swingRelax;
+      };
+      const ph = this.gaitPhase;
+      leftAnkleX = THREE.MathUtils.lerp(
+        leftAnkleX,
+        ankFn(ph, runLeftHipTarget, runLeftKneeTarget),
+        runW,
+      );
+      rightAnkleX = THREE.MathUtils.lerp(
+        rightAnkleX,
+        ankFn(ph + Math.PI, runRightHipTarget, runRightKneeTarget),
+        runW,
+      );
+    }
 
     const breathBob = breathCycle * 0.009 * idleAliveW;
     const breathArmSway = (armMicroSway * 0.026 + breathCycle * 0.018) * idleAliveW;
-    // Lateral hip shift over planted stance leg + slow weight shift in idle
-    const targetPelvisX = -c * (walkW * 0.025 + runW * 0.014) + weightShift * 0.022 * idleAliveW;
+    // Lateral hip shift OVER the planted stance leg (left leg is -X, right leg is +X)
+    const targetPelvisX =
+      runShiftC * (walkW * 0.022 + runW * 0.030) +
+      weightShift * 0.022 * idleAliveW;
 
     let pelvisYaw =
-      s * (walkW * 0.078 + runW * (isAssassinRun ? 0.15 : 0.135)) +
+      (Math.sin(this.gaitPhase - 0.14) * walkW * 0.085 + pelvisYawRun * runW) +
       idleW * (isAssassinHuman ? -0.08 : hasWeaponGear && !isBow ? 0.08 : 0) +
       Math.sin(this.idleTime * 0.62) * 0.040 * idleAliveW;
+    // Real Trendelenburg hip tilt: stance hip stays supported while unsupported swing hip drops slightly
     let pelvisRoll =
-      c * (walkW * 0.036 + runW * 0.048) -
-      this.smoothedYawRate * 0.028 * activeGait +
+      (runShiftC * walkW * 0.042 + pelvisRollRun * runW) -
+      this.smoothedYawRate * 0.032 * activeGait +
       weightShift * 0.024 * idleAliveW;
 
     // 2. UPPER BODY & NATURAL COUNTER-SWING ACROSS ALL CLASSES
-    // Assassin sprints with an agile low-center forward lean and reverse-grip daggers trailing cleanly behind her hands
+    // Forward athletic sprint lean with push-off & landing weight pulse across all classes
+    const strideLeanPulse = Math.sin(this.gaitPhase * 2 - 0.85) * 0.032;
     let spineLeanX =
-      walkW * (isAssassinRun ? 0.14 : 0.062) +
-      runW * (isAssassinRun ? 0.42 : hasSwordWeapon && !isBow ? 0.225 : 0.205) +
+      walkW * (isAssassinHuman ? 0.10 : isAssassinRun ? 0.14 : 0.062) +
+      runW *
+        (isWolfForm
+          ? 0.42 + strideLeanPulse * 1.15
+          : isAssassinHuman
+            ? 0.285 + strideLeanPulse * 1.1
+            : hasSwordWeapon && !isBow
+              ? 0.29 + strideLeanPulse
+              : isBow
+                ? 0.265 + strideLeanPulse * 0.9
+                : 0.275 + strideLeanPulse) +
       idleW * (isAssassinHuman ? 0.095 : hasWeaponGear ? 0.048 : 0.022) +
       (-0.032 * breathCycle + Math.sin(this.idleTime * 0.88) * 0.014) * idleAliveW;
     let spineTwistY =
-      -s * (walkW * 0.095 + runW * (isAssassinRun ? 0.17 : hasSwordWeapon && !isBow ? 0.19 : 0.17)) +
+      (-Math.sin(this.gaitPhase - 0.36) * (walkW * 0.10 + runW * (isWolfForm ? 0.19 : 0.215))) +
       idleW * (isAssassinHuman ? 0.12 : hasWeaponGear && !isBow ? 0.16 : isBow ? 0.02 : 0.08) +
       (-weightShift * (isBow ? 0.022 : 0.045) + Math.sin(this.idleTime * 0.54) * (isBow ? 0.022 : 0.040)) * idleAliveW;
-    let spineSideZ = -c * (walkW * 0.016 + runW * 0.026) - weightShift * (isBow ? 0.012 : 0.022) * idleAliveW;
+    let spineSideZ =
+      (-runShiftC * (walkW * 0.022 + runW * 0.052) - c2 * runW * 0.008) -
+      weightShift * (isBow ? 0.012 : 0.022) * idleAliveW;
 
-    const armAmp = walkW * 0.36 + runW * 0.78;
+    const armAmp = walkW * 0.36 + runW * 0.92;
     const leftArmFwdFlex = Math.max(0, -s);
     const rightArmFwdFlex = Math.max(0, s);
 
@@ -2030,9 +2787,9 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? (-0.34 + breathArmSway) * idleW + (s * armAmp * 0.22 + 0.18 * walkW) + (0.94 + s * 0.12) * runW
         : hasDaggerWeapon
-          ? (-0.08 + breathArmSway * 0.8) * idleW + (s * armAmp * 0.24 + 0.24 * walkW) + (0.72 + s * 0.12) * runW
+          ? (-0.08 + breathArmSway * 0.8) * idleW + (s * armAmp * 0.42 + 0.08 * walkW) + (0.12 + s * 0.52) * runW
           : hasOrbWeapon
-            ? ((this.transformed ? -0.30 : 0.04) + breathArmSway) * idleW + (s * armAmp * 0.64 - 0.04 * walkW - 0.14 * runW)
+            ? ((this.transformed ? -0.30 : 0.06) + breathArmSway) * idleW + (s * armAmp * 0.64 - 0.04 * walkW - 0.14 * runW)
             : hasSwordWeapon
               ? (-0.01 + breathArmSway) * idleW + (s * armAmp * 0.58 - 0.04 * walkW - 0.14 * runW)
               : s * armAmp + breathArmSway;
@@ -2041,9 +2798,9 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? -(0.28 * idleW + breathCycle * 0.02 * idleAliveW + 0.18 * walkW + 0.34 * runW)
         : hasDaggerWeapon
-          ? -(0.16 * idleW + breathCycle * 0.014 * idleAliveW + 0.18 * walkW + 0.28 * runW)
+          ? -(0.16 * idleW + breathCycle * 0.014 * idleAliveW + 0.17 * walkW + 0.22 * runW)
           : hasOrbWeapon
-            ? -(0.15 * idleW + breathCycle * 0.018 * idleAliveW + 0.11 * walkW + 0.15 * runW)
+            ? -((this.transformed ? 0.15 : 0.16) * idleW + breathCycle * 0.018 * idleAliveW + 0.11 * walkW + 0.15 * runW)
             : hasSwordWeapon
               ? -(0.22 * idleW + breathCycle * 0.020 * idleAliveW + 0.16 * walkW + 0.20 * runW)
               : -(0.07 * idleW + 0.08 * walkW + 0.11 * runW);
@@ -2052,9 +2809,9 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? 0.18 * idleW + armMicroSway * 0.025 * idleAliveW + 0.10 * walkW - 0.14 * runW
         : hasDaggerWeapon
-          ? 0.10 * idleW + armMicroSway * 0.014 * idleAliveW + 0.06 * walkW - 0.18 * runW
+          ? 0.10 * idleW + armMicroSway * 0.014 * idleAliveW + 0.06 * walkW + 0.06 * runW
           : hasOrbWeapon
-            ? (this.transformed ? 0.18 : 0.08) * idleW + armMicroSway * 0.028 * idleAliveW + s * 0.06 * activeGait
+            ? (this.transformed ? 0.18 : 0.06) * idleW + armMicroSway * 0.028 * idleAliveW + s * 0.06 * activeGait
             : hasSwordWeapon
               ? 0.10 * idleW + armMicroSway * 0.020 * idleAliveW + 0.10 * activeGait
               : 0.05 * idleW + s * 0.05 * activeGait;
@@ -2063,9 +2820,9 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? -(0.72 * idleW + breathCycle * 0.024 * idleAliveW + 0.34 * walkW + 0.24 * runW)
         : hasDaggerWeapon
-          ? -(0.34 * idleW + breathCycle * 0.016 * idleAliveW + 0.42 * walkW + 0.52 * runW)
+          ? -(0.34 * idleW + breathCycle * 0.016 * idleAliveW + 0.42 * walkW + 0.62 * runW + leftArmFwdFlex * (0.14 * walkW + 0.36 * runW))
           : hasOrbWeapon
-            ? -((this.transformed ? 0.68 : 0.26) * idleW + armCounterSway * 0.030 * idleAliveW + 0.36 * walkW + 0.88 * runW + leftArmFwdFlex * (0.16 * walkW + 0.30 * runW))
+            ? -((this.transformed ? 0.68 : 0.24) * idleW + armCounterSway * 0.030 * idleAliveW + 0.36 * walkW + 0.88 * runW + leftArmFwdFlex * (0.16 * walkW + 0.30 * runW))
             : hasSwordWeapon
               ? -(0.32 * idleW + breathCycle * 0.022 * idleAliveW + 0.42 * walkW + 0.84 * runW + leftArmFwdFlex * (0.16 * walkW + 0.28 * runW))
               : -(0.16 * idleW + 0.30 * walkW + 1.02 * runW + leftArmFwdFlex * (0.18 * walkW + 0.32 * runW));
@@ -2075,9 +2832,9 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? (-0.34 - breathArmSway) * idleW + (-s * armAmp * 0.22 + 0.18 * walkW) + (0.94 - s * 0.12) * runW
         : hasDaggerWeapon
-          ? (-0.08 - breathArmSway * 0.8) * idleW + (-s * armAmp * 0.24 + 0.24 * walkW) + (0.72 - s * 0.12) * runW
+          ? (-0.08 - breathArmSway * 0.8) * idleW + (-s * armAmp * 0.42 + 0.08 * walkW) + (0.12 - s * 0.52) * runW
           : hasOrbWeapon
-            ? ((this.transformed ? -0.34 : -0.18) - breathArmSway * 0.65) * idleW +
+            ? ((this.transformed ? -0.34 : 0.10) - breathArmSway * 0.45) * idleW +
               (-s * armAmp * (this.transformed ? 0.56 : 0.24) - (this.transformed ? 0.08 : 0.16) * walkW - (this.transformed ? 0.18 : 0.24) * runW)
             : hasSwordWeapon
               ? (0.06 - breathArmSway) * idleW + (-s * armAmp * 0.58 - 0.04 * walkW - 0.14 * runW)
@@ -2087,9 +2844,9 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? 0.28 * idleW + breathCycle * 0.02 * idleAliveW + 0.18 * walkW + 0.34 * runW
         : hasDaggerWeapon
-          ? 0.16 * idleW + breathCycle * 0.014 * idleAliveW + 0.18 * walkW + 0.28 * runW
+          ? 0.16 * idleW + breathCycle * 0.014 * idleAliveW + 0.17 * walkW + 0.22 * runW
           : hasOrbWeapon
-            ? (this.transformed ? 0.15 : 0.18) * idleW + breathCycle * 0.016 * idleAliveW + (this.transformed ? 0.13 : 0.16) * walkW + (this.transformed ? 0.16 : 0.18) * runW
+            ? (this.transformed ? 0.15 : 0.21) * idleW + breathCycle * 0.016 * idleAliveW + (this.transformed ? 0.13 : 0.18) * walkW + (this.transformed ? 0.16 : 0.21) * runW
             : hasSwordWeapon
               ? 0.22 * idleW + breathCycle * 0.020 * idleAliveW + 0.16 * walkW + 0.20 * runW
               : 0.05 * idleW + 0.08 * walkW + 0.11 * runW;
@@ -2098,9 +2855,9 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? -0.18 * idleW - armMicroSway * 0.025 * idleAliveW - 0.10 * walkW + 0.14 * runW
         : hasDaggerWeapon
-          ? -0.10 * idleW - armMicroSway * 0.014 * idleAliveW - 0.06 * walkW + 0.18 * runW
+          ? -0.10 * idleW - armMicroSway * 0.014 * idleAliveW - 0.06 * walkW - 0.06 * runW
           : hasOrbWeapon
-            ? -0.08 * idleW - armMicroSway * 0.020 * idleAliveW - 0.06 * activeGait
+            ? (this.transformed ? -0.08 : -0.04) * idleW - armMicroSway * 0.014 * idleAliveW - 0.06 * activeGait
             : hasSwordWeapon
               ? -0.10 * idleW - armMicroSway * 0.020 * idleAliveW - 0.10 * activeGait
               : -0.04 * idleW - s * 0.05 * activeGait;
@@ -2109,12 +2866,12 @@ export class ArticulatedCharacter {
       : isWolfForm
         ? -(0.72 * idleW + breathCycle * 0.024 * idleAliveW + 0.34 * walkW + 0.24 * runW)
         : hasDaggerWeapon
-          ? -(0.34 * idleW + breathCycle * 0.016 * idleAliveW + 0.42 * walkW + 0.52 * runW)
+          ? -(0.34 * idleW + breathCycle * 0.016 * idleAliveW + 0.42 * walkW + 0.62 * runW + rightArmFwdFlex * (0.14 * walkW + 0.36 * runW))
           : hasOrbWeapon
-            ? -((this.transformed ? 0.66 : 0.82) * idleW +
-              breathCycle * 0.024 * idleAliveW +
-              (this.transformed ? 0.46 : 0.78) * walkW +
-              (this.transformed ? 0.82 : 0.90) * runW +
+            ? -((this.transformed ? 0.66 : 0.34) * idleW +
+              breathCycle * 0.018 * idleAliveW +
+              (this.transformed ? 0.46 : 0.48) * walkW +
+              (this.transformed ? 0.82 : 0.54) * runW +
               rightArmFwdFlex * ((this.transformed ? 0.12 : 0.08) * walkW + (this.transformed ? 0.24 : 0.14) * runW))
             : hasSwordWeapon
               ? -(0.36 * idleW + breathCycle * 0.022 * idleAliveW + 0.42 * walkW + 0.84 * runW + rightArmFwdFlex * (0.16 * walkW + 0.28 * runW))
@@ -2124,7 +2881,7 @@ export class ArticulatedCharacter {
       isBow
         ? 0.28 * idleW + 0.18 * walkW + 0.06 * runW + armMicroSway * 0.008 * idleAliveW
         : hasDaggerWeapon
-          ? -0.08 * idleW - 0.14 * walkW - 0.44 * runW + armMicroSway * 0.012 * idleAliveW
+          ? -0.08 * idleW - 0.10 * walkW - 0.14 * runW + armMicroSway * 0.012 * idleAliveW
           : isAssassinRun
             ? -0.18 * runW + armMicroSway * 0.010 * idleAliveW
             : hasSwordWeapon
@@ -2135,9 +2892,11 @@ export class ArticulatedCharacter {
     let leftWristY =
       isBow
         ? 0.04 * idleW + 0.03 * activeGait
-        : hasSwordWeapon && !isAssassinRun
-          ? 0.04 * idleW + 0.04 * runW
-          : 0;
+        : hasDaggerWeapon
+          ? 0.04 * idleW + 0.06 * runW
+          : hasSwordWeapon && !isAssassinRun
+            ? 0.04 * idleW + 0.04 * runW
+            : 0;
     let leftWristZ =
       isBow
         ? -0.06 * idleW - 0.04 * activeGait
@@ -2148,32 +2907,78 @@ export class ArticulatedCharacter {
             : 0;
     let rightWristX =
       hasDaggerWeapon
-        ? -0.08 * idleW - 0.14 * walkW - 0.44 * runW + armCounterSway * 0.012 * idleAliveW
+        ? -0.08 * idleW - 0.10 * walkW - 0.14 * runW + armCounterSway * 0.012 * idleAliveW
         : isAssassinRun
           ? -0.18 * runW + armCounterSway * 0.010 * idleAliveW
           : hasSwordWeapon && !isBow
             ? 0.03 * idleW - armMicroSway * 0.012 * idleAliveW + 0.08 * walkW + 0.12 * runW
             : hasOrbWeapon
-              ? (this.transformed ? 0.16 : -0.08) * idleW + Math.cos(this.idleTime * 1.75) * 0.03 * idleAliveW + (this.transformed ? 0 : -0.06 * activeGait)
+              ? (this.transformed ? 0.16 : -0.02) * idleW + Math.cos(this.idleTime * 1.75) * (this.transformed ? 0.03 : 0.016) * idleAliveW + (this.transformed ? 0 : -0.04 * activeGait)
               : 0.02 * idleW + armCounterSway * 0.012 * idleAliveW;
     let rightWristY =
-      hasSwordWeapon && !isBow && !isAssassinRun
-        ? -0.04 * idleW - 0.04 * runW
-        : hasOrbWeapon
-          ? (this.transformed ? -0.08 : -0.04) * idleW
-          : isBow
-            ? -0.03 * idleW
-            : 0;
+      hasDaggerWeapon
+        ? -0.04 * idleW - 0.06 * runW
+        : hasSwordWeapon && !isBow && !isAssassinRun
+          ? -0.04 * idleW - 0.04 * runW
+          : hasOrbWeapon
+            ? (this.transformed ? -0.08 : -0.02) * idleW
+            : isBow
+              ? -0.03 * idleW
+              : 0;
     let rightWristZ =
       hasDaggerWeapon
         ? -0.06 * idleW - 0.08 * runW
         : hasSwordWeapon && !isBow && !isAssassinRun
           ? 0.04 * idleW + 0.04 * runW
           : hasOrbWeapon && !this.transformed
-            ? -0.06 * idleW
+            ? -0.04 * idleW
             : isBow
               ? 0.04 * idleW
               : 0;
+
+    if (!isWolfForm && runW > 0.001) {
+      // Athletic arm counter-pump synced opposite the leg drive across Knight, Elf, Mage & Assassin
+      const armS = Math.sin(this.gaitPhase - 0.22);
+      const lFwd = 0.5 - 0.5 * armS;
+      const rFwd = 0.5 + 0.5 * armS;
+      const armSwingAmp = isBow ? 0.36 : isOrb ? 0.52 : hasSwordWeapon ? 0.56 : hasDaggerWeapon ? 0.60 : 0.62;
+      if (!isBow) {
+        leftShoulderX = THREE.MathUtils.lerp(
+          leftShoulderX,
+          0.02 + armS * armSwingAmp,
+          runW,
+        );
+        leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, (hasSwordWeapon ? -0.22 : -0.18) - lFwd * 0.045, runW);
+        leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, 0.06 + lFwd * 0.09, runW);
+        leftElbowX = THREE.MathUtils.lerp(leftElbowX, -(0.62 + lFwd * 0.52), runW);
+        leftWristX = THREE.MathUtils.lerp(leftWristX, hasDaggerWeapon ? -0.14 - lFwd * 0.08 : 0.06, runW);
+      } else {
+        // Archer carries bow cleanly angled while pumping drawing arm
+        leftShoulderX = THREE.MathUtils.lerp(leftShoulderX, -0.34 + armS * 0.22, runW);
+        leftElbowX = THREE.MathUtils.lerp(leftElbowX, -0.68 - lFwd * 0.14, runW);
+      }
+      rightShoulderX = THREE.MathUtils.lerp(
+        rightShoulderX,
+        (isOrb && !this.transformed ? -0.06 : 0.02) - armS * (isOrb && !this.transformed ? 0.22 : armSwingAmp),
+        runW,
+      );
+      rightShoulderZ = THREE.MathUtils.lerp(
+        rightShoulderZ,
+        (hasSwordWeapon || (isOrb && !this.transformed) ? 0.21 : 0.18) + rFwd * 0.045,
+        runW,
+      );
+      rightShoulderY = THREE.MathUtils.lerp(
+        rightShoulderY,
+        (isOrb && !this.transformed ? -0.04 : -0.06) - rFwd * (isOrb && !this.transformed ? 0.04 : 0.09),
+        runW,
+      );
+      rightElbowX = THREE.MathUtils.lerp(
+        rightElbowX,
+        isOrb && !this.transformed ? -(0.44 + rFwd * 0.28) : -(0.66 + rFwd * 0.52),
+        runW,
+      );
+      rightWristX = THREE.MathUtils.lerp(rightWristX, hasDaggerWeapon ? -0.14 - rFwd * 0.08 : isOrb ? -0.03 : 0.06, runW);
+    }
 
     let targetLeftFist = hasWeaponGear ? 0.96 : runW * 0.85 + walkW * 0.25;
     let targetRightFist = hasWeaponGear ? 0.98 : runW * 0.85 + walkW * 0.25;
@@ -2197,7 +3002,7 @@ export class ArticulatedCharacter {
     let customPelvisYOverride: number | null = null;
     let showcaseAirLift = 0;
 
-    // 2A. SERAPHIC FLOATING HOVER POSTURE (natural fluid levitation with relaxed limbs & gentle glide sway)
+    // 2A. SERAPHIC FLOATING HOVER POSTURE (Knight, Elf, Mage winged forms float gracefully without cycling legs)
     const isMageClass = this.characterClass === 'mage';
     const baseHoverHeight = isMageClass ? 0.28 : 0.36;
     const hoverBobAmp = isMageClass ? 0.036 : 0.048;
@@ -2206,48 +3011,47 @@ export class ArticulatedCharacter {
       (1 - this.airWeight) *
       (baseHoverHeight + Math.sin(this.idleTime * 2.05) * hoverBobAmp);
     if (this.hoverBlend > 0.01 && !this.attackActive && !this.slideActive && !this.plungeActive && !this.airVolleyActive && !this.transformAnimActive) {
-      const hw = this.hoverBlend * (1 - this.airWeight);
-      const floatBob = Math.sin(this.idleTime * 2.05) * 0.032;
-      const glideSway = s * (walkW * 0.12 + runW * 0.22);
+      const hw = this.hoverBlend;
+      const floatBob = Math.sin(this.idleTime * 2.05) * 0.028;
 
-      // Relaxed, natural hovering legs (never stiff bent crouch; smooth forward glide lean when moving)
+      // Legs remain calmly suspended/floating while gliding with wings (no stepping or pedaling)
       const hoverLeftHipX = isMageClass
-        ? THREE.MathUtils.lerp(-0.22 + floatBob, -0.18 - glideSway * 0.45, activeGait)
-        : THREE.MathUtils.lerp(-0.34 + floatBob, -0.26 - glideSway * 0.5, activeGait);
+        ? THREE.MathUtils.lerp(-0.14 + floatBob, 0.14 + floatBob * 0.4, activeGait)
+        : THREE.MathUtils.lerp(-0.20 + floatBob, 0.16 + floatBob * 0.4, activeGait);
       const hoverRightHipX = isMageClass
-        ? THREE.MathUtils.lerp(0.12 - floatBob * 0.5, 0.18 + glideSway * 0.45, activeGait)
-        : THREE.MathUtils.lerp(0.16 - floatBob * 0.5, 0.22 + glideSway * 0.5, activeGait);
+        ? THREE.MathUtils.lerp(0.08 - floatBob * 0.5, 0.22 - floatBob * 0.3, activeGait)
+        : THREE.MathUtils.lerp(0.10 - floatBob * 0.5, 0.24 - floatBob * 0.3, activeGait);
       const hoverLeftKnee = isMageClass
-        ? THREE.MathUtils.lerp(0.42, 0.36 + c * 0.08, activeGait)
-        : THREE.MathUtils.lerp(0.68, 0.56 + c * 0.10, activeGait);
+        ? THREE.MathUtils.lerp(0.30, 0.24, activeGait)
+        : THREE.MathUtils.lerp(0.42, 0.32, activeGait);
       const hoverRightKnee = isMageClass
-        ? THREE.MathUtils.lerp(0.24, 0.28 - c * 0.08, activeGait)
-        : THREE.MathUtils.lerp(0.22, 0.30 - c * 0.10, activeGait);
+        ? THREE.MathUtils.lerp(0.16, 0.18, activeGait)
+        : THREE.MathUtils.lerp(0.20, 0.22, activeGait);
 
       leftHipX = THREE.MathUtils.lerp(leftHipX, hoverLeftHipX, hw);
       rightHipX = THREE.MathUtils.lerp(rightHipX, hoverRightHipX, hw);
-      leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.07, hw);
-      rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.07, hw);
-      leftHipY = THREE.MathUtils.lerp(leftHipY, -0.03 * idleW, hw);
-      rightHipY = THREE.MathUtils.lerp(rightHipY, 0.04 * idleW, hw);
+      leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.06, hw);
+      rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.06, hw);
+      leftHipY = THREE.MathUtils.lerp(leftHipY, -0.02 * idleW, hw);
+      rightHipY = THREE.MathUtils.lerp(rightHipY, 0.03 * idleW, hw);
       leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, hoverLeftKnee, hw);
       rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, hoverRightKnee, hw);
-      leftAnkleX = THREE.MathUtils.lerp(leftAnkleX, isMageClass ? 0.26 : 0.34, hw);
-      rightAnkleX = THREE.MathUtils.lerp(rightAnkleX, isMageClass ? 0.28 : 0.38, hw);
+      leftAnkleX = THREE.MathUtils.lerp(leftAnkleX, isMageClass ? 0.34 : 0.40, hw);
+      rightAnkleX = THREE.MathUtils.lerp(rightAnkleX, isMageClass ? 0.36 : 0.44, hw);
 
-      pelvisYaw = THREE.MathUtils.lerp(pelvisYaw, (isBow ? 0.02 : 0.06) * idleW + glideSway * 0.20, hw);
-      pelvisRoll = THREE.MathUtils.lerp(pelvisRoll, c * 0.022 * activeGait - this.smoothedYawRate * 0.04 * activeGait, hw);
-      spineLeanX = THREE.MathUtils.lerp(spineLeanX, 0.03 * idleW + 0.15 * walkW + 0.26 * runW, hw);
-      spineTwistY = THREE.MathUtils.lerp(spineTwistY, (isBow ? 0.02 : 0.10) * idleW - glideSway * 0.22, hw);
+      pelvisYaw = THREE.MathUtils.lerp(pelvisYaw, (isBow ? 0.02 : 0.05) * idleW, hw);
+      pelvisRoll = THREE.MathUtils.lerp(pelvisRoll, -this.smoothedYawRate * 0.04 * activeGait, hw);
+      spineLeanX = THREE.MathUtils.lerp(spineLeanX, 0.03 * idleW + 0.14 * walkW + 0.24 * runW, hw);
+      spineTwistY = THREE.MathUtils.lerp(spineTwistY, (isBow ? 0.02 : 0.08) * idleW, hw);
 
       leftShoulderX = THREE.MathUtils.lerp(
         leftShoulderX,
-        (isBow ? 0.03 : 0.02) * idleW + glideSway * 0.45 + 0.05 * activeGait + floatBob,
+        (isBow ? 0.03 : 0.04) * idleW + 0.12 * activeGait + floatBob,
         hw,
       );
-      leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, this.transformed && !isBow ? -0.20 : -0.14, hw);
-      leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, this.transformed && !isBow ? 0.10 : isBow ? 0.03 * idleW + 0.08 * activeGait : 0.14, hw);
-      leftElbowX = THREE.MathUtils.lerp(leftElbowX, (isBow ? -0.18 : -0.32) * idleW - 0.30 * activeGait, hw);
+      leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, this.transformed && !isBow ? -0.22 : -0.14, hw);
+      leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, this.transformed && !isBow ? 0.10 : isBow ? 0.03 * idleW + 0.06 * activeGait : 0.14, hw);
+      leftElbowX = THREE.MathUtils.lerp(leftElbowX, (isBow ? -0.18 : -0.32) * idleW - 0.26 * activeGait, hw);
       if (this.transformed && !isBow) {
         leftWristX = THREE.MathUtils.lerp(leftWristX, 0.06 * idleW + 0.06 * activeGait, hw);
         leftWristY = THREE.MathUtils.lerp(leftWristY, 0.04 * idleW, hw);
@@ -2258,10 +3062,10 @@ export class ArticulatedCharacter {
         leftWristZ = THREE.MathUtils.lerp(leftWristZ, -0.06 * idleW, hw);
       }
 
-      rightShoulderX = THREE.MathUtils.lerp(rightShoulderX, (isBow ? 0.03 : 0.02) * idleW - glideSway * 0.45 + 0.05 * activeGait - floatBob, hw);
-      rightShoulderZ = THREE.MathUtils.lerp(rightShoulderZ, this.transformed && !isBow ? 0.20 : 0.14, hw);
+      rightShoulderX = THREE.MathUtils.lerp(rightShoulderX, (isBow ? 0.03 : 0.04) * idleW + 0.12 * activeGait - floatBob, hw);
+      rightShoulderZ = THREE.MathUtils.lerp(rightShoulderZ, this.transformed && !isBow ? 0.22 : 0.14, hw);
       rightShoulderY = THREE.MathUtils.lerp(rightShoulderY, this.transformed && !isBow ? -0.10 : -0.03, hw);
-      rightElbowX = THREE.MathUtils.lerp(rightElbowX, (isBow ? -0.18 : -0.34) * idleW - 0.34 * activeGait, hw);
+      rightElbowX = THREE.MathUtils.lerp(rightElbowX, (isBow ? -0.18 : -0.34) * idleW - 0.30 * activeGait, hw);
       if (this.transformed && !isBow) {
         rightWristX = THREE.MathUtils.lerp(rightWristX, 0.06 * idleW + 0.06 * activeGait, hw);
         rightWristY = THREE.MathUtils.lerp(rightWristY, -0.04 * idleW, hw);
@@ -2389,7 +3193,7 @@ export class ArticulatedCharacter {
     let nockArrowScale = 1;
 
     if (this.attackActive) {
-      this.attackProgress += dt / this.attackDuration;
+      this.attackProgress += (dt * this.attackSpeedMult) / this.attackDuration;
       const p = Math.min(this.attackProgress, 1);
       targetLeftFist = 1.0;
       targetRightFist = 1.0;
@@ -2628,8 +3432,7 @@ export class ArticulatedCharacter {
           // COMBO 1: Explosive forward lunge with deep diagonal cross-cut & rising reverse cleave
           const recoverW = p > 0.74 ? 1 - smoothEnvelope((p - 0.74) / 0.26) : 1;
           const stanceW = this.combatStanceWeight * (0.62 + 0.38 * hipDrive) * recoverW;
-          const stepPulse = p > 0.12 && p < 0.44 ? Math.sin(((p - 0.12) / 0.32) * Math.PI) : 0;
-          targetCombatForwardSpeed = 4.1 * stepPulse;
+          targetCombatForwardSpeed = 0;
 
           const lungeLeftHip = -0.66 * stanceW;
           const lungeRightHip = 0.42 * stanceW;
@@ -2782,7 +3585,7 @@ export class ArticulatedCharacter {
           const recoverW = p > 0.74 ? 1 - smoothEnvelope((p - 0.74) / 0.26) : 1;
 
           targetCombatForwardSpeed =
-            this.slideComboMode === 'sword_spin' ? 8.2 * spinActive : 3.1 * spinActive;
+            this.slideComboMode === 'sword_spin' ? 8.2 * spinActive : 0;
 
           spinYawAdditive = -Math.PI * 2 * spinProg;
           pelvisYaw = 0.34 * coil * (1 - spinProg) * recoverW;
@@ -2901,8 +3704,7 @@ export class ArticulatedCharacter {
                 : 1 - smoothEnvelope((p - 0.56) / 0.44);
           const recoverW = p > 0.72 ? 1 - smoothEnvelope((p - 0.72) / 0.28) : 1;
 
-          const dashBurst = p > 0.20 && p < 0.50 ? Math.sin(((p - 0.20) / 0.30) * Math.PI) : 0;
-          targetCombatForwardSpeed = 7.2 * dashBurst;
+          targetCombatForwardSpeed = 0;
 
           const stanceW = this.combatStanceWeight * recoverW;
           const lungeRightHip = -0.22 * coil - 0.80 * cleaveR;
@@ -2983,9 +3785,7 @@ export class ArticulatedCharacter {
         // WOLF SHADOW FORM: 3-hit Triple Claw Combo (zero weapons held)
         const recoverW = p > 0.76 ? 1 - smoothEnvelope((p - 0.76) / 0.24) : 1;
         const stanceW = this.combatStanceWeight * (0.65 + 0.35 * hipDrive) * recoverW;
-        const lungePulse = p > 0.14 && p < 0.56 ? Math.sin(((p - 0.14) / 0.42) * Math.PI) : 0;
-        const stepDef = ASSASSIN_WOLF_CLAW_COMBO[this.comboStep - 1] ?? ASSASSIN_WOLF_CLAW_COMBO[0];
-        targetCombatForwardSpeed = stepDef.lungeSpeed * lungePulse;
+        targetCombatForwardSpeed = 0;
         targetLeftFist = 0.35; // splayed shadow claws
         targetRightFist = 0.35;
 
@@ -3127,199 +3927,274 @@ export class ArticulatedCharacter {
             targetSlashLight = spinActive * 1.5;
           }
         } else if (this.comboStep === 1) {
-          // COMBO 1: Quick forward-leaning lunge + right inward reverse-grip diagonal slash -> crisp left cross follow-up
-          const stepPulse = p > 0.08 && p < 0.42 ? Math.sin(((p - 0.08) / 0.34) * Math.PI) : 0;
-          targetCombatForwardSpeed = 4.4 * stepPulse;
-          const rCoil = p < 0.16 ? smoothEnvelope(p / 0.16) : 1 - smoothEnvelope((p - 0.16) / 0.12);
-          const rSlash = p >= 0.14 ? Math.sin(Math.min(1, (p - 0.14) / 0.52) * Math.PI) : 0;
-          const lSnap = p >= 0.24 ? Math.sin(Math.min(1, (p - 0.24) / 0.52) * Math.PI) : 0;
+          // STRIKE 1 / 3 — STATIONARY CROSS-SLASH (low lean, fast diagonal right-to-left slash)
+          targetCombatForwardSpeed = 0;
+          const rCoil = p < 0.14 ? smoothEnvelope(p / 0.14) : 1 - smoothEnvelope((p - 0.14) / 0.12);
+          const rSlash = p >= 0.10 && p < 0.72 ? Math.sin(((p - 0.10) / 0.62) * Math.PI) : 0;
+          const lAnchor = p >= 0.16 && p < 0.78 ? Math.sin(((p - 0.16) / 0.62) * Math.PI) : 0;
 
-          const lHip = -0.74 * stanceW;
-          const lKnee = 1.12 * stanceW;
-          const rHip = 0.46 * stanceW;
-          const rKnee = 0.34 * stanceW;
-          leftHipX = THREE.MathUtils.lerp(leftHipX, lHip, stanceW);
-          rightHipX = THREE.MathUtils.lerp(rightHipX, rHip, stanceW);
-          leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.20, stanceW);
-          rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.20, stanceW);
-          leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, lKnee, stanceW);
-          rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, rKnee, stanceW);
-          leftAnkleX = THREE.MathUtils.lerp(leftAnkleX, -(lHip + lKnee), stanceW);
-          rightAnkleX = THREE.MathUtils.lerp(rightAnkleX, 0.36 * stanceW, stanceW);
-
-          pelvisYaw = (-0.22 * rCoil + 0.32 * rSlash - 0.20 * lSnap) * recoverW;
-          pelvisRoll = (-0.06 * rCoil + 0.08 * rSlash) * recoverW;
-          spineTwistY = (-0.36 * rCoil + 0.48 * rSlash - 0.38 * lSnap) * recoverW;
-          spineLeanX += (0.14 * rCoil + 0.34 * Math.max(rSlash, lSnap)) * recoverW;
-          spineSideZ = (0.10 * rCoil - 0.12 * rSlash + 0.08 * lSnap) * recoverW;
-
-          rightShoulderX = THREE.MathUtils.lerp(rightShoulderX, 0.34 * rCoil - 1.38 * rSlash, recoverW);
-          rightShoulderZ = THREE.MathUtils.lerp(rightShoulderZ, 0.56 * rCoil - 0.22 * rSlash + 0.16, recoverW);
-          rightShoulderY = THREE.MathUtils.lerp(rightShoulderY, -0.34 * rCoil + 0.40 * rSlash, recoverW);
-          rightElbowX = THREE.MathUtils.lerp(rightElbowX, -1.16 * rCoil - 0.24 * rSlash - 0.26 * (1 - rSlash), recoverW);
-          rightWristX = THREE.MathUtils.lerp(rightWristX, 0.24 * rCoil - 0.46 * rSlash, recoverW);
-          rightWristY = THREE.MathUtils.lerp(rightWristY, -0.22 * rCoil + 0.34 * rSlash, recoverW);
-          rightWristZ = THREE.MathUtils.lerp(rightWristZ, 0.24 * rCoil - 0.32 * rSlash, recoverW);
-
-          leftShoulderX = THREE.MathUtils.lerp(leftShoulderX, 0.22 * rCoil - 1.24 * lSnap - 0.26 * (1 - lSnap), recoverW);
-          leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, -0.44 * rCoil + 0.18 * lSnap - 0.18, recoverW);
-          leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, 0.26 * rCoil - 0.36 * lSnap, recoverW);
-          leftElbowX = THREE.MathUtils.lerp(leftElbowX, -1.04 * rCoil - 0.26 * lSnap - 0.34 * (1 - lSnap), recoverW);
-          leftWristX = THREE.MathUtils.lerp(leftWristX, 0.20 * rCoil - 0.42 * lSnap, recoverW);
-          leftWristY = THREE.MathUtils.lerp(leftWristY, 0.18 * rCoil - 0.30 * lSnap, recoverW);
-          leftWristZ = THREE.MathUtils.lerp(leftWristZ, -0.20 * rCoil + 0.28 * lSnap, recoverW);
-
-          if (rSlash > 0.02) {
-            slashOpacity = rSlash * 0.62;
-            slashScale = 0.96 + rSlash * 0.12;
-            slashProgress = smoothEnvelope((p - 0.14) / 0.48);
-            if (this.rig.slashTrailMesh.geometry !== this.slashCrescentGeo) {
-              this.rig.slashTrailMesh.geometry = this.slashCrescentGeo;
-            }
-            this.rig.slashTrailMesh.position.set(0.06, 1.12, 0.48);
-            this.rig.slashTrailMesh.rotation.set(Math.PI * 0.40, -0.74, 0.36);
-            this.rig.slashLight.color.setHex(0xe2e8f0);
-            this.rig.slashLight.position.set(0.10, 1.16, 0.86);
-            targetSlashLight = rSlash * 1.4;
-          }
-          if (lSnap > 0.02) {
-            leftSlashOpacity = lSnap * 0.56;
-            leftSlashScale = 0.94 + lSnap * 0.12;
-            leftSlashProgress = smoothEnvelope((p - 0.24) / 0.48);
-            if (this.rig.leftSlashTrailMesh.geometry !== this.slashCrescentGeo) {
-              this.rig.leftSlashTrailMesh.geometry = this.slashCrescentGeo;
-            }
-            this.rig.leftSlashTrailMesh.position.set(-0.06, 1.14, 0.48);
-            this.rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.44, 0.72, -0.32);
-            targetSlashLight = Math.max(targetSlashLight, lSnap * 1.35);
-          }
-        } else if (this.comboStep === 2) {
-          // COMBO 2: Alternating right-leg lunge with rapid dual-dagger cross-cutting scissor strike
-          const lungePulse = p > 0.08 && p < 0.44 ? Math.sin(((p - 0.08) / 0.36) * Math.PI) : 0;
-          targetCombatForwardSpeed = 4.8 * lungePulse;
-          const coil = p < 0.15 ? smoothEnvelope(p / 0.15) : 1 - smoothEnvelope((p - 0.15) / 0.12);
-          const cutL = p >= 0.12 ? Math.sin(Math.min(1, (p - 0.12) / 0.52) * Math.PI) : 0;
-          const cutR = p >= 0.18 ? Math.sin(Math.min(1, (p - 0.18) / 0.52) * Math.PI) : 0;
-
-          const rHip = -0.74 * stanceW;
-          const rKnee = 1.12 * stanceW;
-          const lHip = 0.48 * stanceW;
-          const lKnee = 0.34 * stanceW;
+          // Deep ninja forward lunge matching Strike 1 silhouette: right leg forward bent, left leg trailing back pushing off
+          const rHip = -0.78 * stanceW;
+          const rKnee = 1.06 * stanceW;
+          const lHip = 0.54 * stanceW;
+          const lKnee = 0.30 * stanceW;
           rightHipX = THREE.MathUtils.lerp(rightHipX, rHip, stanceW);
           leftHipX = THREE.MathUtils.lerp(leftHipX, lHip, stanceW);
-          leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.20, stanceW);
-          rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.20, stanceW);
+          leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.22, stanceW);
+          rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.22, stanceW);
           rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, rKnee, stanceW);
           leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, lKnee, stanceW);
           rightAnkleX = THREE.MathUtils.lerp(rightAnkleX, -(rHip + rKnee), stanceW);
-          leftAnkleX = THREE.MathUtils.lerp(leftAnkleX, 0.38 * stanceW, stanceW);
+          leftAnkleX = THREE.MathUtils.lerp(leftAnkleX, 0.34 * stanceW, stanceW);
 
-          pelvisYaw = (0.24 * coil - 0.28 * cutL + 0.18 * cutR) * recoverW;
-          pelvisRoll = (0.06 * coil - 0.06 * cutL) * recoverW;
-          spineTwistY = (0.38 * coil - 0.44 * cutL + 0.32 * cutR) * recoverW;
-          spineLeanX += (0.16 * coil + 0.36 * Math.max(cutL, cutR)) * recoverW;
-          spineSideZ = (-0.08 * coil + 0.08 * cutL) * recoverW;
+          pelvisYaw = (0.28 * rCoil - 0.34 * rSlash) * recoverW;
+          pelvisRoll = (0.08 * rCoil - 0.08 * rSlash) * recoverW;
+          spineTwistY = (0.42 * rCoil - 0.50 * rSlash) * recoverW;
+          spineLeanX += (0.20 * rCoil + 0.38 * rSlash) * recoverW;
+          spineSideZ = (-0.08 * rCoil + 0.12 * rSlash) * recoverW;
 
-          leftShoulderX = THREE.MathUtils.lerp(leftShoulderX, 0.26 * coil - 1.44 * cutL, recoverW);
-          leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, -0.20 * coil + 0.22 * cutL - 0.62 * (cutL * cutL), recoverW);
-          leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, -0.26 * coil + 0.36 * cutL, recoverW);
-          leftElbowX = THREE.MathUtils.lerp(leftElbowX, -1.22 * coil - 0.22 * cutL, recoverW);
-          leftWristX = THREE.MathUtils.lerp(leftWristX, 0.22 * coil - 0.48 * cutL, recoverW);
-          leftWristY = THREE.MathUtils.lerp(leftWristY, -0.24 * coil + 0.32 * cutL, recoverW);
-          leftWristZ = THREE.MathUtils.lerp(leftWristZ, -0.22 * coil + 0.30 * cutL, recoverW);
+          // Right dagger sweeps aggressively diagonally across chest from right-high to left-low
+          rightShoulderX = THREE.MathUtils.lerp(rightShoulderX, -0.52 * rCoil - 1.38 * rSlash, recoverW);
+          rightShoulderZ = THREE.MathUtils.lerp(rightShoulderZ, 0.88 * rCoil - 0.24 * rSlash + 0.16, recoverW);
+          rightShoulderY = THREE.MathUtils.lerp(rightShoulderY, -0.38 * rCoil + 0.42 * rSlash, recoverW);
+          rightElbowX = THREE.MathUtils.lerp(rightElbowX, -0.62 * rCoil - 0.18 * rSlash - 0.22 * (1 - rSlash), recoverW);
+          rightWristX = THREE.MathUtils.lerp(rightWristX, 0.18 * rCoil - 0.48 * rSlash, recoverW);
+          rightWristY = THREE.MathUtils.lerp(rightWristY, -0.24 * rCoil + 0.36 * rSlash, recoverW);
+          rightWristZ = THREE.MathUtils.lerp(rightWristZ, 0.24 * rCoil - 0.32 * rSlash, recoverW);
 
-          rightShoulderX = THREE.MathUtils.lerp(rightShoulderX, 0.26 * coil - 1.40 * cutR, recoverW);
-          rightShoulderZ = THREE.MathUtils.lerp(rightShoulderZ, 0.20 * coil - 0.22 * cutR + 0.62 * (cutR * cutR), recoverW);
-          rightShoulderY = THREE.MathUtils.lerp(rightShoulderY, 0.26 * coil - 0.36 * cutR, recoverW);
-          rightElbowX = THREE.MathUtils.lerp(rightElbowX, -1.20 * coil - 0.24 * cutR, recoverW);
-          rightWristX = THREE.MathUtils.lerp(rightWristX, 0.22 * coil - 0.46 * cutR, recoverW);
-          rightWristY = THREE.MathUtils.lerp(rightWristY, 0.24 * coil - 0.32 * cutR, recoverW);
-          rightWristZ = THREE.MathUtils.lerp(rightWristZ, 0.22 * coil - 0.30 * cutR, recoverW);
+          // Left reverse-grip dagger held low & taut back-left for crisp ninja balance
+          leftShoulderX = THREE.MathUtils.lerp(leftShoulderX, 0.34 * rCoil + 0.46 * lAnchor - 0.24 * (1 - lAnchor), recoverW);
+          leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, -0.44 * rCoil - 0.30 * lAnchor - 0.12, recoverW);
+          leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, 0.20 * rCoil - 0.28 * lAnchor, recoverW);
+          leftElbowX = THREE.MathUtils.lerp(leftElbowX, -0.82 * rCoil - 0.48 * lAnchor - 0.28 * (1 - lAnchor), recoverW);
+          leftWristX = THREE.MathUtils.lerp(leftWristX, 0.28 * rCoil + 0.26 * lAnchor, recoverW);
+          leftWristY = THREE.MathUtils.lerp(leftWristY, 0.22 * rCoil - 0.24 * lAnchor, recoverW);
+          leftWristZ = THREE.MathUtils.lerp(leftWristZ, -0.18 * rCoil + 0.20 * lAnchor, recoverW);
 
-          if (cutL > 0.02 || cutR > 0.02) {
-            leftSlashOpacity = cutL * 0.64;
-            leftSlashScale = 0.98 + cutL * 0.14;
-            leftSlashProgress = smoothEnvelope((p - 0.12) / 0.48);
-            if (this.rig.leftSlashTrailMesh.geometry !== this.slashCrescentGeo) {
-              this.rig.leftSlashTrailMesh.geometry = this.slashCrescentGeo;
-            }
-            this.rig.leftSlashTrailMesh.position.set(-0.05, 1.12, 0.50);
-            this.rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.36, 0.80, -0.54);
-
-            slashOpacity = cutR * 0.64;
-            slashScale = 0.98 + cutR * 0.14;
-            slashProgress = smoothEnvelope((p - 0.18) / 0.48);
+          if (rSlash > 0.02) {
+            slashOpacity = rSlash * 0.72;
+            slashScale = 1.08 + rSlash * 0.16;
+            slashProgress = smoothEnvelope((p - 0.10) / 0.56);
             if (this.rig.slashTrailMesh.geometry !== this.slashCrescentGeo) {
               this.rig.slashTrailMesh.geometry = this.slashCrescentGeo;
             }
-            this.rig.slashTrailMesh.position.set(0.05, 1.14, 0.50);
-            this.rig.slashTrailMesh.rotation.set(Math.PI * 0.36, -0.80, 0.54);
-
+            this.rig.slashTrailMesh.position.set(0.08, 1.12, 0.54);
+            this.rig.slashTrailMesh.rotation.set(Math.PI * 0.44, -0.68, 0.46);
             this.rig.slashLight.color.setHex(0xe2e8f0);
-            this.rig.slashLight.position.set(0, 1.15, 0.92);
-            targetSlashLight = Math.max(cutL, cutR) * 1.5;
+            this.rig.slashLight.position.set(0.12, 1.16, 0.92);
+            targetSlashLight = rSlash * 1.75;
+          }
+          if (lAnchor > 0.18) {
+            leftSlashOpacity = (lAnchor - 0.18) * 0.48;
+            leftSlashScale = 0.88 + lAnchor * 0.1;
+            leftSlashProgress = smoothEnvelope((p - 0.16) / 0.54);
+            if (this.rig.leftSlashTrailMesh.geometry !== this.slashCrescentGeo) {
+              this.rig.leftSlashTrailMesh.geometry = this.slashCrescentGeo;
+            }
+            this.rig.leftSlashTrailMesh.position.set(-0.22, 0.98, 0.36);
+            this.rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.48, 0.82, -0.28);
+          }
+        } else if (this.comboStep === 2) {
+          // STRIKE 2 / 3 — STATIONARY 360° SPINNING TORNADO SLASH (continuous 360° dual-dagger spin in place)
+          const spinT = THREE.MathUtils.clamp((p - 0.08) / 0.68, 0, 1);
+          const spinProg = smoothEnvelope(spinT);
+          const spinActive = p > 0.08 && p < 0.78 ? Math.sin(((p - 0.08) / 0.70) * Math.PI) : 0;
+          spinYawAdditive = -Math.PI * 2 * spinProg;
+          targetCombatForwardSpeed = 0;
+
+          // Dynamic mid-spin stride: planted pivot right leg + bent lifted left knee matching Strike 2 silhouette
+          rightHipX = THREE.MathUtils.lerp(rightHipX, 0.24 * spinActive, stanceW);
+          leftHipX = THREE.MathUtils.lerp(leftHipX, -0.74 * spinActive, stanceW);
+          leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.22, stanceW);
+          rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.20, stanceW);
+          leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, 1.24 * spinActive, stanceW);
+          rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, 0.46 * spinActive, stanceW);
+          rightAnkleX = THREE.MathUtils.lerp(rightAnkleX, -(0.24 * spinActive + 0.46 * spinActive), stanceW);
+          leftAnkleX = THREE.MathUtils.lerp(leftAnkleX, 0.42 * spinActive, stanceW);
+
+          pelvisRoll = -0.10 * spinActive * recoverW;
+          spineTwistY = -0.34 * spinActive * recoverW;
+          spineLeanX += 0.30 * spinActive * recoverW;
+          spineSideZ = 0.08 * spinActive * recoverW;
+
+          // Dual daggers sweeping horizontally outward at chest-waist level (tornado blades)
+          rightShoulderX = THREE.MathUtils.lerp(rightShoulderX, -1.22 * spinActive, recoverW);
+          rightShoulderZ = THREE.MathUtils.lerp(rightShoulderZ, 0.96 * spinActive, recoverW);
+          rightShoulderY = THREE.MathUtils.lerp(rightShoulderY, 0.24 * spinActive, recoverW);
+          rightElbowX = THREE.MathUtils.lerp(rightElbowX, -0.38 * spinActive - 0.24 * (1 - spinActive), recoverW);
+          rightWristX = THREE.MathUtils.lerp(rightWristX, -0.44 * spinActive, recoverW);
+          rightWristY = THREE.MathUtils.lerp(rightWristY, 0.22 * spinActive, recoverW);
+          rightWristZ = THREE.MathUtils.lerp(rightWristZ, -0.24 * spinActive, recoverW);
+
+          leftShoulderX = THREE.MathUtils.lerp(leftShoulderX, -1.16 * spinActive, recoverW);
+          leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, -0.96 * spinActive, recoverW);
+          leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, -0.24 * spinActive, recoverW);
+          leftElbowX = THREE.MathUtils.lerp(leftElbowX, -0.34 * spinActive - 0.24 * (1 - spinActive), recoverW);
+          leftWristX = THREE.MathUtils.lerp(leftWristX, -0.44 * spinActive, recoverW);
+          leftWristY = THREE.MathUtils.lerp(leftWristY, -0.22 * spinActive, recoverW);
+          leftWristZ = THREE.MathUtils.lerp(leftWristZ, 0.24 * spinActive, recoverW);
+
+          if (spinActive > 0.02) {
+            slashOpacity = spinActive * 0.72;
+            leftSlashOpacity = spinActive * 0.68;
+            slashScale = 1.24;
+            leftSlashScale = 1.18;
+            slashProgress = spinProg;
+            leftSlashProgress = (spinProg + 0.5) % 1;
+            if (this.rig.slashTrailMesh.geometry !== this.spinCrescentGeo) {
+              this.rig.slashTrailMesh.geometry = this.spinCrescentGeo;
+            }
+            if (this.rig.leftSlashTrailMesh.geometry !== this.spinCrescentGeo) {
+              this.rig.leftSlashTrailMesh.geometry = this.spinCrescentGeo;
+            }
+            this.rig.slashTrailMesh.position.set(0, 1.06, 0.14);
+            this.rig.slashTrailMesh.rotation.set(Math.PI * 0.5, 0.14, -spinProg * Math.PI * 1.1);
+            this.rig.leftSlashTrailMesh.position.set(0, 1.24, 0.14);
+            this.rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.5, -0.14, -spinProg * Math.PI * 1.1 + Math.PI);
+            this.rig.slashLight.color.setHex(0xe2e8f0);
+            this.rig.slashLight.position.set(0, 1.14, 0.85);
+            targetSlashLight = spinActive * 1.85;
           }
         } else {
-          // COMBO 3: Low forward-lunging decisive twin curved-dagger X cross-slash (physical, zero heavy magic)
-          const coil = p < 0.20 ? smoothEnvelope(p / 0.20) : 1 - smoothEnvelope((p - 0.20) / 0.14);
-          const cross = p >= 0.18 ? Math.sin(Math.min(1, (p - 0.18) / 0.56) * Math.PI) : 0;
-          const lungePulse = p > 0.14 && p < 0.48 ? Math.sin(((p - 0.14) / 0.34) * Math.PI) : 0;
-          targetCombatForwardSpeed = 6.2 * lungePulse;
+          // STRIKE 3 / 3 — NATURAL SPINNING ROUNDHOUSE KICK (grounded pivot -> chamber -> whip sweep -> rechamber -> landing)
+          targetCombatForwardSpeed = 0;
+          // Finish the 360° pivot spin by p = 0.52 so the kick sweeps straight through the front target at impact (p = 0.44)
+          const spinT = THREE.MathUtils.clamp((p - 0.03) / 0.49, 0, 1);
+          const spinProg = smoothEnvelope(spinT);
+          spinYawAdditive = -Math.PI * 2 * spinProg;
 
-          const lHip = -0.80 * stanceW;
-          const lKnee = 1.24 * stanceW;
-          const rHip = 0.52 * stanceW;
-          const rKnee = 0.28 * stanceW;
-          leftHipX = THREE.MathUtils.lerp(leftHipX, lHip, stanceW);
-          rightHipX = THREE.MathUtils.lerp(rightHipX, rHip, stanceW);
-          leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.22, stanceW);
-          rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.22, stanceW);
-          leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, lKnee, stanceW);
-          rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, rKnee, stanceW);
-          leftAnkleX = THREE.MathUtils.lerp(leftAnkleX, -(lHip + lKnee), stanceW);
-          rightAnkleX = THREE.MathUtils.lerp(rightAnkleX, 0.40 * stanceW, stanceW);
+          // Distinct athletic phases with continuous motion and zero frozen plateau:
+          // 0.00..0.18 wind-up & chamber, 0.18..0.38 whip extension, 0.38..0.48 front target sweep,
+          // 0.48..0.74 elastic rechamber, 0.74..1.00 smooth grounded landing
+          const coilW = p < 0.18 ? smoothEnvelope(p / 0.18) : p < 0.76 ? 1 : 1 - smoothEnvelope((p - 0.76) / 0.24);
+          const chamberIn = p < 0.08 ? 0 : p < 0.24 ? smoothEnvelope((p - 0.08) / 0.16) : 1;
+          const extendOut =
+            p < 0.18
+              ? 0
+              : p < 0.36
+                ? Math.sin(((p - 0.18) / 0.18) * (Math.PI * 0.5))
+                : p < 0.47
+                  ? 1.0 - 0.05 * smoothEnvelope((p - 0.36) / 0.11)
+                  : p < 0.70
+                    ? 0.95 * (1 - smoothEnvelope((p - 0.47) / 0.23))
+                    : 0;
+          const impactArc = p > 0.32 && p < 0.50 ? Math.sin(((p - 0.32) / 0.18) * Math.PI) : 0;
+          const kickArcVis = p > 0.22 && p < 0.60 ? Math.sin(((p - 0.22) / 0.38) * Math.PI) : 0;
 
-          pelvisYaw = -0.14 * coil + 0.16 * cross * recoverW;
-          pelvisRoll = 0.06 * cross * recoverW;
-          spineTwistY = -0.18 * coil + 0.22 * cross * recoverW;
-          spineLeanX += (-0.06 * coil + 0.40 * cross) * recoverW;
+          // Knee folds deeply during both chamber and rechamber so the leg whips naturally without stiffness
+          const chamberFold =
+            p < 0.24
+              ? chamberIn * (1 - extendOut * 0.88)
+              : p < 0.46
+                ? 0
+                : p < 0.74
+                  ? Math.sin(((p - 0.46) / 0.28) * Math.PI)
+                  : 0;
 
-          rightShoulderX = THREE.MathUtils.lerp(rightShoulderX, -1.68 * coil - 0.26 * cross, recoverW);
-          rightShoulderZ = THREE.MathUtils.lerp(rightShoulderZ, 0.78 * coil - 0.26 * cross, recoverW);
-          rightShoulderY = THREE.MathUtils.lerp(rightShoulderY, -0.36 * coil + 0.40 * cross, recoverW);
-          rightElbowX = THREE.MathUtils.lerp(rightElbowX, -1.26 * coil - 0.20 * cross, recoverW);
-          rightWristX = THREE.MathUtils.lerp(rightWristX, 0.28 * coil - 0.50 * cross, recoverW);
-          rightWristY = THREE.MathUtils.lerp(rightWristY, -0.22 * coil + 0.34 * cross, recoverW);
-          rightWristZ = THREE.MathUtils.lerp(rightWristZ, 0.26 * coil - 0.34 * cross, recoverW);
+          // Positive pelvisRoll lifts the RIGHT kicking hip (+X) while leaning the torso cleanly LEFT (-X)
+          const kickPelvisRoll = (0.20 * extendOut + 0.08 * chamberFold) * recoverW;
+          const kickPelvisYaw = (-0.24 * extendOut - 0.10 * chamberFold) * recoverW;
 
-          leftShoulderX = THREE.MathUtils.lerp(leftShoulderX, -1.68 * coil - 0.26 * cross, recoverW);
-          leftShoulderZ = THREE.MathUtils.lerp(leftShoulderZ, -0.78 * coil + 0.26 * cross, recoverW);
-          leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, 0.36 * coil - 0.40 * cross, recoverW);
-          leftElbowX = THREE.MathUtils.lerp(leftElbowX, -1.26 * coil - 0.20 * cross, recoverW);
-          leftWristX = THREE.MathUtils.lerp(leftWristX, 0.28 * coil - 0.50 * cross, recoverW);
-          leftWristY = THREE.MathUtils.lerp(leftWristY, 0.22 * coil - 0.34 * cross, recoverW);
-          leftWristZ = THREE.MathUtils.lerp(leftWristZ, -0.26 * coil + 0.34 * cross, recoverW);
+          // Supporting left leg stays athletically bent & vertically grounded by countering pelvisRoll/pelvisYaw
+          const pivotBend = 0.22 + 0.08 * coilW * (1 - extendOut * 0.35) + 0.04 * impactArc;
+          leftHipX = THREE.MathUtils.lerp(leftHipX, -0.14 * coilW + 0.06 * extendOut, stanceW);
+          leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.05 * coilW - kickPelvisRoll * 0.92, stanceW);
+          leftHipY = THREE.MathUtils.lerp(leftHipY, -kickPelvisYaw * 0.72, stanceW);
+          leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, pivotBend, stanceW);
+          leftAnkleX = THREE.MathUtils.lerp(
+            leftAnkleX,
+            -(leftHipX + leftKneeSwing),
+            stanceW,
+          );
 
-          if (cross > 0.02) {
-            slashOpacity = cross * 0.68;
-            leftSlashOpacity = cross * 0.68;
-            slashScale = 1.04 + cross * 0.14;
-            leftSlashScale = 1.04 + cross * 0.14;
-            slashProgress = smoothEnvelope((p - 0.18) / 0.52);
-            leftSlashProgress = slashProgress;
-            if (this.rig.slashTrailMesh.geometry !== this.slashCrescentGeo) {
-              this.rig.slashTrailMesh.geometry = this.slashCrescentGeo;
+          // Kicking right leg shares elevation with positive pelvisRoll so local hip ROM stays natural & unstretched
+          const legLift = extendOut + chamberFold * 0.50;
+          rightHipX = THREE.MathUtils.lerp(
+            rightHipX,
+            -1.32 * extendOut - 0.56 * chamberFold + 0.04 * impactArc,
+            stanceW,
+          );
+          rightHipY = THREE.MathUtils.lerp(
+            rightHipY,
+            0.10 * extendOut + 0.06 * chamberFold,
+            stanceW,
+          );
+          rightHipZ = THREE.MathUtils.lerp(
+            rightHipZ,
+            0.28 * extendOut + 0.18 * chamberFold,
+            stanceW,
+          );
+          // Slight athletic knee softness at peak extension (0.16 rad), deep fold on chamber/rechamber (1.26 rad)
+          const rightKneeTarget =
+            0.16 * extendOut + 1.26 * chamberFold + 0.20 * (1 - Math.min(1, legLift)) * coilW;
+          rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, rightKneeTarget, stanceW);
+          // Smooth plantarflexion through kick strike, relaxed ankle returning to ground
+          rightAnkleX = THREE.MathUtils.lerp(
+            rightAnkleX,
+            0.24 * extendOut + 0.26 * chamberFold,
+            stanceW,
+          );
+
+          // Correct biomechanical counterbalance: right hip lifts (+roll), spine leans away left (+sideZ) and slightly back
+          pelvisYaw = kickPelvisYaw;
+          pelvisRoll = kickPelvisRoll;
+          spineTwistY = (0.36 * extendOut + 0.14 * chamberFold) * recoverW;
+          spineSideZ = (0.16 * extendOut + 0.06 * chamberFold) * recoverW;
+          spineLeanX += (-0.10 * extendOut + 0.12 * chamberFold) * recoverW;
+
+          // Athletic dual-dagger guard: lead arm sweeps slightly outward to counterbalance, rear arm stays compact
+          rightShoulderX = THREE.MathUtils.lerp(
+            rightShoulderX,
+            (-0.56 * coilW + 0.34 * extendOut),
+            recoverW,
+          );
+          rightShoulderZ = THREE.MathUtils.lerp(
+            rightShoulderZ,
+            (0.24 * coilW + 0.34 * extendOut),
+            recoverW,
+          );
+          rightShoulderY = THREE.MathUtils.lerp(rightShoulderY, 0.18 * coilW, recoverW);
+          rightElbowX = THREE.MathUtils.lerp(
+            rightElbowX,
+            (-1.22 * coilW + 0.32 * extendOut),
+            recoverW,
+          );
+          rightWristX = THREE.MathUtils.lerp(rightWristX, -0.20 * coilW, recoverW);
+          rightWristY = THREE.MathUtils.lerp(rightWristY, 0.14 * coilW, recoverW);
+          rightWristZ = THREE.MathUtils.lerp(rightWristZ, -0.16 * coilW, recoverW);
+
+          leftShoulderX = THREE.MathUtils.lerp(
+            leftShoulderX,
+            (-0.82 * coilW - 0.14 * extendOut),
+            recoverW,
+          );
+          leftShoulderZ = THREE.MathUtils.lerp(
+            leftShoulderZ,
+            (-0.22 * coilW - 0.20 * extendOut),
+            recoverW,
+          );
+          leftShoulderY = THREE.MathUtils.lerp(leftShoulderY, -0.20 * coilW, recoverW);
+          leftElbowX = THREE.MathUtils.lerp(
+            leftElbowX,
+            (-1.26 * coilW + 0.22 * extendOut),
+            recoverW,
+          );
+          leftWristX = THREE.MathUtils.lerp(leftWristX, -0.18 * coilW, recoverW);
+          leftWristY = THREE.MathUtils.lerp(leftWristY, -0.14 * coilW, recoverW);
+          leftWristZ = THREE.MathUtils.lerp(leftWristZ, 0.16 * coilW, recoverW);
+
+          if (kickArcVis > 0.02) {
+            slashOpacity = kickArcVis * 0.72;
+            slashScale = 1.14 + kickArcVis * 0.16;
+            slashProgress = smoothEnvelope((p - 0.22) / 0.38);
+            if (this.rig.slashTrailMesh.geometry !== this.spinCrescentGeo) {
+              this.rig.slashTrailMesh.geometry = this.spinCrescentGeo;
             }
-            if (this.rig.leftSlashTrailMesh.geometry !== this.slashCrescentGeo) {
-              this.rig.leftSlashTrailMesh.geometry = this.slashCrescentGeo;
-            }
-            this.rig.slashTrailMesh.position.set(0.06, 1.12, 0.52);
-            this.rig.slashTrailMesh.rotation.set(Math.PI * 0.34, -0.84, 0.58);
-            this.rig.leftSlashTrailMesh.position.set(-0.06, 1.12, 0.52);
-            this.rig.leftSlashTrailMesh.rotation.set(Math.PI * 0.34, 0.84, -0.58);
-            this.rig.slashLight.color.setHex(0xf1f5f9);
-            this.rig.slashLight.position.set(0, 1.14, 1.02);
-            targetSlashLight = cross * 1.65;
+            this.rig.slashTrailMesh.position.set(0.04, 1.06, 0.22);
+            this.rig.slashTrailMesh.rotation.set(Math.PI * 0.48, -0.14, -spinProg * Math.PI * 0.96);
+            this.rig.slashLight.color.setHex(0xf8fafc);
+            this.rig.slashLight.position.set(0.14, 1.12, 0.88);
+            targetSlashLight = kickArcVis * 1.75;
           }
         }
       } else {
@@ -3333,7 +4208,7 @@ export class ArticulatedCharacter {
           const spinProg = smoothEnvelope(spinT);
           const spinActive = p > 0.16 && p < 0.74 ? Math.sin(((p - 0.16) / 0.58) * Math.PI) : 0;
           spinYawAdditive = -Math.PI * 2 * spinProg;
-          targetCombatForwardSpeed = 1.8 * spinActive;
+          targetCombatForwardSpeed = 0;
           leftHipX = THREE.MathUtils.lerp(leftHipX, -0.25, stanceW);
           leftHipZ = THREE.MathUtils.lerp(leftHipZ, -0.18, stanceW);
           rightHipZ = THREE.MathUtils.lerp(rightHipZ, 0.25 * spinActive + 0.14, stanceW);
@@ -3361,8 +4236,7 @@ export class ArticulatedCharacter {
             this.rig.slashLight.position.set(0, 1.30, 0.85);
           }
         } else if (isThrust) {
-          const lungeWave = p > 0.22 && p < 0.52 ? Math.sin(((p - 0.22) / 0.30) * Math.PI) : 0;
-          targetCombatForwardSpeed = 5.0 * lungeWave;
+          targetCombatForwardSpeed = 0;
           rightHipX = THREE.MathUtils.lerp(rightHipX, -0.62 * strike, stanceW);
           rightKneeSwing = THREE.MathUtils.lerp(rightKneeSwing, 0.82 * strike, stanceW);
           leftHipX = THREE.MathUtils.lerp(leftHipX, 0.46 * strike, stanceW);
@@ -3387,7 +4261,7 @@ export class ArticulatedCharacter {
             this.rig.slashLight.position.set(0.14, 1.26, 1.25);
           }
         } else {
-          targetCombatForwardSpeed = 2.0 * (p > 0.14 && p < 0.42 ? Math.sin(((p - 0.14) / 0.28) * Math.PI) : 0);
+          targetCombatForwardSpeed = 0;
           leftHipX = THREE.MathUtils.lerp(leftHipX, -0.40 * stanceW, stanceW);
           leftKneeSwing = THREE.MathUtils.lerp(leftKneeSwing, 0.56 * stanceW, stanceW);
           rightHipX = THREE.MathUtils.lerp(rightHipX, 0.28 * stanceW, stanceW);
@@ -3811,7 +4685,8 @@ export class ArticulatedCharacter {
         this.glbVisuals.skinnedGroup.visible = true;
       }
     }
-    if (this.shadowVanished) {
+    const isCharacterVanished = this.shadowVanished || this.mageBlinkTimer > 0.04;
+    if (isCharacterVanished) {
       this.rig.pelvis.visible = false;
       if (this.glbVisuals) {
         this.glbVisuals.skinnedGroup.visible = false;
@@ -4549,7 +5424,13 @@ export class ArticulatedCharacter {
     pc.rightWristZ = rightWristZ;
 
     const allowBowAimSpine = isBow && !this.dead && (bowIkTarget > 0.002 || this.bowIkWeight > 0.002);
-    clampAndDistributePose(pc, this.dead, allowBowAimSpine);
+    const allowHighKick =
+      hasDaggerWeapon &&
+      !this.dead &&
+      this.attackActive &&
+      this.slideComboMode === 'none' &&
+      this.comboStep === 3;
+    clampAndDistributePose(pc, this.dead, allowBowAimSpine, allowHighKick);
 
     spineLeanX = pc.spineLeanX;
     spineTwistY = pc.spineTwistY;
@@ -4611,20 +5492,57 @@ export class ArticulatedCharacter {
     const targetPelvisY = this.groundContactScratch.pelvisY;
 
     // Apply Smooth Lower-Body, Grounded Ankle Roll & Pelvis Damping
-    this.rig.leftHip.rotation.x = THREE.MathUtils.damp(this.rig.leftHip.rotation.x, leftHipX, 15, dt);
-    this.rig.rightHip.rotation.x = THREE.MathUtils.damp(this.rig.rightHip.rotation.x, rightHipX, 15, dt);
-    this.rig.leftHip.rotation.z = THREE.MathUtils.damp(this.rig.leftHip.rotation.z, leftHipZ, 14, dt);
-    this.rig.rightHip.rotation.z = THREE.MathUtils.damp(this.rig.rightHip.rotation.z, rightHipZ, 14, dt);
-    this.rig.leftHip.rotation.y = THREE.MathUtils.damp(this.rig.leftHip.rotation.y, leftHipY, 14, dt);
-    this.rig.rightHip.rotation.y = THREE.MathUtils.damp(this.rig.rightHip.rotation.y, rightHipY, 14, dt);
+    // Lockstep hip/knee/ankle/pelvis rates keep waist-to-foot strictly synced across all running classes
+    const runSmooth = runW > 0.15 && this.hoverBlend < 0.25 && !this.attackActive && !this.skillActive;
+    const hipRate = runSmooth ? 24 : 15;
+    const kneeRate = runSmooth ? 24 : 15;
+    const ankleRate = runSmooth ? 24 : 14;
+    this.rig.leftHip.rotation.x = THREE.MathUtils.damp(this.rig.leftHip.rotation.x, leftHipX, hipRate, dt);
+    this.rig.rightHip.rotation.x = THREE.MathUtils.damp(this.rig.rightHip.rotation.x, rightHipX, hipRate, dt);
+    this.rig.leftHip.rotation.z = THREE.MathUtils.damp(this.rig.leftHip.rotation.z, leftHipZ, runSmooth ? 22 : 14, dt);
+    this.rig.rightHip.rotation.z = THREE.MathUtils.damp(this.rig.rightHip.rotation.z, rightHipZ, runSmooth ? 22 : 14, dt);
+    this.rig.leftHip.rotation.y = THREE.MathUtils.damp(this.rig.leftHip.rotation.y, leftHipY, runSmooth ? 22 : 14, dt);
+    this.rig.rightHip.rotation.y = THREE.MathUtils.damp(this.rig.rightHip.rotation.y, rightHipY, runSmooth ? 22 : 14, dt);
 
-    this.rig.leftKnee.rotation.x = THREE.MathUtils.damp(this.rig.leftKnee.rotation.x, leftKneeSwing, 15, dt);
-    this.rig.rightKnee.rotation.x = THREE.MathUtils.damp(this.rig.rightKnee.rotation.x, rightKneeSwing, 15, dt);
+    this.rig.leftKnee.rotation.x = THREE.MathUtils.damp(this.rig.leftKnee.rotation.x, leftKneeSwing, kneeRate, dt);
+    this.rig.rightKnee.rotation.x = THREE.MathUtils.damp(this.rig.rightKnee.rotation.x, rightKneeSwing, kneeRate, dt);
 
-    this.rig.leftAnkle.rotation.x = THREE.MathUtils.damp(this.rig.leftAnkle.rotation.x, leftAnkleX, 14, dt);
-    this.rig.rightAnkle.rotation.x = THREE.MathUtils.damp(this.rig.rightAnkle.rotation.x, rightAnkleX, 14, dt);
-    this.rig.leftAnkle.rotation.z = THREE.MathUtils.damp(this.rig.leftAnkle.rotation.z, -leftHipZ * 0.68, 14, dt);
-    this.rig.rightAnkle.rotation.z = THREE.MathUtils.damp(this.rig.rightAnkle.rotation.z, -rightHipZ * 0.68, 14, dt);
+    this.rig.leftAnkle.rotation.x = THREE.MathUtils.damp(this.rig.leftAnkle.rotation.x, leftAnkleX, ankleRate, dt);
+    this.rig.rightAnkle.rotation.x = THREE.MathUtils.damp(this.rig.rightAnkle.rotation.x, rightAnkleX, ankleRate, dt);
+    this.rig.leftAnkle.rotation.z = THREE.MathUtils.damp(this.rig.leftAnkle.rotation.z, -leftHipZ * 0.68, ankleRate, dt);
+    this.rig.rightAnkle.rotation.z = THREE.MathUtils.damp(this.rig.rightAnkle.rotation.z, -rightHipZ * 0.68, ankleRate, dt);
+
+    // Recompute exact ground-contact pelvisY from actual damped leg angles while running so feet never lag or float
+    let finalTargetPelvisY = targetPelvisY;
+    if (runSmooth) {
+      computeGroundedPelvisY(
+        {
+          leftHipX: this.rig.leftHip.rotation.x,
+          leftHipZ: this.rig.leftHip.rotation.z,
+          leftKneeX: this.rig.leftKnee.rotation.x,
+          leftAnkleX: this.rig.leftAnkle.rotation.x,
+          rightHipX: this.rig.rightHip.rotation.x,
+          rightHipZ: this.rig.rightHip.rotation.z,
+          rightKneeX: this.rig.rightKnee.rotation.x,
+          rightAnkleX: this.rig.rightAnkle.rotation.x,
+          idleW,
+          walkW,
+          runW,
+          gaitPhase: this.gaitPhase,
+          airWeight: this.airWeight,
+          combatStanceWeight: this.combatStanceWeight,
+          breathBob,
+          hoverLift,
+          isPlunging: this.plungeActive,
+          isSliding: this.slideActive,
+          isDead: this.dead,
+          customPelvisYOverride,
+          airLift: showcaseAirLift,
+        },
+        this.groundContactScratch,
+      );
+      finalTargetPelvisY = this.groundContactScratch.pelvisY;
+    }
 
     this.rig.leftTasset.rotation.z = THREE.MathUtils.damp(
       this.rig.leftTasset.rotation.z,
@@ -4639,11 +5557,17 @@ export class ArticulatedCharacter {
       dt,
     );
 
-    this.rig.pelvis.position.x = THREE.MathUtils.damp(this.rig.pelvis.position.x, targetPelvisX, 12, dt);
-    this.rig.pelvis.position.y = THREE.MathUtils.damp(this.rig.pelvis.position.y, targetPelvisY, 18, dt);
-    this.pelvisGaitYaw = THREE.MathUtils.damp(this.pelvisGaitYaw, pelvisYaw, 13, dt);
+    this.rig.pelvis.position.x = THREE.MathUtils.damp(this.rig.pelvis.position.x, targetPelvisX, runSmooth ? 20 : 12, dt);
+    this.rig.pelvis.position.y = runSmooth
+      ? THREE.MathUtils.damp(this.rig.pelvis.position.y, finalTargetPelvisY, 32, dt)
+      : THREE.MathUtils.damp(this.rig.pelvis.position.y, finalTargetPelvisY, 18, dt);
+    this.pelvisGaitYaw = THREE.MathUtils.damp(this.pelvisGaitYaw, pelvisYaw, runSmooth ? 22 : 13, dt);
     if (Math.abs(pelvisPitchFlip) > 0.005) {
       this.rig.pelvis.rotation.x = THREE.MathUtils.damp(this.rig.pelvis.rotation.x, pelvisPitchFlip, 26, dt);
+    } else if (runSmooth) {
+      // Athletic forward pelvic tilt pulsing with push-off & landing weight acceptance
+      const runPelvisPitch = pelvisPitchRun * runW;
+      this.rig.pelvis.rotation.x = THREE.MathUtils.damp(wrapSignedAngle(this.rig.pelvis.rotation.x), runPelvisPitch, 22, dt);
     } else {
       const curRx = wrapSignedAngle(this.rig.pelvis.rotation.x);
       this.rig.pelvis.rotation.x = THREE.MathUtils.damp(curRx, 0, 18, dt);
@@ -4656,14 +5580,14 @@ export class ArticulatedCharacter {
       this.smoothedSpinYaw = THREE.MathUtils.damp(wrappedSpin, 0, 18, dt);
     }
     this.rig.pelvis.rotation.y = this.pelvisGaitYaw + this.smoothedSpinYaw;
-    this.rig.pelvis.rotation.z = THREE.MathUtils.damp(this.rig.pelvis.rotation.z, pelvisRoll, 12, dt);
+    this.rig.pelvis.rotation.z = THREE.MathUtils.damp(this.rig.pelvis.rotation.z, pelvisRoll, runSmooth ? 22 : 12, dt);
 
     // Apply Smooth Exponential Damping to Spine, Neck, Head, Arms & Wrists
     const swordAttackSnap = this.attackActive && !isBow && hasSwordWeapon;
     const assassinActionSnap =
       this.characterClass === 'assassin' && (this.attackActive || this.skillActive || this.slideActive);
-    const spineRate = assassinActionSnap ? 24 : swordAttackSnap ? 21 : 14;
-    const armRate = assassinActionSnap ? 29 : swordAttackSnap ? 24 : 16;
+    const spineRate = assassinActionSnap ? 24 : swordAttackSnap ? 21 : runSmooth ? 16 : 14;
+    const armRate = assassinActionSnap ? 29 : swordAttackSnap ? 24 : runSmooth ? 18.5 : 16;
 
     this.rig.waist.rotation.x = THREE.MathUtils.damp(this.rig.waist.rotation.x, spineLeanX * 0.48, spineRate, dt);
     this.rig.waist.rotation.y = THREE.MathUtils.damp(this.rig.waist.rotation.y, spineTwistY * 0.45, spineRate + 1, dt);
@@ -4687,7 +5611,7 @@ export class ArticulatedCharacter {
     const rawLookPitch =
       bowHeadPitchOverride !== null
         ? bowHeadPitchOverride
-        : -spineLeanX * 0.78 + idleLookPitch;
+        : -spineLeanX * (isAssassinHuman ? 0.88 * runW + 0.78 * (1 - runW) : 0.78) + idleLookPitch;
     const rawLookYaw =
       bowHeadYawOverride !== null
         ? bowHeadYawOverride
@@ -4715,8 +5639,14 @@ export class ArticulatedCharacter {
     this.bowIkWeight = THREE.MathUtils.damp(this.bowIkWeight, bowIkTarget, 16, dt);
 
     if (isBow) {
-      const pullZ = -0.25 - this.bowDrawAmount * 0.41;
-      _strNock.set(0, 0, pullZ);
+      const equippedBowTier: ArmorSetTier | null =
+        !this.transformed && this.equippedGear.bow !== 'none' ? this.equippedGear.bow : null;
+      const bowStrMeta = equippedBowTier ? getEquippedBowStringMeta(equippedBowTier) : null;
+      const nockX = bowStrMeta ? bowStrMeta.restNock[0] : 0;
+      const nockY = bowStrMeta ? bowStrMeta.restNock[1] : 0;
+      const baseZ = bowStrMeta ? bowStrMeta.restNock[2] : -0.25;
+      const pullZ = baseZ - this.bowDrawAmount * 0.41;
+      _strNock.set(nockX, nockY, pullZ);
       const arrowVisible =
         this.skillActive
           ? bowIkTarget > 0.1 && this.bowDrawAmount > 0.05
@@ -4727,18 +5657,23 @@ export class ArticulatedCharacter {
               : this.attackActive && !this.attackImpactFired && this.bowDrawAmount > 0.03;
       this.rig.nockedArrow.visible = arrowVisible;
       this.rig.nockedArrow.scale.setScalar(nockArrowScale);
-      this.rig.nockedArrow.position.set(0.024, 0.02, pullZ);
+      this.rig.nockedArrow.position.set(nockX + 0.024, nockY + 0.02, pullZ);
 
-      const updateStringHalf = (seg: THREE.Mesh, endPt: THREE.Vector3) => {
-        _strDiff.subVectors(endPt, _strNock);
+      const updateStringHalf = (seg: THREE.Mesh, ex: number, ey: number, ez: number) => {
+        _strDiff.set(ex - _strNock.x, ey - _strNock.y, ez - _strNock.z);
         const len = Math.max(0.05, _strDiff.length());
         seg.position.copy(_strNock).addScaledVector(_strDiff, 0.5);
         seg.scale.set(1, len, 1);
         _strDiff.divideScalar(len);
         seg.quaternion.setFromUnitVectors(_yAxis, _strDiff);
       };
-      updateStringHalf(this.rig.bowStringTop, _strTop);
-      updateStringHalf(this.rig.bowStringBottom, _strBot);
+      if (bowStrMeta) {
+        updateStringHalf(this.rig.bowStringTop, bowStrMeta.top[0], bowStrMeta.top[1], bowStrMeta.top[2]);
+        updateStringHalf(this.rig.bowStringBottom, bowStrMeta.bot[0], bowStrMeta.bot[1], bowStrMeta.bot[2]);
+      } else {
+        updateStringHalf(this.rig.bowStringTop, _strTop.x, _strTop.y, _strTop.z);
+        updateStringHalf(this.rig.bowStringBottom, _strBot.x, _strBot.y, _strBot.z);
+      }
     }
 
     // Left Arm (zero-twist swing-twist bow stance when drawing bow; shoulder-height extension with outward elbow, never inverted)
@@ -5093,7 +6028,17 @@ export class ArticulatedCharacter {
         }
       }
 
-      if (p >= 1) {
+      const assassinComboElapsed = p * this.attackDuration;
+      const assassinEarlyCancel =
+        this.queuedAttack &&
+        this.attackImpactFired &&
+        isDagger &&
+        !isWolfForm &&
+        this.slideComboMode === 'none' &&
+        (this.comboStep === 3
+          ? p >= 0.72
+          : assassinComboElapsed >= 0.25 && (assassinComboElapsed >= 0.33 || p >= 0.72));
+      if (p >= 1 || assassinEarlyCancel) {
         this.attackActive = false;
         this.slideComboMode = 'none';
         this.bowBackshotHasTarget = false;
@@ -5446,7 +6391,29 @@ export class ArticulatedCharacter {
         this.upgradeBowAuraMat.uniforms.uIntensity.value = glowLevel * 0.56 + combatBoost * 0.36;
       } else if (this.weaponMode === 'orb') {
         this.upgradeOrbAuraMat.uniforms.uTime.value = this.idleTime;
-        this.upgradeOrbAuraMat.uniforms.uIntensity.value = glowLevel + combatBoost;
+        this.upgradeOrbAuraMat.uniforms.uIntensity.value = glowLevel * 0.72 + combatBoost;
+        this.upgradeOrbTipMistMat.uniforms.uTime.value = this.idleTime;
+        this.upgradeOrbTipMistMat.uniforms.uIntensity.value =
+          (wTier >= 15 ? 0.52 : wTier >= 13 ? 0.44 : wTier >= 8 ? 0.36 : 0.24) + combatBoost * 0.22;
+
+        const mCount = this.orbUpgradeMoteSeeds.length;
+        const ot = this.idleTime;
+        for (let i = 0; i < mCount; i++) {
+          const seed = this.orbUpgradeMoteSeeds[i];
+          const ang = ot * (1.8 + (i % 3) * 0.45) + seed;
+          const elev = Math.sin(ot * (1.35 + (i % 2) * 0.4) + seed * 1.3) * 0.14;
+          const rad = 0.145 + (i % 4) * 0.02 + Math.cos(ot * 2.1 + seed) * 0.014;
+          this.orbUpgradeMotePositions[i * 3] = Math.cos(ang) * rad;
+          this.orbUpgradeMotePositions[i * 3 + 1] = elev;
+          this.orbUpgradeMotePositions[i * 3 + 2] = Math.sin(ang) * rad;
+        }
+        (this.rig.orbUpgradeMotes.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        const orbMoteMat = this.rig.orbUpgradeMotes.material as THREE.PointsMaterial;
+        orbMoteMat.opacity = THREE.MathUtils.clamp(
+          (wTier >= 15 ? 0.84 : wTier >= 13 ? 0.72 : wTier >= 8 ? 0.58 : 0.42) + Math.sin(ot * 2.4) * 0.12,
+          0,
+          0.95,
+        );
       }
     }
     if (!this.transformed && wTier >= 13) {
@@ -5563,58 +6530,36 @@ export class ArticulatedCharacter {
       }
     }
 
-    // Shoulder Butterfly Companion (+6 small, +8 white flicker, +13 orange, +15 large white+orange aura)
-    const bTier = this.armorButterflyTier;
-    if (this.rig.butterflyRoot.visible && bTier >= 6) {
-      const bt = this.idleTime;
-      const bfScale = bTier >= 15 ? 1.22 : bTier >= 13 ? 0.98 : bTier >= 8 ? 0.92 : 0.72;
-      this.rig.butterflyMotion.scale.setScalar(bfScale);
-      // Gentle hover & wandering movement around the right shoulder
-      this.rig.butterflyMotion.position.set(
-        Math.sin(bt * 1.85) * 0.048,
-        Math.sin(bt * 2.95) * 0.032 + 0.015,
-        Math.cos(bt * 1.45) * 0.036,
-      );
-      this.rig.butterflyMotion.rotation.set(
-        Math.sin(bt * 2.4) * 0.14,
-        Math.sin(bt * 1.35) * 0.42,
-        Math.cos(bt * 2.05) * 0.16,
-      );
-      const wingFlap = 0.22 + Math.sin(bt * 12.2) * 0.66;
-      this.rig.butterflyLeftWing.rotation.y = wingFlap;
-      this.rig.butterflyRightWing.rotation.y = -wingFlap;
-
-      if (this.rig.butterflyWhiteAura.visible) {
-        const wMat = this.rig.butterflyWhiteAura.material as THREE.ShaderMaterial;
-        wMat.uniforms.uTime.value = bt;
-        const flicker = 0.68 + 0.32 * Math.sin(bt * 14.0) * Math.cos(bt * 8.5);
-        wMat.uniforms.uOpacity.value = (bTier === 15 ? 0.92 : 0.85) * flicker;
-        this.rig.butterflyWhiteAura.scale.setScalar(bTier === 15 ? 1.18 : 0.95);
-      }
-      if (this.rig.butterflyOrangeAura.visible) {
-        const oMat = this.rig.butterflyOrangeAura.material as THREE.ShaderMaterial;
-        oMat.uniforms.uTime.value = bt + 1.3;
-        const flicker = 0.72 + 0.28 * Math.sin(bt * 10.8 + 0.8);
-        oMat.uniforms.uOpacity.value = (bTier === 15 ? 1.0 : 0.95) * flicker;
-        this.rig.butterflyOrangeAura.scale.setScalar(bTier === 15 ? 1.42 : 1.08);
-      }
-      if (this.rig.butterflyMotes.visible) {
-        const mMat = this.rig.butterflyMotes.material as THREE.PointsMaterial;
-        mMat.color.setHex(bTier === 13 ? 0xfb923c : bTier === 15 ? 0xfda4af : 0xf43f5e);
-        mMat.opacity = 0.75 + Math.sin(bt * 7.5) * 0.2;
-        for (let i = 0; i < 6; i++) {
-          const ang = bt * (2.2 + (i % 2) * 0.9) + i * 1.047;
-          const r = 0.085 + (i % 3) * 0.022;
-          this.butterflyMotePositions[i * 3] = Math.cos(ang) * r;
-          this.butterflyMotePositions[i * 3 + 1] = Math.sin(bt * 3.1 + i) * 0.045;
-          this.butterflyMotePositions[i * 3 + 2] = Math.sin(ang) * r;
-        }
-        (this.rig.butterflyMotes.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-      }
+    // Armor Upgrade Visuals (+1..+5 matte, +6 glossy, +7..+14 glossy+sparkle, +15 limb/torso vapor+sparkle aura; transform untouched)
+    this.rig.butterflyRoot.visible = false;
+    this.glbVisuals?.updateArmorUpgradeVisuals(
+      this.armorEquipped,
+      this.equippedGear,
+      this.armorUpgradeLevel,
+      this.transformed,
+      this.idleTime,
+      this.characterClass,
+      this.armorAccentColorScratch,
+    );
+    const showPlus15LimbAura =
+      !this.transformed &&
+      !this.dead &&
+      this.armorEquipped &&
+      this.armorUpgradeLevel >= 15 &&
+      !isCharacterVanished;
+    if (showPlus15LimbAura) {
+      this.armorPlus15AuraMat.uniforms.uTime.value = this.idleTime;
+      this.armorPlus15AuraMat.uniforms.uOpacity.value = 1.0;
+      (this.armorPlus15AuraMat.uniforms.uArmorColor.value as THREE.Color).copy(this.armorAccentColorScratch);
+    } else {
+      this.armorPlus15AuraMat.uniforms.uOpacity.value = 0;
+    }
+    for (let i = 0; i < this.rig.armorPlus15AuraNodes.length; i++) {
+      this.rig.armorPlus15AuraNodes[i].visible = showPlus15LimbAura;
     }
 
     const auraVis = Math.max(this.transformBlend, transformAuraBoost * 0.72);
-    this.rig.auraGroup.visible = !this.shadowVanished && auraVis > 0.015;
+    this.rig.auraGroup.visible = !isCharacterVanished && auraVis > 0.015;
     if (this.rig.auraGroup.visible) {
       const isElfAura = this.characterClass === 'elf';
       const isMageAura = this.characterClass === 'mage';
@@ -5820,20 +6765,400 @@ export class ArticulatedCharacter {
       }
       this.assassinSprintDustPositions[i * 3 + 1] = -999;
     }
-    this.rig.assassinSprintDustPoints.visible = anyAssassinDust && !this.shadowVanished;
+    this.rig.assassinSprintDustPoints.visible = anyAssassinDust && !isCharacterVanished;
     if (anyAssassinDust) {
       (this.rig.assassinSprintDustPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }
 
     if (this.selfNameSprite) {
-      this.selfNameSprite.visible = !this.shadowVanished;
+      this.selfNameSprite.visible = !isCharacterVanished;
       const guildLift = this.selfGuildName ? 0.09 : 0;
       const baseHeadY = this.selfIsGm ? 2.42 : 2.24;
       this.selfNameSprite.position.y = baseHeadY + guildLift + hoverLift;
     }
+
+    if (this.questStatusSprite && this.questStatusMat) {
+      this.questStatusElapsed += dt;
+      const pulse = 0.94 + Math.sin(this.questStatusElapsed * 4.2) * 0.06;
+      const bobY = Math.sin(this.questStatusElapsed * 4.2) * 0.035;
+      this.questStatusSprite.visible = !isCharacterVanished;
+      this.questStatusMat.opacity = pulse;
+      const guildLift = this.selfGuildName ? 0.09 : 0;
+      const baseHeadY = this.selfIsGm ? 2.42 : this.transformed ? 2.45 : 2.24;
+      this.questStatusSprite.position.y =
+        baseHeadY + guildLift + hoverLift + 0.34 + this.questStatusWorldH * 0.5 + bobY;
+    }
+
+    if (this.chatBubbleSprite && this.chatBubbleMat && this.chatBubbleRemainingSec > 0) {
+      this.chatBubbleRemainingSec -= dt;
+      if (this.chatBubbleRemainingSec <= 0) {
+        this.clearChatBubble();
+      } else {
+        const elapsed = this.chatBubbleDurationSec - this.chatBubbleRemainingSec;
+        const popScale = elapsed < 0.15 ? 0.86 + 0.14 * (elapsed / 0.15) : 1;
+        const fadeAlpha =
+          this.chatBubbleRemainingSec < 0.6
+            ? Math.max(0, this.chatBubbleRemainingSec / 0.6)
+            : 1;
+        this.chatBubbleMat.opacity = fadeAlpha;
+        this.chatBubbleSprite.visible = !isCharacterVanished;
+        this.chatBubbleSprite.scale.set(
+          this.chatBubbleWorldW * popScale,
+          this.chatBubbleWorldH * popScale,
+          1,
+        );
+        const guildLift = this.selfGuildName ? 0.09 : 0;
+        const baseHeadY = this.selfIsGm ? 2.42 : this.transformed ? 2.45 : 2.24;
+        const questLift = this.questStatusSprite ? this.questStatusWorldH + 0.12 : 0;
+        this.chatBubbleSprite.position.y =
+          baseHeadY +
+          guildLift +
+          hoverLift +
+          this.chatBubbleExtraLiftY +
+          questLift +
+          0.42 +
+          this.chatBubbleWorldH * 0.5;
+      }
+    }
+
+    this.updateClassBuffAura(dt, hoverLift);
+  }
+
+  private createBuffRuneTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const cx = size * 0.5;
+      const cy = size * 0.5;
+      ctx.clearRect(0, 0, size, size);
+
+      // Wide ultra-soft diffused nebula mist bloom from inner stance outward
+      const mist = ctx.createRadialGradient(cx, cy, size * 0.06, cx, cy, size * 0.49);
+      mist.addColorStop(0, 'rgba(255,255,255,0.06)');
+      mist.addColorStop(0.32, 'rgba(255,255,255,0.20)');
+      mist.addColorStop(0.58, 'rgba(255,255,255,0.28)');
+      mist.addColorStop(0.78, 'rgba(255,255,255,0.12)');
+      mist.addColorStop(0.94, 'rgba(255,255,255,0.02)');
+      mist.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = mist;
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.49, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Feathered translucent rune shimmer ring (no sharp harsh edges)
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,255,255,0.75)';
+      ctx.shadowBlur = 12;
+      ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.34, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([10, 12]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, size * 0.27, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      // 8 soft glowing light pips
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2;
+        const r = i % 2 === 0 ? size * 0.34 : size * 0.27;
+        const px = cx + Math.cos(ang) * r;
+        const py = cy + Math.sin(ang) * r;
+        const pr = i % 2 === 0 ? 7.5 : 5.0;
+        const pipGrad = ctx.createRadialGradient(px, py, 0, px, py, pr);
+        pipGrad.addColorStop(0, 'rgba(255,255,255,0.65)');
+        pipGrad.addColorStop(0.45, 'rgba(255,255,255,0.22)');
+        pipGrad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = pipGrad;
+        ctx.beginPath();
+        ctx.arc(px, py, pr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    this.disposables.push(tex);
+    return tex;
+  }
+
+  private createBuffMoteTexture(): THREE.CanvasTexture {
+    const size = 96;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const half = size * 0.5;
+      const grad = ctx.createRadialGradient(half, half, 0, half, half, half - 2);
+      grad.addColorStop(0, 'rgba(255,255,255,0.85)');
+      grad.addColorStop(0.22, 'rgba(255,255,255,0.48)');
+      grad.addColorStop(0.55, 'rgba(255,255,255,0.16)');
+      grad.addColorStop(0.82, 'rgba(255,255,255,0.03)');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    this.disposables.push(tex);
+    return tex;
+  }
+
+  private initClassBuffAura(): void {
+    const group = new THREE.Group();
+    group.name = 'ClassBuffAuraVfx';
+    group.visible = false;
+    this.buffAuraGroup = group;
+
+    const moteTex = this.createBuffMoteTexture();
+
+    // Compact ground aura halo (tight ~0.71m radius so it frames without covering)
+    const runeTex = this.createBuffRuneTexture();
+    const runeGeo = new THREE.PlaneGeometry(1.42, 1.42);
+    runeGeo.rotateX(-Math.PI / 2);
+    const runeMat = new THREE.MeshBasicMaterial({
+      map: runeTex,
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const runeMesh = new THREE.Mesh(runeGeo, runeMat);
+    runeMesh.position.y = 0.05;
+    runeMesh.renderOrder = 3;
+    group.add(runeMesh);
+    this.buffRuneMesh = runeMesh;
+    this.buffRuneMat = runeMat;
+
+    // Soft diffused radial ambient ground mist bloom around feet
+    const outerGeo = new THREE.PlaneGeometry(1.78, 1.78);
+    outerGeo.rotateX(-Math.PI / 2);
+    const outerMat = new THREE.MeshBasicMaterial({
+      map: moteTex,
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const outerMesh = new THREE.Mesh(outerGeo, outerMat);
+    outerMesh.position.y = 0.038;
+    outerMesh.renderOrder = 2;
+    group.add(outerMesh);
+    this.buffOuterRingMesh = outerMesh;
+    this.buffOuterRingMat = outerMat;
+
+    // Whisper-thin lower-stance orbital wisps hovering gently near boots/ankles (leaves torso/face clear)
+    const ribbonGeo = new THREE.TorusGeometry(0.56, 0.0085, 6, 40, Math.PI * 0.95);
+    const ribbonMatA = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ribbonMatB = new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const ribbonA = new THREE.Mesh(ribbonGeo, ribbonMatA);
+    ribbonA.position.y = 0.22;
+    ribbonA.rotation.x = Math.PI * 0.46;
+    ribbonA.rotation.z = 0.14;
+    group.add(ribbonA);
+
+    const ribbonB = new THREE.Mesh(ribbonGeo, ribbonMatB);
+    ribbonB.position.y = 0.34;
+    ribbonB.rotation.x = Math.PI * 0.52;
+    ribbonB.rotation.z = -0.16;
+    ribbonB.scale.setScalar(0.88);
+    group.add(ribbonB);
+
+    this.buffRibbonA = ribbonA;
+    this.buffRibbonB = ribbonB;
+    this.buffRibbonMatA = ribbonMatA;
+    this.buffRibbonMatB = ribbonMatB;
+
+    // Soft diffused rising mist motes orbiting compactly below shoulder level (22 particles, zero allocations)
+    const count = 22;
+    this.buffMotePositions = new Float32Array(count * 3);
+    this.buffMotePhases = new Float32Array(count);
+    this.buffMoteRadii = new Float32Array(count);
+    this.buffMoteSpeeds = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const r = 0.34 + ((i * 37) % 100) / 100 * 0.32;
+      const phase = ((i * 53) % 100) / 100;
+      this.buffMoteRadii[i] = r;
+      this.buffMotePhases[i] = phase;
+      this.buffMoteSpeeds[i] = 0.22 + ((i * 19) % 100) / 100 * 0.18;
+      this.buffMotePositions[i * 3] = Math.cos(ang) * r;
+      this.buffMotePositions[i * 3 + 1] = 0.12 + phase * 1.32;
+      this.buffMotePositions[i * 3 + 2] = Math.sin(ang) * r;
+    }
+    const motesGeo = new THREE.BufferGeometry();
+    motesGeo.setAttribute('position', new THREE.BufferAttribute(this.buffMotePositions, 3));
+    const motesMat = new THREE.PointsMaterial({
+      map: moteTex,
+      color: 0xfef08a,
+      size: 0.28,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const motesPoints = new THREE.Points(motesGeo, motesMat);
+    motesPoints.frustumCulled = false;
+    group.add(motesPoints);
+    this.buffMotesPoints = motesPoints;
+    this.buffMotesMat = motesMat;
+
+    this.group.add(group);
+    this.disposables.push(
+      runeGeo,
+      runeMat,
+      outerGeo,
+      outerMat,
+      ribbonGeo,
+      ribbonMatA,
+      ribbonMatB,
+      motesGeo,
+      motesMat,
+    );
+  }
+
+  public setAttackSpeedMultiplier(mult: number): void {
+    this.attackSpeedMult = Number.isFinite(mult) ? Math.max(0.5, Math.min(2.0, mult)) : 1.0;
+  }
+
+  public setBuffAuraState(classId: CharacterClass, lv5Active: boolean, lv45Active: boolean, burst = false): void {
+    const wasActive = this.buffAuraLv5 || this.buffAuraLv45;
+    this.buffAuraLv5 = lv5Active;
+    this.buffAuraLv45 = lv45Active;
+    const nowActive = lv5Active || lv45Active;
+    if (burst || (!wasActive && nowActive)) {
+      this.buffAuraPulse = 1.0;
+    }
+
+    // Class-locked colors per spec: Knight Yellow, Archer Green, Mage Purple, Assassin Red
+    const primary =
+      classId === 'elf'
+        ? 0x34d399
+        : classId === 'mage'
+          ? 0xc084fc
+          : classId === 'assassin'
+            ? 0xfb7185
+            : 0xfacc15;
+    const accent =
+      classId === 'elf'
+        ? 0xa7f3d0
+        : classId === 'mage'
+          ? 0xe9d5ff
+          : classId === 'assassin'
+            ? 0xfecdd3
+            : 0xfef08a;
+    if (this.buffRuneMat) this.buffRuneMat.color.setHex(primary);
+    if (this.buffOuterRingMat) this.buffOuterRingMat.color.setHex(accent);
+    if (this.buffRibbonMatA) this.buffRibbonMatA.color.setHex(primary);
+    if (this.buffRibbonMatB) this.buffRibbonMatB.color.setHex(accent);
+    if (this.buffMotesMat) this.buffMotesMat.color.setHex(accent);
+  }
+
+  private updateClassBuffAura(dt: number, hoverLift: number): void {
+    const grp = this.buffAuraGroup;
+    if (!grp) return;
+    const targetActive = (this.buffAuraLv5 || this.buffAuraLv45) && !this.dead && !this.shadowVanished;
+    this.buffAuraBlend = THREE.MathUtils.damp(this.buffAuraBlend, targetActive ? 1 : 0, targetActive ? 5.5 : 4.5, dt);
+    if (this.buffAuraPulse > 0) {
+      this.buffAuraPulse = Math.max(0, this.buffAuraPulse - dt * 1.45);
+    }
+    if (this.buffAuraBlend < 0.01) {
+      grp.visible = false;
+      return;
+    }
+    grp.visible = true;
+    this.buffAuraTime += dt;
+    const t = this.buffAuraTime;
+    const b = this.buffAuraBlend;
+    const pulse = this.buffAuraPulse;
+    const isStrong = this.buffAuraLv45;
+
+    // Gentle living breathing curve (airy, misty, never overpowering the hero)
+    const breathe = 0.5 + 0.5 * Math.sin(t * (isStrong ? 2.2 : 1.7));
+    const baseY = hoverLift * 0.45;
+
+    if (this.buffRuneMesh && this.buffRuneMat) {
+      const s = (0.95 + breathe * 0.06 + pulse * 0.22) * (isStrong ? 1.06 : 0.96);
+      this.buffRuneMesh.scale.set(s, 1, s);
+      this.buffRuneMesh.rotation.y = t * (isStrong ? 0.42 : 0.26);
+      this.buffRuneMesh.position.y = 0.05 + baseY * 0.12;
+      this.buffRuneMat.opacity = Math.min(0.62, (0.24 + breathe * 0.10 + pulse * 0.24) * b * (isStrong ? 1.12 : 0.92));
+    }
+
+    if (this.buffOuterRingMesh && this.buffOuterRingMat) {
+      this.buffOuterRingMesh.visible = true;
+      const os = (0.94 + Math.sin(t * 1.6) * 0.06 + pulse * 0.28) * (isStrong ? 1.08 : 0.96);
+      this.buffOuterRingMesh.scale.set(os, 1, os);
+      this.buffOuterRingMesh.position.y = 0.038 + baseY * 0.12;
+      this.buffOuterRingMat.opacity = Math.min(0.55, (0.18 + breathe * 0.09 + pulse * 0.22) * b * (isStrong ? 1.15 : 0.9));
+    }
+
+    if (this.buffRibbonA && this.buffRibbonMatA) {
+      this.buffRibbonA.rotation.y = t * (isStrong ? 1.25 : 0.9);
+      this.buffRibbonA.rotation.x = Math.PI * 0.47 + Math.sin(t * 1.2) * 0.08;
+      this.buffRibbonA.position.y = 0.20 + Math.sin(t * 1.5) * 0.06 + baseY * 0.45;
+      this.buffRibbonMatA.opacity = Math.min(0.45, (0.14 + breathe * 0.08 + pulse * 0.18) * b);
+    }
+
+    if (this.buffRibbonB && this.buffRibbonMatB) {
+      this.buffRibbonB.visible = isStrong || pulse > 0.14;
+      this.buffRibbonB.rotation.y = -t * 1.45 + 1.2;
+      this.buffRibbonB.rotation.x = Math.PI * 0.52 + Math.cos(t * 1.35) * 0.08;
+      this.buffRibbonB.position.y = 0.30 + Math.cos(t * 1.65) * 0.06 + baseY * 0.45;
+      this.buffRibbonMatB.opacity = Math.min(0.42, (0.15 + breathe * 0.08 + pulse * 0.18) * b);
+    }
+
+    if (this.buffMotesPoints && this.buffMotesMat) {
+      const count = this.buffMotePhases.length;
+      const arr = this.buffMotePositions;
+      const speedMul = isStrong ? 1.25 : 0.9;
+      for (let i = 0; i < count; i++) {
+        let ph = this.buffMotePhases[i] + dt * this.buffMoteSpeeds[i] * speedMul;
+        if (ph >= 1) ph -= 1;
+        this.buffMotePhases[i] = ph;
+        const baseR = this.buffMoteRadii[i];
+        const swirl = t * (0.65 + (i % 3) * 0.15) + i * 1.15;
+        // Gently billow outward slightly as mist rises, staying tight around lower body
+        const rad = baseR * (0.88 + 0.24 * Math.sin(ph * Math.PI));
+        arr[i * 3] = Math.cos(swirl) * rad;
+        arr[i * 3 + 1] = 0.12 + ph * 1.32 + baseY * 0.4;
+        arr[i * 3 + 2] = Math.sin(swirl) * rad;
+      }
+      (this.buffMotesPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      this.buffMotesMat.size = (isStrong ? 0.31 : 0.26) + pulse * 0.08;
+      this.buffMotesMat.opacity = Math.min(0.56, (0.26 + breathe * 0.10 + pulse * 0.22) * b);
+    }
   }
 
   public dispose(): void {
+    this.clearChatBubble();
+    this.clearQuestStatusLabel();
     this.unsubscribeGlbReady?.();
     this.unsubscribeGlbReady = null;
     this.glbVisuals?.dispose();

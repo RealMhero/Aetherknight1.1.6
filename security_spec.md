@@ -57,3 +57,7 @@
 - **Monotonic Anti-Rollback Revision**: Once `saveRevision` exists on a character slot, updates cannot decrease `saveRevision`.
 - **Immutable Trade Audit Log (`/trades/{tradeId}`)**: Trade receipts require two distinct participant UIDs (`partyAUid != partyBUid`), authenticated caller participation, server timestamp (`createdAt == request.time`), bounded gold/item lists (`<= 12`), and forbid all updates and deletes.
 
+## 4. Public Non-PII Portal Collections
+- **`/serverStats/{statId}`**: Public `get` only (`list` denied). Admin create/update requires verified admin email; signed-in users may atomically increment `totalAccounts` by `+1` on `global` **only** inside the same transaction that creates their brand-new `/users/{uid}` document (`!exists(/users/{uid}) && existsAfter(/users/{uid})`).
+- **`/leaderboard/{entryId}`**: Zero-PII public ranking entries keyed strictly by `{ownerUid}_{slotId}`. Owners may create/update/delete only their own entry and cannot set `isGm: true` (unless verified admin) or `isSeeded: true`.
+- **`/news/{newsId}` & `/libraryGuides/{guideId}`**: Public read; create, update, and delete restricted strictly to verified admins.

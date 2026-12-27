@@ -1,16 +1,113 @@
+import { isValidHotbarEntry } from './hotbar';
+
 export type QualityLevel = 'low' | 'medium' | 'high';
 export type TargetFps = 'max' | 30 | 45 | 60 | 90 | 120 | 144;
 
 export const FPS_OPTIONS: readonly TargetFps[] = ['max', 60, 90, 120, 144, 30] as const;
 
+export function isAppleTouchDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iPhone|iPad|iPod/i.test(ua)) return true;
+  // iPadOS 13+ reports Macintosh in Safari desktop-mode while keeping multi-touch support
+  return /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+}
+
 export function isMobileDevice(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (isAppleTouchDevice()) return true;
   const uaMobile = /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(
     navigator.userAgent,
   );
   const touchTablet =
     navigator.maxTouchPoints > 1 && Math.min(window.screen.width, window.screen.height) <= 1024;
   return uaMobile || touchTablet;
+}
+
+export function isLowEndMobileDevice(): boolean {
+  if (!isMobileDevice()) return false;
+  // iOS Safari never exposes navigator.deviceMemory and enforces strict WebContent Jetsam RAM limits
+  if (isAppleTouchDevice()) return true;
+  try {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const cores = typeof nav.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : 6;
+    const mem = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : 6;
+    return cores <= 4 || mem <= 3;
+  } catch {
+    return false;
+  }
+}
+
+export function shouldUseLowMemoryAssetMode(): boolean {
+  return isMobileDevice() || isAppleTouchDevice() || isSaveDataMode();
+}
+
+export function isSaveDataMode(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  try {
+    const conn = (
+      navigator as Navigator & {
+        connection?: { saveData?: boolean; effectiveType?: string };
+      }
+    ).connection;
+    if (!conn) return false;
+    return Boolean(
+      conn.saveData || conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g',
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Runs background tasks one at a time during browser idle slices so large
+ * sprite-sheet/model prefetches never compete with active gameplay frames.
+ */
+export function scheduleIdleTasks(tasks: ReadonlyArray<() => void>, gapMs = 450): () => void {
+  let cancelled = false;
+  let timerId: number | null = null;
+  let idleId: number | null = null;
+  let index = 0;
+
+  const w = typeof window !== 'undefined'
+    ? (window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      })
+    : null;
+
+  const runNext = () => {
+    if (cancelled || index >= tasks.length) return;
+    const fn = tasks[index++];
+    try {
+      fn();
+    } catch {
+      // Never abort remaining prefetches on a single task error
+    }
+    if (cancelled || index >= tasks.length) return;
+    timerId = window.setTimeout(queue, gapMs);
+  };
+
+  const queue = () => {
+    if (cancelled || index >= tasks.length || !w) return;
+    if (typeof w.requestIdleCallback === 'function') {
+      idleId = w.requestIdleCallback(runNext, { timeout: 2200 });
+    } else {
+      timerId = window.setTimeout(runNext, 180);
+    }
+  };
+
+  if (w && tasks.length > 0) {
+    timerId = window.setTimeout(queue, 350);
+  }
+
+  return () => {
+    cancelled = true;
+    if (timerId !== null && w) window.clearTimeout(timerId);
+    if (idleId !== null && w && typeof w.cancelIdleCallback === 'function') {
+      w.cancelIdleCallback(idleId);
+    }
+  };
 }
 
 function clampVolume(value: unknown, fallback: number): number {
@@ -33,8 +130,9 @@ export interface GameSettings {
 
 export function getDefaultGameSettings(): GameSettings {
   const mobile = isMobileDevice();
+  const lowEnd = isLowEndMobileDevice();
   return {
-    quality: mobile ? 'medium' : 'high',
+    quality: lowEnd ? 'low' : mobile ? 'medium' : 'high',
     targetFps: 'max',
     hdrEnabled: !mobile,
     freezeScenery: false,
@@ -101,22 +199,29 @@ export interface SkillHotbarsConfig {
   assassin: ClassSkillHotbar;
 }
 
+const LEGACY_KNIGHT_NORMAL_SKILLS = Array.from({ length: 9 }, (_, i) => `knight_ds_${i + 1}`);
+const LEGACY_ELF_NORMAL_SKILLS = Array.from({ length: 9 }, (_, i) => `elf_bow_${i + 1}`);
+const LEGACY_MAGE_NORMAL_SKILLS = Array.from({ length: 9 }, (_, i) => `mage_orb_${i + 1}`);
+const LEGACY_ASSASSIN_NORMAL_SKILLS = Array.from({ length: 9 }, (_, i) => `assassin_dagger_${i + 1}`);
+
+export const HOTBAR_LAYOUT_VERSION = 2;
+
 export function getDefaultSkillHotbars(): SkillHotbarsConfig {
   return {
     knight: {
-      normal: Array.from({ length: 9 }, (_, i) => `knight_ds_${i + 1}`),
+      normal: Array<string>(9).fill(''),
       seraph: Array.from({ length: 4 }, (_, i) => `knight_seraph_${i + 1}`),
     },
     elf: {
-      normal: Array.from({ length: 9 }, (_, i) => `elf_bow_${i + 1}`),
+      normal: Array<string>(9).fill(''),
       seraph: Array.from({ length: 4 }, (_, i) => `elf_seraph_${i + 1}`),
     },
     mage: {
-      normal: Array.from({ length: 9 }, (_, i) => `mage_orb_${i + 1}`),
+      normal: Array<string>(9).fill(''),
       seraph: Array.from({ length: 4 }, (_, i) => `mage_seraph_${i + 1}`),
     },
     assassin: {
-      normal: Array.from({ length: 9 }, (_, i) => `assassin_dagger_${i + 1}`),
+      normal: Array<string>(9).fill(''),
       seraph: Array.from({ length: 4 }, (_, i) => `assassin_wolf_${i + 1}`),
     },
   };
@@ -124,34 +229,172 @@ export function getDefaultSkillHotbars(): SkillHotbarsConfig {
 
 export const DEFAULT_SKILL_HOTBARS: SkillHotbarsConfig = getDefaultSkillHotbars();
 
-const VALID_KNIGHT_NORMAL_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.knight.normal);
+const VALID_KNIGHT_COMBAT_SKILLS = new Set(LEGACY_KNIGHT_NORMAL_SKILLS);
+const VALID_KNIGHT_BUFF_SKILLS = new Set(['knight_buff_5', 'knight_buff_45']);
+const VALID_KNIGHT_NORMAL_SKILLS = new Set([...LEGACY_KNIGHT_NORMAL_SKILLS, ...VALID_KNIGHT_BUFF_SKILLS]);
 const VALID_KNIGHT_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.knight.seraph);
-const VALID_ELF_NORMAL_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.elf.normal);
+
+const VALID_ELF_COMBAT_SKILLS = new Set(LEGACY_ELF_NORMAL_SKILLS);
+const VALID_ELF_BUFF_SKILLS = new Set(['elf_buff_5', 'elf_buff_45']);
+const VALID_ELF_NORMAL_SKILLS = new Set([...LEGACY_ELF_NORMAL_SKILLS, ...VALID_ELF_BUFF_SKILLS]);
 const VALID_ELF_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.elf.seraph);
-const VALID_MAGE_NORMAL_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.mage.normal);
+
+const VALID_MAGE_COMBAT_SKILLS = new Set(LEGACY_MAGE_NORMAL_SKILLS);
+const VALID_MAGE_BUFF_SKILLS = new Set(['mage_buff_5', 'mage_buff_45']);
+const VALID_MAGE_NORMAL_SKILLS = new Set([...LEGACY_MAGE_NORMAL_SKILLS, ...VALID_MAGE_BUFF_SKILLS]);
 const VALID_MAGE_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.mage.seraph);
-const VALID_ASSASSIN_NORMAL_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.assassin.normal);
+
+const VALID_ASSASSIN_COMBAT_SKILLS = new Set(LEGACY_ASSASSIN_NORMAL_SKILLS);
+const VALID_ASSASSIN_BUFF_SKILLS = new Set(['assassin_buff_5', 'assassin_buff_45']);
+const VALID_ASSASSIN_NORMAL_SKILLS = new Set([...LEGACY_ASSASSIN_NORMAL_SKILLS, ...VALID_ASSASSIN_BUFF_SKILLS]);
 const VALID_ASSASSIN_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.assassin.seraph);
 
-function sanitizeBarSlots(
-  raw: unknown,
-  validSet: ReadonlySet<string>,
-  defaults: readonly string[],
-  length: number,
-): string[] {
-  const out = new Array<string>(length).fill('');
+export interface AutoHuntPreferences {
+  radius: number; // 5..15 meters
+  skills: {
+    knight: string[];
+    elf: string[];
+    mage: string[];
+    assassin: string[];
+  };
+  buffs: {
+    knight: string[];
+    elf: string[];
+    mage: string[];
+    assassin: string[];
+  };
+  autoPickup: boolean;
+  autoHpPotion: boolean;
+  autoHpThreshold: number; // 20..95 %
+  autoDivineElixir: boolean;
+  autoDivineThreshold: number; // 15..85 %
+  autoTransform: boolean;
+}
+
+export function getDefaultAutoHuntPreferences(): AutoHuntPreferences {
+  return {
+    radius: 10,
+    skills: {
+      knight: Array(9).fill(''),
+      elf: Array(9).fill(''),
+      mage: Array(9).fill(''),
+      assassin: Array(9).fill(''),
+    },
+    buffs: {
+      knight: [],
+      elf: [],
+      mage: [],
+      assassin: [],
+    },
+    autoPickup: true,
+    autoHpPotion: true,
+    autoHpThreshold: 65,
+    autoDivineElixir: false,
+    autoDivineThreshold: 35,
+    autoTransform: false,
+  };
+}
+
+function sanitizeAutoSlots(raw: unknown, validSet: ReadonlySet<string>): string[] {
+  const out = new Array<string>(9).fill('');
   const used = new Set<string>();
   if (Array.isArray(raw)) {
-    for (let i = 0; i < length; i++) {
+    for (let i = 0; i < 9; i++) {
       const candidate = raw[i];
       if (typeof candidate === 'string' && validSet.has(candidate) && !used.has(candidate)) {
         out[i] = candidate;
         used.add(candidate);
       }
     }
-    // Preserve explicitly cleared empty slots only if caller passed valid array; if completely empty, seed defaults
-    const hasAnyValid = out.some((v) => v.length > 0);
-    if (!hasAnyValid) {
+  }
+  return out;
+}
+
+function sanitizeAutoBuffList(
+  rawBuffs: unknown,
+  legacySkillsRaw: unknown,
+  validBuffSet: ReadonlySet<string>,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(rawBuffs)) {
+    for (const candidate of rawBuffs) {
+      if (typeof candidate === 'string' && validBuffSet.has(candidate) && !seen.has(candidate)) {
+        out.push(candidate);
+        seen.add(candidate);
+      }
+    }
+  }
+  // Migrate any buff skill IDs previously placed inside the 3x3 normal grid
+  if (Array.isArray(legacySkillsRaw)) {
+    for (const candidate of legacySkillsRaw) {
+      if (typeof candidate === 'string' && validBuffSet.has(candidate) && !seen.has(candidate)) {
+        out.push(candidate);
+        seen.add(candidate);
+      }
+    }
+  }
+  return out;
+}
+
+export function sanitizeAutoHuntPreferences(raw: unknown): AutoHuntPreferences {
+  const d = getDefaultAutoHuntPreferences();
+  if (!raw || typeof raw !== 'object') return d;
+  const src = raw as Partial<AutoHuntPreferences>;
+  const radius =
+    typeof src.radius === 'number' && Number.isFinite(src.radius)
+      ? Math.max(5, Math.min(15, Math.round(src.radius)))
+      : d.radius;
+  const autoHpThreshold =
+    typeof src.autoHpThreshold === 'number' && Number.isFinite(src.autoHpThreshold)
+      ? Math.max(20, Math.min(95, Math.round(src.autoHpThreshold)))
+      : d.autoHpThreshold;
+  const autoDivineThreshold =
+    typeof src.autoDivineThreshold === 'number' && Number.isFinite(src.autoDivineThreshold)
+      ? Math.max(15, Math.min(85, Math.round(src.autoDivineThreshold)))
+      : d.autoDivineThreshold;
+  return {
+    radius,
+    skills: {
+      knight: sanitizeAutoSlots(src.skills?.knight, VALID_KNIGHT_COMBAT_SKILLS),
+      elf: sanitizeAutoSlots(src.skills?.elf, VALID_ELF_COMBAT_SKILLS),
+      mage: sanitizeAutoSlots(src.skills?.mage, VALID_MAGE_COMBAT_SKILLS),
+      assassin: sanitizeAutoSlots(src.skills?.assassin, VALID_ASSASSIN_COMBAT_SKILLS),
+    },
+    buffs: {
+      knight: sanitizeAutoBuffList(src.buffs?.knight, src.skills?.knight, VALID_KNIGHT_BUFF_SKILLS),
+      elf: sanitizeAutoBuffList(src.buffs?.elf, src.skills?.elf, VALID_ELF_BUFF_SKILLS),
+      mage: sanitizeAutoBuffList(src.buffs?.mage, src.skills?.mage, VALID_MAGE_BUFF_SKILLS),
+      assassin: sanitizeAutoBuffList(src.buffs?.assassin, src.skills?.assassin, VALID_ASSASSIN_BUFF_SKILLS),
+    },
+    autoPickup: typeof src.autoPickup === 'boolean' ? src.autoPickup : d.autoPickup,
+    autoHpPotion: typeof src.autoHpPotion === 'boolean' ? src.autoHpPotion : d.autoHpPotion,
+    autoHpThreshold,
+    autoDivineElixir:
+      typeof src.autoDivineElixir === 'boolean' ? src.autoDivineElixir : d.autoDivineElixir,
+    autoDivineThreshold,
+    autoTransform: typeof src.autoTransform === 'boolean' ? src.autoTransform : d.autoTransform,
+  };
+}
+
+function sanitizeBarSlots(
+  raw: unknown,
+  validSkillSet: ReadonlySet<string>,
+  defaults: readonly string[],
+  length: number,
+  preserveEmpty = true,
+): string[] {
+  const out = new Array<string>(length).fill('');
+  const used = new Set<string>();
+  if (Array.isArray(raw)) {
+    for (let i = 0; i < length; i++) {
+      const candidate = raw[i];
+      if (isValidHotbarEntry(candidate, validSkillSet) && !used.has(candidate)) {
+        out[i] = candidate;
+        used.add(candidate);
+      }
+    }
+    if (!preserveEmpty && !out.some((v) => v.length > 0)) {
       return [...defaults];
     }
     return out;
@@ -165,20 +408,20 @@ export function sanitizeSkillHotbars(raw: unknown): SkillHotbarsConfig {
   const src = raw as Partial<SkillHotbarsConfig>;
   return {
     knight: {
-      normal: sanitizeBarSlots(src.knight?.normal, VALID_KNIGHT_NORMAL_SKILLS, d.knight.normal, 9),
-      seraph: sanitizeBarSlots(src.knight?.seraph, VALID_KNIGHT_SERAPH_SKILLS, d.knight.seraph, 4),
+      normal: sanitizeBarSlots(src.knight?.normal, VALID_KNIGHT_NORMAL_SKILLS, d.knight.normal, 9, true),
+      seraph: sanitizeBarSlots(src.knight?.seraph, VALID_KNIGHT_SERAPH_SKILLS, d.knight.seraph, 4, false),
     },
     elf: {
-      normal: sanitizeBarSlots(src.elf?.normal, VALID_ELF_NORMAL_SKILLS, d.elf.normal, 9),
-      seraph: sanitizeBarSlots(src.elf?.seraph, VALID_ELF_SERAPH_SKILLS, d.elf.seraph, 4),
+      normal: sanitizeBarSlots(src.elf?.normal, VALID_ELF_NORMAL_SKILLS, d.elf.normal, 9, true),
+      seraph: sanitizeBarSlots(src.elf?.seraph, VALID_ELF_SERAPH_SKILLS, d.elf.seraph, 4, false),
     },
     mage: {
-      normal: sanitizeBarSlots(src.mage?.normal, VALID_MAGE_NORMAL_SKILLS, d.mage.normal, 9),
-      seraph: sanitizeBarSlots(src.mage?.seraph, VALID_MAGE_SERAPH_SKILLS, d.mage.seraph, 4),
+      normal: sanitizeBarSlots(src.mage?.normal, VALID_MAGE_NORMAL_SKILLS, d.mage.normal, 9, true),
+      seraph: sanitizeBarSlots(src.mage?.seraph, VALID_MAGE_SERAPH_SKILLS, d.mage.seraph, 4, false),
     },
     assassin: {
-      normal: sanitizeBarSlots(src.assassin?.normal, VALID_ASSASSIN_NORMAL_SKILLS, d.assassin.normal, 9),
-      seraph: sanitizeBarSlots(src.assassin?.seraph, VALID_ASSASSIN_SERAPH_SKILLS, d.assassin.seraph, 4),
+      normal: sanitizeBarSlots(src.assassin?.normal, VALID_ASSASSIN_NORMAL_SKILLS, d.assassin.normal, 9, true),
+      seraph: sanitizeBarSlots(src.assassin?.seraph, VALID_ASSASSIN_SERAPH_SKILLS, d.assassin.seraph, 4, false),
     },
   };
 }
@@ -198,11 +441,13 @@ export interface PlayerPreferences {
   bgmVolume: number;
   sfxVolume: number;
   skillHotbars?: SkillHotbarsConfig;
+  hotbarsVersion?: number;
+  autoHunt?: AutoHuntPreferences;
 }
 
 const PREFS_KEY_PREFIX = 'aetherknight_user_prefs_v1_';
 
-export function sanitizePlayerPreferences(raw: unknown, userId = ''): PlayerPreferences {
+export function sanitizePlayerPreferences(raw: unknown, userId = '', slotId = ''): PlayerPreferences {
   const base = loadGameSettings();
   const defaults: PlayerPreferences = {
     cameraPreset: 'standard',
@@ -219,11 +464,16 @@ export function sanitizePlayerPreferences(raw: unknown, userId = ''): PlayerPref
     bgmVolume: base.bgmVolume,
     sfxVolume: base.sfxVolume,
     skillHotbars: getDefaultSkillHotbars(),
+    hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+    autoHunt: getDefaultAutoHuntPreferences(),
   };
   let candidate = raw;
   if ((!candidate || typeof candidate !== 'object') && userId) {
     try {
-      const localRaw = window.localStorage.getItem(`${PREFS_KEY_PREFIX}${userId}`);
+      const slotRaw = slotId
+        ? window.localStorage.getItem(`${PREFS_KEY_PREFIX}${userId}_${slotId}`)
+        : null;
+      const localRaw = slotRaw ?? window.localStorage.getItem(`${PREFS_KEY_PREFIX}${userId}`);
       if (localRaw) candidate = JSON.parse(localRaw);
     } catch {
       // Ignore malformed local preferences
@@ -258,18 +508,27 @@ export function sanitizePlayerPreferences(raw: unknown, userId = ''): PlayerPref
     masterVolume: clampVolume(parsed.masterVolume, defaults.masterVolume),
     bgmVolume: clampVolume(parsed.bgmVolume, defaults.bgmVolume),
     sfxVolume: clampVolume(parsed.sfxVolume, defaults.sfxVolume),
-    skillHotbars: sanitizeSkillHotbars(parsed.skillHotbars),
+    skillHotbars:
+      parsed.hotbarsVersion === HOTBAR_LAYOUT_VERSION
+        ? sanitizeSkillHotbars(parsed.skillHotbars)
+        : getDefaultSkillHotbars(),
+    hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+    autoHunt: sanitizeAutoHuntPreferences(parsed.autoHunt),
   };
 }
 
-export function loadPlayerPreferences(userId: string): PlayerPreferences {
-  return sanitizePlayerPreferences(null, userId);
+export function loadPlayerPreferences(userId: string, slotId = ''): PlayerPreferences {
+  return sanitizePlayerPreferences(null, userId, slotId);
 }
 
-export function savePlayerPreferences(userId: string, prefs: PlayerPreferences): void {
+export function savePlayerPreferences(userId: string, prefs: PlayerPreferences, slotId = ''): void {
   if (!userId) return;
   try {
-    window.localStorage.setItem(`${PREFS_KEY_PREFIX}${userId}`, JSON.stringify(prefs));
+    const serialized = JSON.stringify(prefs);
+    if (slotId) {
+      window.localStorage.setItem(`${PREFS_KEY_PREFIX}${userId}_${slotId}`, serialized);
+    }
+    window.localStorage.setItem(`${PREFS_KEY_PREFIX}${userId}`, serialized);
   } catch {
     // Ignore storage quota / privacy mode failures
   }

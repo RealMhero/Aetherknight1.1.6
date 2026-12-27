@@ -68,6 +68,8 @@ export interface ArrowImpactCallbacks {
   onMonsterHit: (monster: DemonMonster, damage: number, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
   pvpTarget?: PvpArrowTarget | null;
   onPvpPlayerHit?: (playerId: string, damage: number, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
+  chestTarget?: { position: THREE.Vector3; radius?: number } | null;
+  onChestHit?: (damage: number, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
   onCrystalHit?: (crystal: InteractiveCrystal, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
   onVolleyGroundHit?: (hitPos: THREE.Vector3) => void;
   onVisualVolleyImpact?: (hitPos: THREE.Vector3) => void;
@@ -624,8 +626,13 @@ export class ArrowProjectileManager {
           const m = monsters[mIdx];
           if (m.state === 'dead') continue;
           if (Math.abs(m.position.y - a.pos.y) > 6.2) continue;
-          const mY = m.position.y + m.stats.hpBarHeight * 0.48;
-          const rSum = a.hitRadius + Math.min(0.45, m.stats.bodyRadius * 0.25);
+          const bodyTopY = m.position.y + Math.max(1.8, m.stats.hpBarHeight * 0.92);
+          const mY = THREE.MathUtils.clamp(a.pos.y, m.position.y + 0.35, bodyTopY);
+          const rSum =
+            a.hitRadius +
+            (m.isBoss
+              ? Math.min(m.stats.bodyRadius * 0.78, 3.0)
+              : Math.min(0.45, m.stats.bodyRadius * 0.25));
           const distSq = closestPointOnSegmentSq(
             a.prevPos.x,
             a.prevPos.y,
@@ -691,6 +698,36 @@ export class ArrowProjectileManager {
           if (a.isVolley || a.isLightning) {
             callbacks.onVolleyGroundHit?.(a.pos);
           }
+          hit = true;
+        }
+      }
+
+      // 1c. Check Boss Chest collision
+      const chest = callbacks.chestTarget ?? null;
+      if (!outOfRange && !hit && !a.isSkyShot && !a.visualOnly && chest && callbacks.onChestHit) {
+        const cY = chest.position.y + 0.85;
+        const rSum = a.hitRadius + (chest.radius ?? 1.25);
+        const distSq = closestPointOnSegmentSq(
+          a.prevPos.x,
+          a.prevPos.y,
+          a.prevPos.z,
+          a.pos.x,
+          a.pos.y,
+          a.pos.z,
+          chest.position.x,
+          cY,
+          chest.position.z,
+          0.78,
+        );
+        if (distSq <= rSum * rSum) {
+          const dmg = a.customDamage ?? ((a.isVolley ? 36 : 44) + (a.isDivine ? 16 : 0));
+          callbacks.onChestHit(dmg, a.pos, _tmpForward);
+          callbacks.spawnSparks(
+            a.pos,
+            _tmpForward,
+            a.isLightning || a.isDivine ? 28 : 20,
+            a.sparkTintHex,
+          );
           hit = true;
         }
       }

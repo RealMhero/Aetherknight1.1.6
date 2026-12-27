@@ -33,6 +33,12 @@
           "type": "boolean",
           "description": "Marks whether legacy single-character migration has already run or been superseded."
         },
+        "cash": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000000,
+          "description": "Account-wide shared Cash currency balance across all character slots."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -253,7 +259,7 @@
         },
         "level": {
           "type": "integer",
-          "description": "Character level (1 to 70)."
+          "description": "Character level (1 to 100)."
         },
         "exp": {
           "type": "integer",
@@ -277,7 +283,7 @@
         },
         "gold": {
           "type": "integer",
-          "description": "Gold currency balance."
+          "description": "Gold currency balance (0 to 1,000,000,000)."
         },
         "hpPotions": {
           "type": "integer",
@@ -646,7 +652,7 @@
         },
         "biome": {
           "type": "string",
-          "enum": ["village", "heaven_forest", "demon_cave", "ghost_wasteland", "pharaoh_temple", "demon_dungeon"]
+          "enum": ["village", "heaven_forest", "ice_valley", "demon_cave", "ghost_wasteland", "pharaoh_temple", "demon_dungeon"]
         },
         "version": {
           "type": "integer"
@@ -810,6 +816,317 @@
           "type": "boolean"
         }
       }
+    },
+    "ServerStats": {
+      "title": "ServerStats",
+      "description": "Public non-PII aggregate server status and account counter shown on the website portal.",
+      "type": "object",
+      "properties": {
+        "statId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[-a-zA-Z0-9_]+$"
+        },
+        "serverStatus": {
+          "type": "string",
+          "enum": ["ONLINE", "MAINTENANCE"]
+        },
+        "onlinePlayers": {
+          "type": "integer",
+          "description": "Latest reported online player count."
+        },
+        "totalAccounts": {
+          "type": "integer",
+          "description": "Total registered player accounts."
+        },
+        "patchVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["statId", "serverStatus", "onlinePlayers", "totalAccounts", "patchVersion", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public non-PII player character ranking entry keyed by {ownerUid}_{slotId}.",
+      "type": "object",
+      "properties": {
+        "entryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[-a-zA-Z0-9_]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[-a-zA-Z0-9_]+$"
+        },
+        "slotId": {
+          "type": "string",
+          "enum": ["slot_1", "slot_2", "slot_3", "slot_4"]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "characterClass": {
+          "type": "string",
+          "enum": ["knight", "elf", "mage", "assassin"]
+        },
+        "level": {
+          "type": "integer"
+        },
+        "combatPower": {
+          "type": "integer"
+        },
+        "bossesSlain": {
+          "type": "integer"
+        },
+        "monstersSlain": {
+          "type": "integer"
+        },
+        "guildName": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "isGm": {
+          "type": "boolean"
+        },
+        "isSeeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["entryId", "ownerUid", "slotId", "displayName", "characterClass", "level", "combatPower", "bossesSlain", "monstersSlain", "guildName", "updatedAt"]
+    },
+    "NewsArticle": {
+      "title": "NewsArticle",
+      "description": "Public website news and patch update articles managed by verified admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[-a-zA-Z0-9_]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "enum": ["patch", "event", "notice"]
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "publishedAtLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "featured": {
+          "type": "boolean"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[-a-zA-Z0-9_]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "category", "summary", "content", "thumbnailUrl", "publishedAtLabel", "featured", "sortOrder", "authorUid", "updatedAt"]
+    },
+    "LibraryGuide": {
+      "title": "LibraryGuide",
+      "description": "Public game guide articles managed by verified admins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["beginner", "classes", "dungeons", "items"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sections": {
+          "type": "array"
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[-a-zA-Z0-9_]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "subtitle", "summary", "sections", "sortOrder", "updatedBy", "updatedAt"]
+    },
+    "GuildRanking": {
+      "title": "GuildRanking",
+      "description": "Public non-PII guild leaderboard entry with leader name, guild level, total points, and member roster display fields.",
+      "type": "object",
+      "properties": {
+        "guildId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[-a-zA-Z0-9_]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "leaderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "level": {
+          "type": "number"
+        },
+        "points": {
+          "type": "number"
+        },
+        "totalPoints": {
+          "type": "number"
+        },
+        "memberCount": {
+          "type": "number"
+        },
+        "members": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["guildId", "name", "leaderName", "level", "points", "totalPoints", "memberCount", "members", "updatedAt"]
+    },
+    "RedeemCode": {
+      "title": "RedeemCode",
+      "description": "Global item code counter and cap record (max 300 accounts per code).",
+      "type": "object",
+      "properties": {
+        "codeId": { "type": "string" },
+        "redeemedCount": { "type": "number" },
+        "maxUses": { "type": "number" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["codeId", "redeemedCount", "maxUses", "active", "updatedAt"]
+    },
+    "CodeRedemption": {
+      "title": "CodeRedemption",
+      "description": "Immutable per-account redemption receipt enforcing 1 use per UID per code.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "codeId": { "type": "string" },
+        "slotId": { "type": "string" },
+        "characterName": { "type": "string" },
+        "redeemedAt": { "type": "string" }
+      },
+      "required": ["userId", "codeId", "slotId", "characterName", "redeemedAt"]
+    },
+    "PendingReward": {
+      "title": "PendingReward",
+      "description": "Claimable reward mailbox entry created atomically when redeeming an item code.",
+      "type": "object",
+      "properties": {
+        "rewardId": { "type": "string" },
+        "userId": { "type": "string" },
+        "codeId": { "type": "string", "enum": ["ATKTEST01", "ATKTEST02"] },
+        "targetSlotId": { "type": "string", "enum": ["slot_1", "slot_2", "slot_3", "slot_4"] },
+        "titleTh": { "type": "string" },
+        "rewardSummaryTh": { "type": "string" },
+        "gold": { "type": "integer" },
+        "cash": { "type": "integer" },
+        "gearTier": { "type": "string", "enum": ["", "lv10"] },
+        "gearUpgradeLevel": { "type": "integer" },
+        "gearDurationDays": { "type": "integer" },
+        "claimed": { "type": "boolean" },
+        "claimedSlotId": { "type": "string", "enum": ["slot_1", "slot_2", "slot_3", "slot_4"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "rewardId",
+        "userId",
+        "codeId",
+        "targetSlotId",
+        "titleTh",
+        "rewardSummaryTh",
+        "gold",
+        "cash",
+        "gearTier",
+        "gearUpgradeLevel",
+        "gearDurationDays",
+        "claimed",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -820,6 +1137,10 @@
     "/users/{userId}/characters/{slotId}": {
       "schema": { "$ref": "#/entities/CharacterSlotSave" },
       "description": "Player character slots (slot_1 to slot_4) containing locked character name, class, stats, inventory, and position."
+    },
+    "/users/{userId}/rewards/{rewardId}": {
+      "schema": { "$ref": "#/entities/PendingReward" },
+      "description": "Account-scoped in-game Reward mailbox entries created upon item code redemption and claimed once in-game."
     },
     "/characterNames/{nameKey}": {
       "schema": { "$ref": "#/entities/CharacterNameLock" },
@@ -833,6 +1154,10 @@
       "schema": { "$ref": "#/entities/Guild" },
       "description": "Persistent shared guild documents storing guild level, points, leader, and member roster."
     },
+    "/guildRankings/{guildId}": {
+      "schema": { "$ref": "#/entities/GuildRanking" },
+      "description": "Public non-PII guild rankings and clickable member roster display list for the portal website."
+    },
     "/trades/{tradeId}": {
       "schema": { "$ref": "#/entities/TradeReceipt" },
       "description": "Immutable player-to-player trade receipts scoped strictly to the two trading UIDs."
@@ -844,6 +1169,30 @@
     "/worldMaps/{mapId}": {
       "schema": { "$ref": "#/entities/WorldMap" },
       "description": "Published world map definitions readable by clients and editable only by verified admins."
+    },
+    "/serverStats/{statId}": {
+      "schema": { "$ref": "#/entities/ServerStats" },
+      "description": "Public non-PII aggregate server status and total registered account counter."
+    },
+    "/leaderboard/{entryId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII character ranking entries owned by players (GM excluded)."
+    },
+    "/news/{newsId}": {
+      "schema": { "$ref": "#/entities/NewsArticle" },
+      "description": "Public website news and patch announcements writable by verified admins."
+    },
+    "/libraryGuides/{guideId}": {
+      "schema": { "$ref": "#/entities/LibraryGuide" },
+      "description": "Public game guide library entries writable by verified admins."
+    },
+    "/redeemCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/RedeemCode" },
+      "description": "Global item code counter capped at 300 accounts per code."
+    },
+    "/redeemCodes/{codeId}/redemptions/{userId}": {
+      "schema": { "$ref": "#/entities/CodeRedemption" },
+      "description": "Immutable redemption proof ensuring 1 redemption per account per code."
     },
     "/test/connection": {
       "schema": { "$ref": "#/entities/ConnectionProbe" },

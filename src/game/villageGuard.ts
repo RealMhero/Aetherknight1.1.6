@@ -9,6 +9,12 @@ import {
 } from './assetDownloader';
 import { createBannerNameplateTexture } from './nameplateRenderer';
 import type { GuardSpawnDef } from './mapData';
+import {
+  capObjectTexturesResolution,
+  collectMaterialTextures,
+  disposeUnusedGltfScene,
+} from './performanceOptimizer';
+import { shouldUseLowMemoryAssetMode } from './settings';
 import { groundHeightAt } from './terrain';
 import type { ProceduralTexturePack } from './textures';
 import type { WorldCollider } from './world';
@@ -239,6 +245,9 @@ export async function preloadVillageGuardModel(
       onBytes?.(GUARD_MODEL_URL, loaded, total, meta);
     });
     const gltf = await parseGlbArrayBuffer(loader, buffer);
+    if (shouldUseLowMemoryAssetMode()) {
+      capObjectTexturesResolution(gltf.scene, 512, 256);
+    }
     let found: CachedGuardAsset | null = null;
     gltf.scene.traverse((obj) => {
       if (found || !(obj as THREE.Mesh).isMesh) return;
@@ -286,7 +295,13 @@ export async function preloadVillageGuardModel(
       found = { geometry: geo, material: mat };
     });
 
-    cachedGuardAsset = found;
+    const retainedTextures = new Set<THREE.Texture>();
+    const resolvedGuard = found as CachedGuardAsset | null;
+    if (resolvedGuard) {
+      collectMaterialTextures(resolvedGuard.material, retainedTextures);
+    }
+    disposeUnusedGltfScene(gltf.scene, retainedTextures);
+    cachedGuardAsset = resolvedGuard;
     onProgress?.(1, 'กำลังโหลดโมเดลทหารยามประจำหมู่บ้าน (npcyam-v1)...');
     for (const cb of [...guardReadyListeners]) {
       guardReadyListeners.delete(cb);
@@ -315,6 +330,8 @@ export class VillageGuard {
   public readonly position = new THREE.Vector3();
   private readonly homeX: number;
   private readonly homeZ: number;
+  private readonly homeYaw: number;
+  private readonly stationary: boolean;
   private readonly patrolRadius: number;
   private readonly basePatrolAngle: number;
   private readonly seedOffsetSec: number;
@@ -339,7 +356,8 @@ export class VillageGuard {
   constructor(def: GuardSpawnDef, textures: ProceduralTexturePack, seedIndex: number) {
     this.homeX = def.x;
     this.homeZ = def.z;
-    this.patrolRadius = def.patrolRadius;
+    this.patrolRadius = Math.max(0, def.patrolRadius);
+    this.stationary = this.patrolRadius <= 0.05;
     this.basePatrolAngle = (seedIndex * 1.67) % (Math.PI * 2);
     this.seedOffsetSec = seedIndex * 2.7;
     this.turnSign = seedIndex % 2 === 0 ? 1 : -1;
@@ -348,15 +366,23 @@ export class VillageGuard {
     this.stridePhase = seedIndex * 1.35;
     this.patrolWalkTimer = 4.5 + (seedIndex % 3) * 1.6;
 
-    const startX = this.homeX + Math.cos(this.patrolAngle) * this.patrolRadius;
-    const startZ = this.homeZ + Math.sin(this.patrolAngle) * this.patrolRadius;
+    const startX = this.stationary
+      ? this.homeX
+      : this.homeX + Math.cos(this.patrolAngle) * this.patrolRadius;
+    const startZ = this.stationary
+      ? this.homeZ
+      : this.homeZ + Math.sin(this.patrolAngle) * this.patrolRadius;
     const startY = groundHeightAt(startX, startZ, 'village');
     this.position.set(startX, startY, startZ);
-    // Start facing tangent along patrol circle smoothly
-    this.yaw = Math.atan2(
-      -Math.sin(this.patrolAngle) * this.turnSign,
-      Math.cos(this.patrolAngle) * this.turnSign,
-    );
+    // Start facing configured guard direction when stationary, or tangent along patrol circle
+    this.homeYaw =
+      typeof def.yaw === 'number' && Number.isFinite(def.yaw)
+        ? def.yaw
+        : Math.atan2(
+            -Math.sin(this.patrolAngle) * this.turnSign,
+            Math.cos(this.patrolAngle) * this.turnSign,
+          );
+    this.yaw = this.homeYaw;
     this.group.position.copy(this.position);
     this.group.rotation.y = this.yaw;
 
@@ -468,8 +494,8 @@ export class VillageGuard {
 
     const mat = asset.material.clone();
     const sm = new THREE.SkinnedMesh(asset.geometry, mat);
-    sm.castShadow = true;
-    sm.receiveShadow = true;
+    sm.castShadow = false;
+    sm.receiveShadow = false;
     sm.frustumCulled = false;
     sm.bind(skeleton, new THREE.Matrix4());
 
@@ -487,6 +513,42 @@ export class VillageGuard {
     syncedTimeSec?: number,
   ): void {
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
+    if (this.stationary) {
+      this.idleScanTimer += safeDt;
+      this.position.x = this.homeX;
+      this.position.z = this.homeZ;
+      const targetGroundY = getSurfaceHeight(this.homeX, this.homeZ, this.position.y);
+      this.position.y = THREE.MathUtils.damp(this.position.y, targetGroundY, 15, safeDt);
+      this.yaw = this.homeYaw;
+      this.group.position.copy(this.position);
+      this.group.rotation.y = this.yaw;
+      if (this.bones.length === 17) {
+        const idleBreath = Math.sin(this.idleScanTimer * 2.0);
+        this.bones[BONE_L_HIP].rotation.x = 0;
+        this.bones[BONE_L_KNEE].rotation.x = 0;
+        this.bones[BONE_L_ANKLE].rotation.x = 0;
+        this.bones[BONE_R_HIP].rotation.x = 0;
+        this.bones[BONE_R_KNEE].rotation.x = 0;
+        this.bones[BONE_R_ANKLE].rotation.x = 0;
+        this.bones[BONE_PELVIS].position.y = 0.908 + idleBreath * 0.006;
+        this.bones[BONE_PELVIS].rotation.y = 0;
+        this.bones[BONE_WAIST].rotation.y = 0;
+        this.bones[BONE_CHEST].rotation.x = idleBreath * 0.018;
+        this.bones[BONE_L_SHOULDER].rotation.x = 0;
+        this.bones[BONE_L_ELBOW].rotation.x = -0.04;
+        this.bones[BONE_L_WRIST].rotation.x = 0;
+        this.bones[BONE_R_SHOULDER].rotation.x = idleBreath * 0.025;
+        this.bones[BONE_R_ELBOW].rotation.x = -0.06;
+        this.bones[BONE_R_WRIST].rotation.x = 0;
+        this.bones[BONE_HEAD].rotation.y = Math.sin(this.idleScanTimer * 0.72) * 0.22;
+        for (let i = 0; i < this.bones.length; i++) {
+          this.bones[i].scale.set(1, 1, 1);
+        }
+        this.modelHolder.updateMatrixWorld(true);
+      }
+      return;
+    }
+
     let isPaused = false;
 
     if (typeof syncedTimeSec === 'number' && Number.isFinite(syncedTimeSec)) {

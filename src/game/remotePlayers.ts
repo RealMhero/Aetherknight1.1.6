@@ -7,7 +7,52 @@ import type { SkillSlot, SkillVFXManager } from './skills';
 import type { ProceduralTexturePack } from './textures';
 import type { FantasyWorld } from './world';
 import type { CharacterClass } from './mapData';
+import type { ClassSlideVfxSystem } from './slideVfx';
+import { soundManager } from './soundManager';
 import type { GuildRole, NetworkPlayerState, RemotePlayerSummary } from '../shared/multiplayer';
+import type { MageVfxQuality } from './mageVfxShared';
+import { ElfLv35ArrowRainVfxPlayer } from './elfLv35ArrowRainVfx';
+import { ElfLv40VfxPlayer } from './elfLv40Vfx';
+import { StormPhoenixVfxPlayer } from './stormPhoenixVfx';
+import { MageLv35AbyssalVfxPlayer } from './mageLv35AbyssalVfx';
+import { MageLv40SpearVfxPlayer } from './mageLv40SpearVfx';
+import { MageLv50AstralVfxPlayer } from './mageLv50AstralVfx';
+import { KnightLv35CrossVfxPlayer } from './knightLv35CrossVfx';
+import { KnightLv40ThrownSwordVfxPlayer } from './knightLv40ThrownSwordVfx';
+import { KnightLv50LightningDanceVfxPlayer } from './knightLv50LightningDanceVfx';
+import { AssassinLv35VfxPlayer } from './assassinLv35Vfx';
+import { AssassinLv40VfxPlayer } from './assassinLv40Vfx';
+import { AssassinLv50VfxPlayer } from './assassinLv50Vfx';
+
+const HIGH_SKILL_VFX_IDS = new Set<string>([
+  'elf_bow_7',
+  'elf_bow_8',
+  'elf_bow_9',
+  'mage_orb_7',
+  'mage_orb_8',
+  'mage_orb_9',
+  'knight_ds_7',
+  'knight_ds_8',
+  'knight_ds_9',
+  'assassin_dagger_7',
+  'assassin_dagger_8',
+  'assassin_dagger_9',
+]);
+
+interface RemoteHighSkillVfxBundle {
+  elfLv35?: ElfLv35ArrowRainVfxPlayer;
+  elfLv40?: ElfLv40VfxPlayer;
+  stormPhoenix?: StormPhoenixVfxPlayer;
+  mageLv35?: MageLv35AbyssalVfxPlayer;
+  mageLv40?: MageLv40SpearVfxPlayer;
+  mageLv50?: MageLv50AstralVfxPlayer;
+  knightLv35?: KnightLv35CrossVfxPlayer;
+  knightLv40?: KnightLv40ThrownSwordVfxPlayer;
+  knightLv50?: KnightLv50LightningDanceVfxPlayer;
+  assassinLv35?: AssassinLv35VfxPlayer;
+  assassinLv40?: AssassinLv40VfxPlayer;
+  assassinLv50?: AssassinLv50VfxPlayer;
+}
 
 function shortestAngleDiff(from: number, to: number): number {
   let diff = (to - from + Math.PI) % (Math.PI * 2);
@@ -63,6 +108,7 @@ interface RemotePlayerEntry {
   nameBanner: ReturnType<typeof createBannerNameplateTexture>;
   nameSpriteMat: THREE.SpriteMaterial;
   lastUpdatedAt: number;
+  highSkillVfx?: RemoteHighSkillVfxBundle;
 }
 
 const _tmpVec = new THREE.Vector3();
@@ -95,7 +141,11 @@ export class RemotePlayerManager {
   private arrows?: ArrowProjectileManager;
   private skills?: SkillVFXManager;
   private world?: FantasyWorld;
+  private slideVfx?: ClassSlideVfxSystem;
   private getMonsters?: () => DemonMonster[];
+  private lastCameraPos = new THREE.Vector3();
+  private lastCameraRight = new THREE.Vector3(1, 0, 0);
+  private quality: MageVfxQuality = 'high';
   private entries = new Map<string, RemotePlayerEntry>();
 
   private hpBgGeo: THREE.PlaneGeometry;
@@ -110,6 +160,7 @@ export class RemotePlayerManager {
     skills?: SkillVFXManager,
     world?: FantasyWorld,
     getMonsters?: () => DemonMonster[],
+    quality: MageVfxQuality = 'high',
   ) {
     this.scene = scene;
     this.textures = textures;
@@ -117,10 +168,277 @@ export class RemotePlayerManager {
     this.skills = skills;
     this.world = world;
     this.getMonsters = getMonsters;
+    this.quality = quality;
     this.hpBgGeo = new THREE.PlaneGeometry(1.06, 0.11);
     this.hpFillGeo = new THREE.PlaneGeometry(0.98, 0.068);
     this.hpBgMat = new THREE.MeshBasicMaterial({ color: 0x090d16, side: THREE.DoubleSide });
     this.hpFillMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide });
+  }
+
+  public setQuality(quality: MageVfxQuality): void {
+    this.quality = quality;
+    for (const entry of this.entries.values()) {
+      const b = entry.highSkillVfx;
+      if (!b) continue;
+      b.elfLv35?.setQuality(quality);
+      b.elfLv40?.setQuality(quality);
+      b.stormPhoenix?.setQuality(quality);
+      b.mageLv35?.setQuality(quality);
+      b.mageLv40?.setQuality(quality);
+      b.mageLv50?.setQuality(quality);
+      b.knightLv35?.setQuality(quality);
+      b.knightLv40?.setQuality(quality);
+      b.knightLv50?.setQuality(quality);
+      b.assassinLv35?.setQuality(quality);
+      b.assassinLv40?.setQuality(quality);
+      b.assassinLv50?.setQuality(quality);
+    }
+  }
+
+  private disposeHighSkillVfx(entry: RemotePlayerEntry): void {
+    const b = entry.highSkillVfx;
+    if (!b) return;
+    b.elfLv35?.dispose();
+    b.elfLv40?.dispose();
+    b.stormPhoenix?.dispose();
+    b.mageLv35?.dispose();
+    b.mageLv40?.dispose();
+    b.mageLv50?.dispose();
+    b.knightLv35?.dispose();
+    b.knightLv40?.dispose();
+    b.knightLv50?.dispose();
+    b.assassinLv35?.dispose();
+    b.assassinLv40?.dispose();
+    b.assassinLv50?.dispose();
+    entry.highSkillVfx = undefined;
+    entry.char.group.visible = true;
+    entry.char.setRightSwordHiddenForSkill(false);
+  }
+
+  private cancelHighSkillVfx(entry: RemotePlayerEntry): void {
+    const b = entry.highSkillVfx;
+    if (!b) return;
+    b.knightLv35?.cancelAll();
+    b.knightLv40?.cancelAll();
+    b.knightLv50?.cancelAll();
+    b.assassinLv35?.cancelAll();
+    b.assassinLv40?.cancelAll();
+    b.assassinLv50?.cancelAll();
+    if (b.elfLv35) {
+      b.elfLv35.dispose();
+      b.elfLv35 = undefined;
+    }
+    if (b.elfLv40) {
+      b.elfLv40.dispose();
+      b.elfLv40 = undefined;
+    }
+    if (b.stormPhoenix) {
+      b.stormPhoenix.dispose();
+      b.stormPhoenix = undefined;
+    }
+    if (b.mageLv35) {
+      b.mageLv35.dispose();
+      b.mageLv35 = undefined;
+    }
+    if (b.mageLv40) {
+      b.mageLv40.dispose();
+      b.mageLv40 = undefined;
+    }
+    if (b.mageLv50) {
+      b.mageLv50.dispose();
+      b.mageLv50 = undefined;
+    }
+    entry.char.group.visible = true;
+    entry.char.setRightSwordHiddenForSkill(false);
+  }
+
+  private playRemoteHighSkillVfx(entry: RemotePlayerEntry, skillId: string, aimYaw: number): void {
+    if (!entry.highSkillVfx) entry.highSkillVfx = {};
+    const b = entry.highSkillVfx;
+    const pos = entry.char.group.position;
+    const baseGy = this.world ? this.world.surfaceHeightAt(pos.x, pos.z, pos.y + 1.5) : pos.y;
+    const getGroundY = (x: number, z: number, refY?: number) =>
+      this.world ? this.world.surfaceHeightAt(x, z, refY ?? pos.y + 1.5) : baseGy;
+    const getLeftHandWorldPos = (out: THREE.Vector3) => entry.char.getLeftHandWorldPos(out);
+    const getRightHandWorldPos = (out: THREE.Vector3) => entry.char.getRightHandWorldPos(out);
+
+    const defaultForward = skillId.startsWith('elf_') || skillId === 'mage_orb_8' || skillId === 'mage_orb_9' ? 8.5 : 4.5;
+    const targetArea = this.resolveSkillTargetCenter(entry, defaultForward, _s4).clone();
+    targetArea.y = getGroundY(targetArea.x, targetArea.z, targetArea.y + 1.5);
+    const trackedTarget = entry.hasTargetCenter ? { position: targetArea.clone() } : null;
+    const targets = trackedTarget ? [trackedTarget] : [];
+
+    if (skillId === 'elf_bow_7') {
+      if (!b.elfLv35) b.elfLv35 = new ElfLv35ArrowRainVfxPlayer(this.scene, this.quality);
+      b.elfLv35.setQuality(this.quality);
+      b.elfLv35.playArrowRainSkill({
+        origin: pos.clone(),
+        targetArea,
+        aimYaw,
+        groundY: baseGy,
+        targets,
+        getWeaponWorldPos: getLeftHandWorldPos,
+      });
+    } else if (skillId === 'elf_bow_8') {
+      if (!b.elfLv40) b.elfLv40 = new ElfLv40VfxPlayer(this.scene, this.quality);
+      b.elfLv40.setQuality(this.quality);
+      b.elfLv40.playElfLv40Skill({
+        caster: pos.clone(),
+        aimYaw,
+        groundY: baseGy,
+        impactTarget: targetArea,
+        targets,
+        getWeaponWorldPos: getLeftHandWorldPos,
+      });
+    } else if (skillId === 'elf_bow_9') {
+      if (!b.stormPhoenix) b.stormPhoenix = new StormPhoenixVfxPlayer(this.scene, this.quality);
+      b.stormPhoenix.setQuality(this.quality);
+      b.stormPhoenix.playStormPhoenixVFX({
+        origin: pos.clone(),
+        aimYaw,
+        groundY: baseGy,
+        impactTarget: targetArea,
+        targets,
+      });
+    } else if (skillId === 'mage_orb_7') {
+      if (!b.mageLv35) b.mageLv35 = new MageLv35AbyssalVfxPlayer(this.scene, this.quality);
+      b.mageLv35.setQuality(this.quality);
+      b.mageLv35.playMageLv35Skill({
+        caster: pos,
+        aimYaw,
+        groundY: baseGy,
+        getGroundY,
+        getOrbWorldPos: getRightHandWorldPos,
+      });
+    } else if (skillId === 'mage_orb_8') {
+      if (!b.mageLv40) b.mageLv40 = new MageLv40SpearVfxPlayer(this.scene, this.quality);
+      b.mageLv40.setQuality(this.quality);
+      b.mageLv40.playMageLv40Skill({
+        caster: pos,
+        aimYaw,
+        groundY: baseGy,
+        targetArea,
+        trackedTarget,
+        getGroundY,
+        getOrbWorldPos: getRightHandWorldPos,
+      });
+    } else if (skillId === 'mage_orb_9') {
+      if (!b.mageLv50) b.mageLv50 = new MageLv50AstralVfxPlayer(this.scene, this.quality);
+      b.mageLv50.setQuality(this.quality);
+      b.mageLv50.playMageLv50Skill({
+        caster: pos.clone(),
+        aimYaw,
+        groundY: baseGy,
+        targetArea,
+        trackedTarget,
+        getGroundY,
+        onMotion: (mState) => {
+          entry.char.group.visible = !mState.isInvisibleWarp;
+        },
+        onComplete: () => {
+          entry.char.group.visible = true;
+        },
+      });
+    } else if (skillId === 'knight_ds_7') {
+      b.knightLv35?.cancelAll();
+      b.knightLv40?.cancelAll();
+      b.knightLv50?.cancelAll();
+      if (!b.knightLv35) b.knightLv35 = new KnightLv35CrossVfxPlayer(this.scene, this.quality);
+      b.knightLv35.setQuality(this.quality);
+      b.knightLv35.playKnightSkill35({
+        caster: pos,
+        targets,
+        trackedTarget,
+        aimYaw,
+        groundY: baseGy,
+        getGroundY,
+        getLeftHandWorldPos,
+        getRightHandWorldPos,
+      });
+    } else if (skillId === 'knight_ds_8') {
+      b.knightLv35?.cancelAll();
+      b.knightLv40?.cancelAll();
+      b.knightLv50?.cancelAll();
+      if (!b.knightLv40) b.knightLv40 = new KnightLv40ThrownSwordVfxPlayer(this.scene, this.quality);
+      b.knightLv40.setQuality(this.quality);
+      b.knightLv40.playKnightSkill40({
+        caster: pos,
+        target: trackedTarget,
+        targetArea,
+        trackedTarget,
+        aimYaw,
+        groundY: baseGy,
+        getGroundY,
+        getLeftHandWorldPos,
+        getRightHandWorldPos,
+        onRightSwordHidden: (hidden) => {
+          entry.char.setRightSwordHiddenForSkill(hidden);
+        },
+        onComplete: () => {
+          entry.char.setRightSwordHiddenForSkill(false);
+        },
+      });
+    } else if (skillId === 'knight_ds_9') {
+      b.knightLv35?.cancelAll();
+      b.knightLv40?.cancelAll();
+      b.knightLv50?.cancelAll();
+      if (!b.knightLv50) b.knightLv50 = new KnightLv50LightningDanceVfxPlayer(this.scene, this.quality);
+      b.knightLv50.setQuality(this.quality);
+      b.knightLv50.playKnightSkill50({
+        caster: pos.clone(),
+        targets,
+        trackedTarget,
+        aimYaw,
+        groundY: baseGy,
+        getGroundY,
+        getLeftHandWorldPos,
+        getRightHandWorldPos,
+      });
+    } else if (skillId === 'assassin_dagger_7') {
+      b.assassinLv35?.cancelAll();
+      b.assassinLv40?.cancelAll();
+      b.assassinLv50?.cancelAll();
+      if (!b.assassinLv35) b.assassinLv35 = new AssassinLv35VfxPlayer(this.scene, this.quality);
+      b.assassinLv35.setQuality(this.quality);
+      b.assassinLv35.playAssassinSkill35({
+        caster: pos,
+        targets,
+        trackedTarget,
+        aimYaw,
+        groundY: baseGy,
+        getGroundY,
+        getLeftHandWorldPos,
+        getRightHandWorldPos,
+      });
+    } else if (skillId === 'assassin_dagger_8') {
+      b.assassinLv35?.cancelAll();
+      b.assassinLv40?.cancelAll();
+      b.assassinLv50?.cancelAll();
+      if (!b.assassinLv40) b.assassinLv40 = new AssassinLv40VfxPlayer(this.scene, this.quality);
+      b.assassinLv40.setQuality(this.quality);
+      b.assassinLv40.playAssassinSkill40({
+        caster: pos,
+        target: trackedTarget,
+        targets,
+        aimYaw,
+        groundY: baseGy,
+        getGroundY,
+      });
+    } else if (skillId === 'assassin_dagger_9') {
+      b.assassinLv35?.cancelAll();
+      b.assassinLv40?.cancelAll();
+      b.assassinLv50?.cancelAll();
+      if (!b.assassinLv50) b.assassinLv50 = new AssassinLv50VfxPlayer(this.scene, this.quality);
+      b.assassinLv50.setQuality(this.quality);
+      b.assassinLv50.playAssassinSkill50({
+        caster: pos,
+        targets,
+        trackedTarget,
+        aimYaw,
+        groundY: baseGy,
+        getGroundY,
+      });
+    }
   }
 
   private pickHitsScratch: THREE.Intersection[] = [];
@@ -132,16 +450,18 @@ export class RemotePlayerManager {
     skills: SkillVFXManager,
     world: FantasyWorld,
     getMonsters: () => DemonMonster[],
+    slideVfx?: ClassSlideVfxSystem,
   ): void {
     this.arrows = arrows;
     this.skills = skills;
     this.world = world;
     this.getMonsters = getMonsters;
+    this.slideVfx = slideVfx;
   }
 
   private buildGearSig(p: NetworkPlayerState): string {
     const g = p.equippedGear;
-    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}_${g.dagger}`;
+    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}_${g.dagger}`;
   }
 
   public getPlayerPosition(playerId: string, out: THREE.Vector3): boolean {
@@ -149,6 +469,14 @@ export class RemotePlayerManager {
     if (!entry) return false;
     out.copy(entry.char.group.position);
     return true;
+  }
+
+  public showChatBubble(playerId: string, text: string, durationSec = 5, isGm = false): void {
+    const entry = this.entries.get(playerId);
+    if (!entry) return;
+    const guildLift = entry.guildName?.trim() ? 0.1 : 0;
+    const gmLift = entry.isGm ? 0.24 : 0;
+    entry.char.showChatBubble(text, durationSec, isGm, 0.16 + guildLift + gmLift);
   }
 
   private entryToSummary(e: RemotePlayerEntry): RemotePlayerSummary {
@@ -300,7 +628,11 @@ export class RemotePlayerManager {
         char.applyEquippedGear(p.equippedGear, p.armorEquipped);
         char.setWeaponMode(p.weaponMode);
         char.syncTransformState(p.isTransformed);
-        char.setUpgradeVisualTiers(p.weaponUpgradeTier ?? 0, p.armorButterflyTier ?? 0);
+        char.setUpgradeVisualTiers(
+          p.weaponUpgradeTier ?? 0,
+          p.armorButterflyTier ?? 0,
+          p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0,
+        );
         if (p.isDead) {
           char.triggerDeath();
         }
@@ -321,8 +653,10 @@ export class RemotePlayerManager {
           map: nameBanner.texture,
           transparent: true,
           depthWrite: false,
+          toneMapped: false,
         });
         const nameSprite = new THREE.Sprite(nameSpriteMat);
+        nameSprite.renderOrder = 24;
         if (isGm) {
           const baseH = p.level >= 50 ? 0.56 : 0.48;
           const basePxH = p.level >= 50 ? 132 : 118;
@@ -412,7 +746,11 @@ export class RemotePlayerManager {
           if (entry.char.transformed !== p.isTransformed && !entry.char.isTransforming()) {
             entry.char.syncTransformState(p.isTransformed);
           }
-          entry.char.setUpgradeVisualTiers(p.weaponUpgradeTier ?? 0, p.armorButterflyTier ?? 0);
+          entry.char.setUpgradeVisualTiers(
+            p.weaponUpgradeTier ?? 0,
+            p.armorButterflyTier ?? 0,
+            p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0,
+          );
         }
 
         const nextIsGm = Boolean(p.isGm);
@@ -450,6 +788,7 @@ export class RemotePlayerManager {
 
         if (p.isDead && !entry.isDead) {
           entry.isDead = true;
+          this.cancelHighSkillVfx(entry);
           entry.char.triggerDeath();
         } else if (!p.isDead && entry.isDead) {
           entry.isDead = false;
@@ -473,6 +812,7 @@ export class RemotePlayerManager {
   public removePlayer(playerId: string): void {
     const entry = this.entries.get(playerId);
     if (!entry) return;
+    this.disposeHighSkillVfx(entry);
     this.scene.remove(entry.char.group);
     entry.char.dispose();
     entry.nameBanner.dispose();
@@ -516,10 +856,31 @@ export class RemotePlayerManager {
       );
     } else if (ev.action === 'slide') {
       entry.char.forceTriggerSlide();
-      entry.slideSparkTimer = 0.05;
       const backDir = _s1.set(-Math.sin(entry.targetYaw), 0.28, -Math.cos(entry.targetYaw)).normalize();
-      _s2.set(pos.x, pos.y + 0.14, pos.z);
-      this.world?.spawnPunchSparks(_s2, backDir, 14, 0xd9f99d);
+      if (entry.char.characterClass === 'mage') {
+        entry.slideSparkTimer = 999;
+        this.slideVfx?.spawnBurst('mage', pos, entry.targetYaw);
+        _s2.set(pos.x, pos.y + 0.98, pos.z);
+        this.world?.spawnPunchSparks(_s2, backDir, 10, 0xd8b4fe);
+        const dxS = pos.x - this.lastCameraPos.x;
+        const dzS = pos.z - this.lastCameraPos.z;
+        const distS = Math.hypot(dxS, dzS);
+        if (distS < 32) {
+          const atten = distS <= 6 ? 1 : Math.max(0.05, 1 - (distS - 6) / 26);
+          const pan =
+            distS > 0.25
+              ? Math.max(
+                  -0.9,
+                  Math.min(0.9, (dxS * this.lastCameraRight.x + dzS * this.lastCameraRight.z) / Math.max(6, distS)),
+                )
+              : 0;
+          soundManager.playMageBlinkVanishSfx(pan, atten * 0.72);
+        }
+      } else {
+        entry.slideSparkTimer = 0.05;
+        _s2.set(pos.x, pos.y + 0.14, pos.z);
+        this.world?.spawnPunchSparks(_s2, backDir, 14, 0xd9f99d);
+      }
     } else if (ev.action === 'jump') {
       entry.char.clearJumpCrouch();
       entry.vy = Math.max(entry.vy, 9.5);
@@ -552,6 +913,9 @@ export class RemotePlayerManager {
       entry.char.group.rotation.y = entry.aimYaw;
       entry.targetYaw = entry.aimYaw;
       entry.char.triggerSkillById(ev.skillId, { bypassCooldown: true, forceStart: true });
+      if (HIGH_SKILL_VFX_IDS.has(ev.skillId)) {
+        this.playRemoteHighSkillVfx(entry, ev.skillId, entry.aimYaw);
+      }
     } else if (
       ev.action === 'skill' &&
       typeof ev.skillSlot === 'number' &&
@@ -713,6 +1077,25 @@ export class RemotePlayerManager {
     const monsters = this.getMonsters?.() ?? [];
     const getLeftHandPos = (out: THREE.Vector3) => entry.char.getLeftHandWorldPos(out);
     const getRightHandPos = (out: THREE.Vector3) => entry.char.getRightHandWorldPos(out);
+
+    if (ev.beat === 'buff_cast' || (ev.skillId && ev.skillId.includes('_buff_'))) {
+      const hex = ev.skillId?.startsWith('elf_')
+        ? 0x34d399
+        : ev.skillId?.startsWith('mage_')
+          ? 0xc084fc
+          : ev.skillId?.startsWith('assassin_')
+            ? 0xfb7185
+            : 0xfacc15;
+      this.world.spawnPunchSparks(_s3.set(pos.x, pos.y + 1.15, pos.z), _up, 18, hex);
+      this.world.spawnSlamShockwave(_s3.set(pos.x, pos.y + 0.14, pos.z), hex);
+      return;
+    }
+
+    // High-level Lv.35/40/50 signature skills render via the exact same dedicated 3D VFX players.
+    // Skip legacy generic fallback beats so every player sees identical skill effects.
+    if (ev.skillId && HIGH_SKILL_VFX_IDS.has(ev.skillId)) {
+      return;
+    }
 
     if (ev.skillId && ev.skillId.startsWith('knight_ds_')) {
       const hitPos = _s3.copy(chestOrigin).addScaledVector(facing, 1.85);
@@ -1175,9 +1558,20 @@ export class RemotePlayerManager {
 
   public update(
     dt: number,
-    cameraPos: THREE.Vector3,
+    cameraOrPos: THREE.Camera | THREE.Vector3,
     getSurfaceHeight: (x: number, z: number, curY?: number) => number,
   ): void {
+    const camera = cameraOrPos instanceof THREE.Camera ? cameraOrPos : null;
+    const cameraPos = camera ? camera.position : (cameraOrPos as THREE.Vector3);
+    this.lastCameraPos.copy(cameraPos);
+    if (camera) {
+      camera.getWorldDirection(_tmpVec);
+      const lenSq = _tmpVec.x * _tmpVec.x + _tmpVec.z * _tmpVec.z;
+      if (lenSq > 1e-6) {
+        const invLen = 1 / Math.sqrt(lenSq);
+        this.lastCameraRight.set(-_tmpVec.z * invLen, 0, _tmpVec.x * invLen);
+      }
+    }
     for (const entry of this.entries.values()) {
       const pos = entry.char.group.position;
       const dx = entry.targetPos.x - pos.x;
@@ -1224,7 +1618,7 @@ export class RemotePlayerManager {
 
       const speed = Math.hypot(entry.vx, entry.vz);
       const moveIntensity = THREE.MathUtils.clamp(speed / 7.4, 0, 1);
-      const isRunning = speed > 4.2;
+      const isRunning = speed > 0.35;
 
       entry.char.update(
         dt,
@@ -1233,6 +1627,22 @@ export class RemotePlayerManager {
         (impact) => this.handleRemoteAttackImpact(entry, impact),
         (skillEv) => this.handleRemoteSkillEvent(entry, skillEv),
       );
+
+      if (entry.highSkillVfx) {
+        const b = entry.highSkillVfx;
+        b.elfLv35?.update(dt, camera ?? undefined);
+        b.elfLv40?.update(dt, camera ?? undefined);
+        b.stormPhoenix?.update(dt, camera ?? undefined);
+        b.mageLv35?.update(dt, camera ?? undefined);
+        b.mageLv40?.update(dt, camera ?? undefined);
+        b.mageLv50?.update(dt, camera ?? undefined);
+        b.knightLv35?.update(dt, camera ?? undefined);
+        b.knightLv40?.update(dt, camera ?? undefined);
+        b.knightLv50?.update(dt, camera ?? undefined);
+        b.assassinLv35?.update(dt, camera);
+        b.assassinLv40?.update(dt, camera);
+        b.assassinLv50?.update(dt, camera);
+      }
 
       if (entry.char.consumeTransformBurstEvent()) {
         const isMage = entry.char.characterClass === 'mage';

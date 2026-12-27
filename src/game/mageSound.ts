@@ -12,7 +12,8 @@ export type MageSoundKey =
   | 'mage_skill_lv40_sovereign_aegis_burst'
   | 'mage_skill_lv50_astral_apocalypse'
   | 'mage_transform_enter'
-  | 'mage_orb_pulse';
+  | 'mage_orb_pulse'
+  | 'mage_blink_vanish';
 
 const COOLDOWN_MS: Record<MageSoundKey, number> = {
   mage_basic_attack: 95,
@@ -27,6 +28,7 @@ const COOLDOWN_MS: Record<MageSoundKey, number> = {
   mage_skill_lv50_astral_apocalypse: 220,
   mage_transform_enter: 280,
   mage_orb_pulse: 140,
+  mage_blink_vanish: 200,
 };
 
 const lastPlayedAt = new Map<MageSoundKey, number>();
@@ -210,6 +212,9 @@ export function playMageSound(key: MageSoundKey, volumeScale = 1.0): boolean {
         bypassCategoryCooldown: true,
       });
       return true;
+
+    case 'mage_blink_vanish':
+      return soundManager.playMageBlinkVanishSfx(0, Math.min(1.05, 0.92 * vol));
   }
 }
 

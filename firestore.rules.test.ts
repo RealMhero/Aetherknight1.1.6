@@ -184,7 +184,7 @@ export const DIRTY_DOZEN_SECURITY_CASES: readonly DirtyDozenCase[] = [
     expected: 'PERMISSION_DENIED',
     auth: { uid: 'member_uid', email: 'member@example.com', email_verified: true },
     payload: {
-      gold: 999999999,
+      gold: 1500000000,
       hpPotions: -5,
       updatedAt: 'REQUEST_TIME',
     },
@@ -222,6 +222,44 @@ export const DIRTY_DOZEN_SECURITY_CASES: readonly DirtyDozenCase[] = [
       createdAt: 'REQUEST_TIME',
     },
   },
+  {
+    id: 16,
+    name: 'Arbitrary serverStats totalAccounts inflation by existing user',
+    collectionPath: 'serverStats/global',
+    operation: 'update',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'existing_uid', email: 'member@example.com', email_verified: true },
+    payload: {
+      statId: 'global',
+      serverStatus: 'ONLINE',
+      onlinePlayers: 0,
+      totalAccounts: 999999,
+      patchVersion: 'v2.8',
+      updatedAt: 'REQUEST_TIME',
+    },
+  },
+  {
+    id: 17,
+    name: 'Leaderboard GM flag or mismatched entryId spoofing',
+    collectionPath: 'leaderboard/victim_uid_slot_1',
+    operation: 'create',
+    expected: 'PERMISSION_DENIED',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    payload: {
+      entryId: 'victim_uid_slot_1',
+      ownerUid: 'attacker_uid',
+      slotId: 'slot_1',
+      displayName: 'FakeGM',
+      characterClass: 'knight',
+      level: 70,
+      combatPower: 999999,
+      bossesSlain: 0,
+      monstersSlain: 0,
+      guildName: '',
+      isGm: true,
+      updatedAt: 'REQUEST_TIME',
+    },
+  },
 ];
 
 export const VALID_MEMBER_FLOW_CASES = [
@@ -249,5 +287,16 @@ export const VALID_MEMBER_FLOW_CASES = [
     operation: 'create' as const,
     expected: 'ALLOW' as const,
   },
+  {
+    name: 'Public visitor reads serverStats/global and lists leaderboard entries',
+    collectionPath: 'serverStats/global',
+    operation: 'get' as const,
+    expected: 'ALLOW' as const,
+  },
+  {
+    name: 'Signed-in member writes own non-GM leaderboard entry matching {uid}_{slotId}',
+    collectionPath: 'leaderboard/new_member_uid_slot_1',
+    operation: 'create' as const,
+    expected: 'ALLOW' as const,
+  },
 ];
-

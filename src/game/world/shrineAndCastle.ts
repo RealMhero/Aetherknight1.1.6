@@ -30,7 +30,7 @@ export function buildShrineAndCastle(
       map: textures.castleStoneColor,
       bumpMap: textures.castleStoneBump,
       bumpScale: 0.25,
-      color: biome === 'demon_cave' ? 0x5c363a : biome === 'ghost_wasteland' ? 0x5e5775 : 0xa4b0ac,
+      color: biome === 'demon_cave' ? 0x5c363a : biome === 'ghost_wasteland' ? 0x8d85a6 : 0xa4b0ac,
       roughness: 0.85,
       metalness: 0.06,
     }),
@@ -54,13 +54,13 @@ export function buildShrineAndCastle(
       }),
     );
 
-    const dais1 = new THREE.Mesh(track(new THREE.CylinderGeometry(5.6, 6.2, 0.45, 24)), stoneMat);
+    const dais1 = new THREE.Mesh(track(new THREE.CylinderGeometry(5.6, 6.2, 0.45, 16)), stoneMat);
     dais1.position.y = 0.22;
     dais1.receiveShadow = true;
     shrineGroup.add(dais1);
     platforms.push({ kind: 'cylinder', x: shrineX, z: shrineZ, radius: 5.85, topY: shrineY + 0.445 });
 
-    const dais2 = new THREE.Mesh(track(new THREE.CylinderGeometry(4.1, 4.5, 0.4, 24)), stoneMat);
+    const dais2 = new THREE.Mesh(track(new THREE.CylinderGeometry(4.1, 4.5, 0.4, 16)), stoneMat);
     dais2.position.y = 0.62;
     dais2.receiveShadow = true;
     shrineGroup.add(dais2);
@@ -88,12 +88,15 @@ export function buildShrineAndCastle(
       });
     }
 
-    const terraceSites: Array<{ x: number; z: number; yaw: number; tiers: number }> = [
-      { x: 10.5, z: -15.5, yaw: -0.45, tiers: 3 },
-      { x: -11.5, z: -17.5, yaw: 0.52, tiers: 3 },
-      { x: 15.0, z: 10.5, yaw: -1.1, tiers: 2 },
-      { x: -15.5, z: 9.0, yaw: 1.2, tiers: 2 },
-    ];
+    const terraceSites: Array<{ x: number; z: number; yaw: number; tiers: number }> =
+      biome === 'heaven_forest'
+        ? []
+        : [
+            { x: 10.5, z: -15.5, yaw: -0.45, tiers: 3 },
+            { x: -11.5, z: -17.5, yaw: 0.52, tiers: 3 },
+            { x: 15.0, z: 10.5, yaw: -1.1, tiers: 2 },
+            { x: -15.5, z: 9.0, yaw: 1.2, tiers: 2 },
+          ];
     for (const site of terraceSites) {
       const baseY = groundHeightAt(site.x, site.z, biome);
       const cosY = Math.cos(site.yaw);
@@ -141,7 +144,7 @@ export function buildShrineAndCastle(
       }
     }
 
-    const runeRing = new THREE.Mesh(track(new THREE.RingGeometry(2.6, 2.85, 32)), runeGlowMat);
+    const runeRing = new THREE.Mesh(track(new THREE.RingGeometry(2.6, 2.85, 20)), runeGlowMat);
     runeRing.rotation.x = -Math.PI / 2;
     runeRing.position.y = 0.835;
     shrineGroup.add(runeRing);
@@ -174,7 +177,9 @@ export function buildShrineAndCastle(
   let coreCrystal: THREE.Mesh | null = null;
   const orbitRocks: Array<{ mesh: THREE.Mesh; radius: number; speed: number; phase: number; yOff: number }> = [];
 
-  if (showShrineAndCastle) {
+  // Floating Sky Castle replaced in heaven_forest by monumental Snow-Capped Celestial Mountain Range (heavenForestValley.ts)
+  const showFloatingCastle = showShrineAndCastle && biome !== 'heaven_forest';
+  if (showFloatingCastle) {
     castleRoot = new THREE.Group();
     castleBasePos = new THREE.Vector3(mapData.castlePos.x, mapData.castlePos.y, mapData.castlePos.z);
     castleRoot.position.copy(castleBasePos);
@@ -258,8 +263,8 @@ export function buildShrineAndCastle(
     islandGrass.position.y = 0.5;
     castleRoot.add(islandGrass);
 
-    coreCrystal = new THREE.Mesh(track(new THREE.OctahedronGeometry(4.2, 0)), manaCoreMat);
-    coreCrystal.scale.set(0.85, 1.8, 0.85);
+    coreCrystal = new THREE.Mesh(track(new THREE.SphereGeometry(3.4, 10, 8)), manaCoreMat);
+    coreCrystal.scale.set(0.9, 1.65, 0.9);
     coreCrystal.position.y = -27.5;
     castleRoot.add(coreCrystal);
 
@@ -302,7 +307,8 @@ export function buildShrineAndCastle(
     centralRoof.position.y = 37.2;
     castleRoot.add(centralRoof);
 
-    const spireFinial = new THREE.Mesh(track(new THREE.OctahedronGeometry(1.1, 0)), castleGoldMat);
+    const spireFinial = new THREE.Mesh(track(new THREE.SphereGeometry(1.05, 8, 6)), castleGoldMat);
+    spireFinial.scale.set(0.85, 1.35, 0.85);
     spireFinial.position.y = 43.2;
     castleRoot.add(spireFinial);
 
@@ -353,17 +359,26 @@ export function buildShrineAndCastle(
     skyBridge.rotation.y = -0.22;
     castleRoot.add(skyBridge);
 
-    haloRing1 = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 0.24, 8, 24)), castleGoldMat);
+    haloRing1 = new THREE.Mesh(track(new THREE.TorusGeometry(9.2, 0.24, 6, 16)), castleGoldMat);
     haloRing1.position.y = 29;
     haloRing1.rotation.x = Math.PI * 0.42;
     castleRoot.add(haloRing1);
 
-    haloRing2 = new THREE.Mesh(track(new THREE.TorusGeometry(6.5, 0.18, 8, 20)), manaCoreMat);
+    haloRing2 = new THREE.Mesh(track(new THREE.TorusGeometry(6.5, 0.18, 6, 16)), manaCoreMat);
     haloRing2.position.y = 33;
     haloRing2.rotation.x = -Math.PI * 0.36;
     castleRoot.add(haloRing2);
 
-    const orbitRockGeo = track(new THREE.DodecahedronGeometry(1.4, 0));
+    const orbitRockGeo = track(new THREE.IcosahedronGeometry(1.4, 1));
+    const oPos = orbitRockGeo.attributes.position;
+    for (let i = 0; i < oPos.count; i++) {
+      const vx = oPos.getX(i);
+      const vy = oPos.getY(i);
+      const vz = oPos.getZ(i);
+      const w = 0.88 + Math.sin(vx * 2.1 + vz * 1.9) * 0.14;
+      oPos.setXYZ(i, vx * w, vy * w * 0.78, vz * w);
+    }
+    orbitRockGeo.computeVertexNormals();
     for (let i = 0; i < 4; i++) {
       const m = new THREE.Mesh(orbitRockGeo, castleIslandRockMat);
       m.scale.setScalar(0.75 + (i % 2) * 0.45);

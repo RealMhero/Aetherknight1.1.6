@@ -379,13 +379,14 @@ export function paintBannerNameplateCanvas(
     ctx.miterLimit = 2;
 
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
-    ctx.shadowBlur = 5;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+    ctx.shadowBlur = 1.5;
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 2;
-    ctx.lineWidth = 6;
-    ctx.strokeStyle = 'rgba(4, 8, 18, 0.95)';
+    ctx.shadowOffsetY = 1.5;
+    ctx.lineWidth = 6.5;
+    ctx.strokeStyle = 'rgba(4, 8, 18, 0.98)';
     ctx.strokeText(options.text, centerX, textY, maxTextW);
+    ctx.shadowBlur = 0;
     ctx.fillStyle = options.textColorHex ?? '#ffffff';
     ctx.fillText(options.text, centerX, textY, maxTextW);
     ctx.restore();
@@ -432,11 +433,11 @@ export function paintBannerNameplateCanvas(
       const guildLabel = `[${guildText}]`;
       const guildY = guildReserve * 0.48;
       const guildMaxW = Math.max(48, w - 16);
-      ctx.shadowColor = 'rgba(255, 255, 255, 0.85)';
-      ctx.shadowBlur = 4;
-      ctx.shadowOffsetY = 0;
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = 'rgba(236, 253, 245, 0.94)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.4)';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 1;
+      ctx.lineWidth = 4.5;
+      ctx.strokeStyle = 'rgba(236, 253, 245, 0.98)';
       ctx.strokeText(guildLabel, centerX, guildY, guildMaxW);
       ctx.fillStyle = '#14532d';
       ctx.fillText(guildLabel, centerX, guildY, guildMaxW);
@@ -457,12 +458,13 @@ export function paintBannerNameplateCanvas(
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
     ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
-    ctx.shadowBlur = 4;
+    ctx.shadowBlur = 1.5;
     ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 2;
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = 'rgba(4, 8, 18, 0.96)';
+    ctx.shadowOffsetY = 1.5;
+    ctx.lineWidth = 5.5;
+    ctx.strokeStyle = 'rgba(4, 8, 18, 0.98)';
     ctx.strokeText(displayText, centerX, textY, maxTextW);
+    ctx.shadowBlur = 0;
     ctx.fillStyle = '#ffffff';
     ctx.fillText(displayText, centerX, textY, maxTextW);
     ctx.restore();
@@ -514,11 +516,11 @@ export function paintBannerNameplateCanvas(
     const guildLabel = `[${guildText}]`;
     const guildY = guildReserve * 0.48;
     const guildMaxW = Math.max(48, w - 16);
-    ctx.shadowColor = 'rgba(255, 255, 255, 0.85)';
-    ctx.shadowBlur = 4;
-    ctx.shadowOffsetY = 0;
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = 'rgba(236, 253, 245, 0.94)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetY = 1;
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = 'rgba(236, 253, 245, 0.98)';
     ctx.strokeText(guildLabel, w * 0.5, guildY, guildMaxW);
     ctx.fillStyle = '#14532d';
     ctx.fillText(guildLabel, w * 0.5, guildY, guildMaxW);
@@ -532,9 +534,9 @@ export function paintBannerNameplateCanvas(
   if (bannerLoadSucceeded && cachedBannerImg) {
     ctx.save();
     if (isGm) {
-      ctx.shadowColor = 'rgba(239, 68, 68, 0.92)';
-      ctx.shadowBlur = 12;
-      ctx.filter = 'saturate(1.22) contrast(1.06)';
+      ctx.shadowColor = 'rgba(239, 68, 68, 0.72)';
+      ctx.shadowBlur = 4;
+      ctx.filter = 'saturate(1.18) contrast(1.08)';
     } else if (options.variant === 'boss') {
       ctx.filter = 'hue-rotate(-18deg) saturate(1.28) brightness(1.04)';
     } else if (options.variant === 'portal') {
@@ -611,13 +613,13 @@ export function paintBannerNameplateCanvas(
 
   ctx.save();
   if (isGm) {
-    ctx.shadowColor = 'rgba(239, 68, 68, 0.95)';
-    ctx.shadowBlur = 8;
-    ctx.shadowOffsetY = 0;
+    ctx.shadowColor = 'rgba(69, 10, 10, 0.85)';
+    ctx.shadowBlur = 2;
+    ctx.shadowOffsetY = 1;
   } else {
     ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
-    ctx.shadowBlur = 5;
-    ctx.shadowOffsetY = 2;
+    ctx.shadowBlur = 1.5;
+    ctx.shadowOffsetY = 1.5;
   }
 
   ctx.font = `800 ${isMax ? 28 : 26}px "Noto Sans Thai", "Cinzel", sans-serif`;
@@ -715,10 +717,10 @@ export function createBannerNameplateTexture(
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.generateMipmaps = true;
-  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
-  texture.anisotropy = 8;
+  texture.anisotropy = 1;
 
   const entry: RedrawEntry = { texture, options: currentOptions };
   activeTextures.add(entry);

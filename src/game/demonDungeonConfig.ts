@@ -14,10 +14,10 @@ export const DEMON_DUNGEON_MONSTERS_PER_WAVE = 5;
 /** Exact coordinates in demon_cave_v1 where the Dungeon Entrance Portal stands (directly behind the boss at 0, -32) and where players return. */
 export const DEMON_DUNGEON_ENTRANCE_IN_CAVE = {
   portalX: 0,
-  portalZ: -44,
+  portalZ: -62,
   portalRotY: 0,
   returnSpawnX: 0,
-  returnSpawnZ: -39.5,
+  returnSpawnZ: -55.5,
   returnSpawnYaw: 0,
 } as const;
 

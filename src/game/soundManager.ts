@@ -876,15 +876,23 @@ export function getMonsterDeathSfxKey(kind: MonsterKind | undefined, isBoss: boo
       case 'lv50_red_giant_boss':
         return 'death_boss_demon';
       case 'lv60_pharaoh_boss':
+      case 'lv100_summit_raid_boss':
         return 'death_boss_king';
+      case 'lv90_ice_titan_boss':
+        return 'death_boss_demon';
       default:
         return 'death_boss_demon';
     }
   }
   switch (kind) {
     case 'lv3_deer':
+    case 'lv5_fierce_deer':
     case 'lv6_wolf':
+    case 'lv9_alpha_wolf':
     case 'lv11_bear':
+    case 'lv15_black_bear':
+    case 'lv72_frost_wolf':
+    case 'lv78_ice_bear':
       return 'death_monster_groan';
     case 'lv23_spider':
     case 'lv26_serpent':
@@ -894,6 +902,7 @@ export function getMonsterDeathSfxKey(kind: MonsterKind | undefined, isBoss: boo
     case 'lv44_spirit':
     case 'lv51_pharaoh_guard':
     case 'lv54_pharaoh_warden':
+    case 'lv84_frost_knight':
       return 'death_undead';
     default:
       return 'death_demon';
@@ -936,6 +945,8 @@ export class SoundManager {
   private activeVocalSource: AudioBufferSourceNode | null = null;
   private lastVocalAt: Record<'short' | 'fierce', number> = { short: 0, fierce: 0 };
   private scheduledTimers = new Set<number>();
+  private vanishNoiseBuffer: AudioBuffer | null = null;
+  private lastMageBlinkAt = 0;
 
   private activeBgm: ActiveBgmTrack | null = null;
   private pendingBgm: { key: BgmKey; volume: number } | null = null;
@@ -2403,6 +2414,165 @@ export class SoundManager {
           }
         };
       });
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public playMageBlinkVanishSfx(pan = 0, atten = 1): boolean {
+    if (this._muted || this._sfxMuted || this._masterVolume <= 0.001 || this._sfxVolume <= 0.001) {
+      return false;
+    }
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastMageBlinkAt < 180) return false;
+    this.lastMageBlinkAt = nowMs;
+
+    const bus = this.getSynthBus();
+    if (!bus) return false;
+    const { ctx, out } = bus;
+    if (ctx.state === 'suspended') {
+      void this.unlock();
+    }
+    if (ctx.state !== 'running') return false;
+
+    const cleanAtten = Math.max(0.02, Math.min(1.15, atten));
+    const cleanPan = Math.max(-0.92, Math.min(0.92, pan));
+    const now = ctx.currentTime + 0.006;
+
+    try {
+      const masterBus = ctx.createGain();
+      masterBus.gain.setValueAtTime(cleanAtten, now);
+      let panner: StereoPannerNode | null = null;
+      if (typeof ctx.createStereoPanner === 'function' && Math.abs(cleanPan) > 0.01) {
+        panner = ctx.createStereoPanner();
+        panner.pan.setValueAtTime(cleanPan, now);
+        masterBus.connect(panner);
+        panner.connect(out);
+      } else {
+        masterBus.connect(out);
+      }
+
+      if (!this.vanishNoiseBuffer || this.vanishNoiseBuffer.sampleRate !== ctx.sampleRate) {
+        const len = Math.max(1024, Math.floor(ctx.sampleRate * 0.42));
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          ch[i] = Math.random() * 2 - 1;
+        }
+        this.vanishNoiseBuffer = buf;
+      }
+
+      // 1. Airy vacuum vanish intake (0 -> 0.13s) + subtle spatial tail (0.13 -> 0.34s)
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = this.vanishNoiseBuffer;
+      const noiseFilter = ctx.createBiquadFilter();
+      noiseFilter.type = 'bandpass';
+      noiseFilter.Q.setValueAtTime(2.3, now);
+      noiseFilter.frequency.setValueAtTime(2700, now);
+      noiseFilter.frequency.exponentialRampToValueAtTime(420, now + 0.12);
+      noiseFilter.frequency.setValueAtTime(1700, now + 0.135);
+      noiseFilter.frequency.exponentialRampToValueAtTime(760, now + 0.34);
+
+      const noiseGain = ctx.createGain();
+      noiseGain.gain.setValueAtTime(0.0001, now);
+      noiseGain.gain.linearRampToValueAtTime(0.22, now + 0.016);
+      noiseGain.gain.exponentialRampToValueAtTime(0.008, now + 0.125);
+      noiseGain.gain.linearRampToValueAtTime(0.11, now + 0.155);
+      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+      noiseSrc.connect(noiseFilter);
+      noiseFilter.connect(noiseGain);
+      noiseGain.connect(masterBus);
+      noiseSrc.start(now);
+      noiseSrc.stop(now + 0.38);
+
+      // 2. Quick upward phase-out shimmer as the Mage vanishes
+      const phaseSpecs: ReadonlyArray<{ type: OscillatorType; f0: number; f1: number; peak: number }> = [
+        { type: 'sine', f0: 520, f1: 1480, peak: 0.14 },
+        { type: 'triangle', f0: 780, f1: 2220, peak: 0.075 },
+      ];
+      for (const spec of phaseSpecs) {
+        const osc = ctx.createOscillator();
+        const env = ctx.createGain();
+        osc.type = spec.type;
+        osc.frequency.setValueAtTime(spec.f0, now);
+        osc.frequency.exponentialRampToValueAtTime(spec.f1, now + 0.115);
+
+        env.gain.setValueAtTime(0.0001, now);
+        env.gain.linearRampToValueAtTime(spec.peak, now + 0.012);
+        env.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+        osc.connect(env);
+        env.connect(masterBus);
+        osc.start(now);
+        osc.stop(now + 0.14);
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            env.disconnect();
+          } catch {
+            // Ignore cleanup errors
+          }
+        };
+      }
+
+      // 3. Soft dimensional portal pop + mystical violet arrival chime (0.125 -> 0.40s)
+      const popStart = now + 0.125;
+      const popOsc = ctx.createOscillator();
+      const popGain = ctx.createGain();
+      popOsc.type = 'sine';
+      popOsc.frequency.setValueAtTime(185, popStart);
+      popOsc.frequency.exponentialRampToValueAtTime(54, popStart + 0.12);
+      popGain.gain.setValueAtTime(0.0001, popStart);
+      popGain.gain.linearRampToValueAtTime(0.18, popStart + 0.01);
+      popGain.gain.exponentialRampToValueAtTime(0.0001, popStart + 0.14);
+      popOsc.connect(popGain);
+      popGain.connect(masterBus);
+      popOsc.start(popStart);
+      popOsc.stop(popStart + 0.16);
+
+      const chimeSpecs: ReadonlyArray<{ type: OscillatorType; f0: number; f1: number; peak: number; dur: number }> = [
+        { type: 'sine', f0: 1046.5, f1: 783.99, peak: 0.095, dur: 0.25 },
+        { type: 'triangle', f0: 1567.98, f1: 1174.66, peak: 0.048, dur: 0.22 },
+      ];
+      for (const spec of chimeSpecs) {
+        const osc = ctx.createOscillator();
+        const env = ctx.createGain();
+        osc.type = spec.type;
+        osc.frequency.setValueAtTime(spec.f0, popStart + 0.01);
+        osc.frequency.exponentialRampToValueAtTime(spec.f1, popStart + spec.dur);
+        env.gain.setValueAtTime(0.0001, popStart);
+        env.gain.linearRampToValueAtTime(spec.peak, popStart + 0.022);
+        env.gain.exponentialRampToValueAtTime(0.0001, popStart + spec.dur);
+        osc.connect(env);
+        env.connect(masterBus);
+        osc.start(popStart);
+        osc.stop(popStart + spec.dur + 0.02);
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            env.disconnect();
+          } catch {
+            // Ignore cleanup errors
+          }
+        };
+      }
+
+      noiseSrc.onended = () => {
+        try {
+          noiseSrc.disconnect();
+          noiseFilter.disconnect();
+          noiseGain.disconnect();
+          popOsc.disconnect();
+          popGain.disconnect();
+          masterBus.disconnect();
+          panner?.disconnect();
+        } catch {
+          // Ignore cleanup errors
+        }
+      };
 
       return true;
     } catch {

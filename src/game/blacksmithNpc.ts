@@ -8,6 +8,12 @@ import {
   parseGlbArrayBuffer,
 } from './assetDownloader';
 import { createBannerNameplateTexture } from './nameplateRenderer';
+import {
+  capObjectTexturesResolution,
+  collectMaterialTextures,
+  disposeUnusedGltfScene,
+} from './performanceOptimizer';
+import { shouldUseLowMemoryAssetMode } from './settings';
 import type { ProceduralTexturePack } from './textures';
 
 interface CachedNpcSubMesh {
@@ -56,6 +62,9 @@ export async function preloadBlacksmithNpcModel(
       onBytes?.('/models/npc1-v1.glb', loaded, total, meta);
     });
     const gltf = await parseGlbArrayBuffer(loader, buffer);
+    if (shouldUseLowMemoryAssetMode()) {
+      capObjectTexturesResolution(gltf.scene, 512, 256);
+    }
     gltf.scene.updateMatrixWorld(true);
     const rawParts: CachedNpcSubMesh[] = [];
     const totalBox = new THREE.Box3();
@@ -107,6 +116,11 @@ export async function preloadBlacksmithNpcModel(
       }
       cachedNpcPart = { parts: rawParts };
     }
+    const retainedTextures = new Set<THREE.Texture>();
+    for (const p of rawParts) {
+      collectMaterialTextures(p.material, retainedTextures);
+    }
+    disposeUnusedGltfScene(gltf.scene, retainedTextures);
     onProgress?.(1, 'กำลังโหลดช่างตีเหล็กประจำหมู่บ้าน (npc1-v1)...');
     for (const cb of [...npcReadyListeners]) {
       npcReadyListeners.delete(cb);
@@ -216,8 +230,8 @@ export class BlacksmithNpc {
     for (const sub of part.parts) {
       const mat = sub.material.clone();
       const mesh = new THREE.Mesh(sub.geometry, mat);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       if (!this.npcMesh) this.npcMesh = mesh;
       this.modelHolder.add(mesh);
       this.disposables.push(mat);

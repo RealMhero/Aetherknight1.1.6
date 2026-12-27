@@ -7,6 +7,12 @@ import {
   getKnownModelBytes,
   parseGlbArrayBuffer,
 } from '../assetDownloader';
+import {
+  capObjectTexturesResolution,
+  collectMaterialTextures,
+  disposeUnusedGltfScene,
+} from '../performanceOptimizer';
+import { shouldUseLowMemoryAssetMode } from '../settings';
 import type { TrackDisposableFn } from './types';
 
 export interface CachedGlbMeshPart {
@@ -59,6 +65,9 @@ function createGlbPropLoader(
     loadPromise = (async (): Promise<CachedGlbPropAsset | null> => {
       const buffer = await fetchArrayBufferWithProgress(logicalPath, onBytes);
       const gltf = await parseGlbArrayBuffer(loader, buffer);
+      if (shouldUseLowMemoryAssetMode()) {
+        capObjectTexturesResolution(gltf.scene, 512, 256);
+      }
 
       const meshes: THREE.Mesh[] = [];
       gltf.scene.updateMatrixWorld(true);
@@ -137,6 +146,12 @@ function createGlbPropLoader(
         parts.push({ geometry: geo, material });
       }
 
+      const retainedTextures = new Set<THREE.Texture>();
+      for (const p of parts) {
+        collectMaterialTextures(p.material, retainedTextures);
+      }
+      disposeUnusedGltfScene(gltf.scene, retainedTextures);
+
       cachedAsset = { parts, size };
       for (const cb of [...readyListeners]) {
         readyListeners.delete(cb);
@@ -191,6 +206,15 @@ export async function preloadPharaohWorldModels(
     meta?: AssetFetchMeta,
   ) => void,
 ): Promise<void> {
+  if (shouldUseLowMemoryAssetMode()) {
+    await preloadMapfaloGlbModel((loaded, total, meta) =>
+      onUrlBytes?.('/models/mapfalo-v1.glb', loaded, total, meta),
+    );
+    await preloadMapaccGlbModel((loaded, total, meta) =>
+      onUrlBytes?.('/models/mapacc-v1.glb', loaded, total, meta),
+    );
+    return;
+  }
   await Promise.all([
     preloadMapfaloGlbModel((loaded, total, meta) =>
       onUrlBytes?.('/models/mapfalo-v1.glb', loaded, total, meta),

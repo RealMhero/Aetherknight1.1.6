@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getGoldTextColorClass } from '../../shared/gold';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -322,7 +323,7 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                 )}
               </div>
             ) : (
-              <span className="text-xs font-black text-amber-300 tabular-nums">
+              <span className={`text-xs font-black tabular-nums ${getGoldTextColorClass(party.offer.gold, 'text-amber-300')}`}>
                 {party.offer.gold.toLocaleString()} G
               </span>
             )}
@@ -522,8 +523,12 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                     <span className="font-display text-xs font-black text-amber-200">
                       กระเป๋าไอเทมของคุณ
                     </span>
-                    <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 tabular-nums">
-                      ทองคงเหลือ {inventory.gold.toLocaleString()} G
+                    <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 tabular-nums">
+                      ทองคงเหลือ{' '}
+                      <span className={getGoldTextColorClass(inventory.gold, 'text-amber-300')}>
+                        {inventory.gold.toLocaleString()}
+                      </span>{' '}
+                      G
                     </span>
                     <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[10px] font-bold text-sky-200 tabular-nums">
                       ช่องวางเทรด {offeredLineCount}/{MAX_TRADE_ITEM_LINES}

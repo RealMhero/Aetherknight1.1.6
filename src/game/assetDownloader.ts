@@ -1,5 +1,4 @@
-import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { GLTF, GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   clearAssetFailure,
   getAssetCandidateUrls,
@@ -7,6 +6,7 @@ import {
   MODEL_MANIFEST,
   reportAssetFailure,
 } from '../config/assetManifest';
+import { shouldUseLowMemoryAssetMode } from './settings';
 
 export const PATCH_VERSION = '2111ktA-v9';
 export const PATCH_CACHE_NAME = 'aetherknight-patch-cache-v9';
@@ -124,12 +124,14 @@ export async function preparePatchCacheForVersion(
   return { isOverwriteUpdate: needsFreshPatch };
 }
 
-export async function inspectPatchCacheSummary(): Promise<{
+export async function inspectPatchCacheSummary(
+  targetUrls: readonly string[] = ALL_PRELOAD_MODEL_URLS,
+): Promise<{
   cachedCount: number;
   totalCount: number;
   allCached: boolean;
 }> {
-  const totalCount = ALL_PRELOAD_MODEL_URLS.length;
+  const totalCount = targetUrls.length;
   if (forceReloadNextPass) {
     return { cachedCount: 0, totalCount, allCached: false };
   }
@@ -153,7 +155,7 @@ export async function inspectPatchCacheSummary(): Promise<{
       }),
     );
     let cachedCount = 0;
-    for (const url of ALL_PRELOAD_MODEL_URLS) {
+    for (const url of targetUrls) {
       if (cachedPaths.has(url)) cachedCount++;
     }
     return {
@@ -295,7 +297,9 @@ async function openPatchCacheSafe(): Promise<Cache | null> {
   }
 }
 
-const MAX_CONCURRENT_NETWORK_DOWNLOADS = 3;
+function getMaxConcurrentDownloads(): number {
+  return shouldUseLowMemoryAssetMode() ? 1 : 3;
+}
 const MAX_DOWNLOAD_ATTEMPTS = 4;
 const CHUNK_STALL_TIMEOUT_MS = 25_000;
 
@@ -304,7 +308,7 @@ const networkDownloadQueue: Array<() => void> = [];
 const inFlightNetworkFetches = new Map<string, Promise<ArrayBuffer>>();
 
 function acquireNetworkDownloadSlot(): Promise<void> {
-  if (activeNetworkDownloads < MAX_CONCURRENT_NETWORK_DOWNLOADS) {
+  if (activeNetworkDownloads < getMaxConcurrentDownloads()) {
     activeNetworkDownloads += 1;
     return Promise.resolve();
   }
@@ -456,12 +460,11 @@ export async function fetchArrayBufferWithProgress(
         const cachedBuf = await cachedRes.arrayBuffer();
         if (cachedBuf.byteLength > 0) {
           // Incremental update: reuse existing cached asset immediately if present
-          // without forcing a full cache clear, and refresh metadata when patch tag advances.
           if (cachedVer !== PATCH_VERSION) {
             void cache
               .put(
                 logicalUrl,
-                new Response(cachedBuf.slice(0), {
+                new Response(cachedBuf, {
                   status: 200,
                   headers: {
                     'Content-Type': cachedRes.headers.get('Content-Type') || 'model/gltf-binary',
@@ -519,7 +522,7 @@ export async function fetchArrayBufferWithProgress(
             try {
               await cache.put(
                 logicalUrl,
-                new Response(buffer.slice(0), {
+                new Response(buffer, {
                   status: 200,
                   headers: {
                     'Content-Type': 'model/gltf-binary',

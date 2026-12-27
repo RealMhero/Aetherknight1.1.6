@@ -1,12 +1,20 @@
-import React, { useState } from 'react';
-import { Ban, Lock } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Ban, Lock, Plus, Settings2 } from 'lucide-react';
+import type { ActiveBuffHudItem } from '../../game/GameEngine';
 import type { WeaponMode } from '../../game/character';
+import {
+  fromHotbarItemKey,
+  getHotbarItemCount,
+  getHotbarItemMeta,
+} from '../../game/hotbar';
+import type { InventoryState } from '../../game/inventory';
 import type { CharacterClass } from '../../game/mapData';
 import type { QualityLevel, SkillHotbarsConfig } from '../../game/settings';
-import { getSkillById, getSkillsForClassAndForm } from '../../game/skillConfig';
+import { BUFF_RENEW_BLINK_THRESHOLD_SEC, getSkillById, getSkillsForClassAndForm } from '../../game/skillConfig';
 import type { SkillKitId, SkillSlot } from '../../game/skills';
 import { DIVINE_ELIXIR_ICON_URL, resolveAssetUrl } from '../../config/assetManifest';
-import { SkillIconBadge } from './BagItemIcon';
+import { BagItemIcon, SkillIconBadge } from './BagItemIcon';
+import { HotbarSlotPickerModal } from './HotbarSlotPickerModal';
 import { formatCountdown } from './OrnateModalFrame';
 
 const VFX_QUALITY_OPTIONS: ReadonlyArray<{ id: QualityLevel; label: string }> = [
@@ -27,6 +35,7 @@ interface CombatControlsProps {
   learnedSkills?: string[];
   skillHotbars?: SkillHotbarsConfig;
   skillCooldownsById?: Record<string, number>;
+  inventory?: InventoryState;
   vfxQuality?: QualityLevel;
   weaponMode: WeaponMode;
   isTransformed: boolean;
@@ -37,12 +46,18 @@ interface CombatControlsProps {
   transformCooldownSec?: number;
   transformMaxCooldownSec?: number;
   isSliding: boolean;
+  slideCooldownSec?: number;
+  slideMaxCooldownSec?: number;
   isAirborne: boolean;
   isPlunging: boolean;
   armorEquipped: boolean;
   comboStep: number;
   hasLockedTarget?: boolean;
   autoAttackActive?: boolean;
+  autoHuntEnabled?: boolean;
+  autoHpPotionEnabled?: boolean;
+  autoDivineElixirEnabled?: boolean;
+  activeBuffs?: ActiveBuffHudItem[];
   hpPotions?: number;
   divineElixirs?: number;
   hpPotionCooldown?: number;
@@ -81,6 +96,14 @@ interface CombatControlsProps {
   onSlide: () => void;
   onJump: () => void;
   onPunch: () => void;
+  onToggleAutoHunt?: () => void;
+  onOpenAutoSettings?: () => void;
+  comboActive?: boolean;
+  comboCount?: number;
+  comboCooldownSec?: number;
+  comboMaxCooldownSec?: number;
+  onToggleCombo?: () => void;
+  onOpenWarpScroll?: () => void;
 }
 
 export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
@@ -89,6 +112,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
   learnedSkills = ['knight_ds_1'],
   skillHotbars,
   skillCooldownsById = {},
+  inventory,
   vfxQuality = 'high',
   weaponMode,
   isTransformed,
@@ -99,11 +123,17 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
   transformCooldownSec = 0,
   transformMaxCooldownSec = 45,
   isSliding,
+  slideCooldownSec = 0,
+  slideMaxCooldownSec = 1.7,
   isAirborne,
   isPlunging,
   armorEquipped,
   comboStep,
   autoAttackActive = false,
+  autoHuntEnabled = false,
+  autoHpPotionEnabled = false,
+  autoDivineElixirEnabled = false,
+  activeBuffs = [],
   hpPotions = 0,
   divineElixirs = 0,
   hpPotionCooldown = 0,
@@ -131,15 +161,46 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
   onSlide,
   onJump,
   onPunch,
+  onToggleAutoHunt,
+  onOpenAutoSettings,
+  comboActive = false,
+  comboCount = 0,
+  comboCooldownSec = 0,
+  comboMaxCooldownSec = 10,
+  onToggleCombo,
+  onOpenWarpScroll,
 }) => {
   const [attackPressed, setAttackPressed] = useState(false);
   const [jumpPressed, setJumpPressed] = useState(false);
   const [slidePressed, setSlidePressed] = useState(false);
+  const [autoPressed, setAutoPressed] = useState(false);
+  const [comboPressed, setComboPressed] = useState(false);
+  const [comboPulseKey, setComboPulseKey] = useState(0);
   const [transformPressed, setTransformPressed] = useState(false);
   const [potionPressed, setPotionPressed] = useState(false);
   const [elixirPressed, setElixirPressed] = useState(false);
   const [pressedSlotIdx, setPressedSlotIdx] = useState<number | null>(null);
   const [draggingSlot, setDraggingSlot] = useState<HotbarSlotDrag | null>(null);
+  const [editMode, setEditMode] = useState(false);
+  const [editingSlotIndex, setEditingSlotIndex] = useState<number | null>(null);
+  const slotHoldTimerRef = useRef<number | null>(null);
+  const slotHoldFiredRef = useRef(false);
+  const autoHoldTimerRef = useRef<number | null>(null);
+  const autoHoldFiredRef = useRef(false);
+
+  const clearSlotHoldTimer = () => {
+    if (slotHoldTimerRef.current !== null) {
+      window.clearTimeout(slotHoldTimerRef.current);
+      slotHoldTimerRef.current = null;
+    }
+  };
+
+  const clearAutoHoldTimer = () => {
+    if (autoHoldTimerRef.current !== null) {
+      window.clearTimeout(autoHoldTimerRef.current);
+      autoHoldTimerRef.current = null;
+    }
+  };
 
   const isBow = characterClass === 'elf' || weaponMode === 'bow';
   const isOrb = characterClass === 'mage' || weaponMode === 'orb';
@@ -149,7 +210,9 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
   const defaultSkills = getSkillsForClassAndForm(characterClass, activeForm);
   const hotbarSkillIds: string[] = skillHotbars
     ? skillHotbars[characterClass][activeForm]
-    : defaultSkills.map((s) => s.id);
+    : activeForm === 'seraph'
+      ? defaultSkills.map((s) => s.id)
+      : Array<string>(9).fill('');
 
   const hpCdActive = hpPotionCooldown > 0.05;
   const hpCdRatio = Math.min(1, Math.max(0, hpPotionCooldown / Math.max(0.1, hpPotionMaxCooldown)));
@@ -227,11 +290,15 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
             />
           </div>
 
-          {hotbarSkillIds.map((skillId, idx) => {
-            const sk = getSkillById(skillId);
+          {hotbarSkillIds.map((entryId, idx) => {
+            const itemId = entryId ? fromHotbarItemKey(entryId) : null;
+            const sk = entryId && !itemId ? getSkillById(entryId) : undefined;
             const slotNum = idx + 1;
             const isSeraphSkill = sk?.form === 'seraph';
+            const hasEntry = Boolean(sk || itemId);
             const isLearned = Boolean(sk && (isSeraphSkill || learnedSkills.includes(sk.id)));
+            const itemMeta = itemId ? getHotbarItemMeta(itemId) : null;
+            const itemCount = itemId && inventory ? getHotbarItemCount(itemId, inventory) : 0;
 
             let cd = 0;
             let maxCd = 1;
@@ -250,26 +317,88 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                 cd = idCd;
                 maxCd = Math.max(0.1, sk.cooldown);
               }
+            } else if (itemId === 'hp_potion') {
+              cd = hpPotionCooldown;
+              maxCd = Math.max(0.1, hpPotionMaxCooldown);
+            } else if (itemId === 'divine_elixir') {
+              cd = divineElixirCooldown;
+              maxCd = Math.max(0.1, divineElixirMaxCooldown);
             }
             const onCd = cd > 0.05;
             const cdRatio = Math.min(1, Math.max(0, cd / maxCd));
             const isPressed = pressedSlotIdx === idx;
+            const activeBuffMatch = sk?.isBuff
+              ? activeBuffs.find((b) => b.skillId === sk.id && b.remainingSec > 0)
+              : itemId
+                ? activeBuffs.find((b) => b.skillId === itemId && b.remainingSec > 0)
+                : undefined;
+            const lv5BuffLocked = Boolean(
+              sk &&
+                sk.isBuff &&
+                sk.buffTier === 'lv5' &&
+                activeBuffMatch &&
+                activeBuffMatch.remainingSec > BUFF_RENEW_BLINK_THRESHOLD_SEC,
+            );
+            const lv5BuffBlinkReady = Boolean(
+              ((sk && sk.isBuff && sk.buffTier === 'lv5') || (itemMeta?.isCashBuff ?? false)) &&
+                activeBuffMatch &&
+                activeBuffMatch.remainingSec <= BUFF_RENEW_BLINK_THRESHOLD_SEC,
+            );
 
             return (
               <button
                 key={`${activeForm}_${idx}`}
                 type="button"
-                draggable={Boolean(sk)}
+                draggable={hasEntry}
                 onPointerDown={(e) => {
                   // Do NOT call e.preventDefault() so browser HTML5 drag-and-drop stays active
                   e.stopPropagation();
                   setPressedSlotIdx(idx);
+                  slotHoldFiredRef.current = false;
+                  clearSlotHoldTimer();
+                  if (onAssignHotbarSlot) {
+                    slotHoldTimerRef.current = window.setTimeout(() => {
+                      slotHoldFiredRef.current = true;
+                      setPressedSlotIdx(null);
+                      setEditingSlotIndex(idx);
+                    }, 520);
+                  }
                 }}
-                onPointerUp={() => setPressedSlotIdx(null)}
-                onPointerLeave={() => setPressedSlotIdx(null)}
-                onPointerCancel={() => setPressedSlotIdx(null)}
+                onPointerUp={() => {
+                  setPressedSlotIdx(null);
+                  clearSlotHoldTimer();
+                }}
+                onPointerLeave={() => {
+                  setPressedSlotIdx(null);
+                  clearSlotHoldTimer();
+                }}
+                onPointerCancel={() => {
+                  setPressedSlotIdx(null);
+                  clearSlotHoldTimer();
+                }}
+                onContextMenu={(e) => {
+                  if (!onAssignHotbarSlot) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  clearSlotHoldTimer();
+                  setEditingSlotIndex(idx);
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (slotHoldFiredRef.current) {
+                    slotHoldFiredRef.current = false;
+                    return;
+                  }
+                  if (editMode || !hasEntry) {
+                    if (onAssignHotbarSlot) {
+                      setEditingSlotIndex(idx);
+                    }
+                    return;
+                  }
+                  if (itemId === 'magic_scroll' && onOpenWarpScroll) {
+                    onOpenWarpScroll();
+                    return;
+                  }
                   if (onSkillBarSlotTrigger) {
                     onSkillBarSlotTrigger(idx);
                   } else if (sk && onSkillTriggerById) {
@@ -279,7 +408,8 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   }
                 }}
                 onDragStart={(e) => {
-                  if (!sk) return;
+                  clearSlotHoldTimer();
+                  if (!hasEntry) return;
                   const payload: HotbarSlotDrag = {
                     kind: 'slot',
                     fromIndex: idx,
@@ -318,26 +448,47 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                     onSwapHotbarSlots
                   ) {
                     onSwapHotbarSlots(characterClass, activeForm, rawPayload.fromIndex, idx);
-                  } else if (rawPayload.kind === 'skill' && rawPayload.skillId && onAssignHotbarSlot) {
+                  } else if (
+                    rawPayload.kind === 'skill' &&
+                    rawPayload.skillId &&
+                    onAssignHotbarSlot &&
+                    (activeForm === 'seraph' || learnedSkills.includes(rawPayload.skillId))
+                  ) {
                     onAssignHotbarSlot(characterClass, activeForm, idx, rawPayload.skillId);
                   }
                 }}
                 title={
                   sk
                     ? isLearned
-                      ? `[${slotNum}] ${sk.nameTh} (ลากเพื่อสลับช่อง)`
-                      : `[${slotNum}] ${sk.nameTh} · เรียนที่ NPC อาจารย์สกิล (Lv.${sk.level})`
-                    : `ช่องสกิลว่าง [${slotNum}]`
+                      ? lv5BuffLocked && activeBuffMatch
+                        ? `[${slotNum}] ${sk.nameTh} · ทำงานอยู่ (${Math.ceil(activeBuffMatch.remainingSec)}s)`
+                        : `[${slotNum}] ${sk.nameTh} · กดค้าง/คลิกขวาเพื่อเปลี่ยนช่อง`
+                      : `[${slotNum}] ${sk.nameTh} · กดค้าง/คลิกขวาเพื่อเปลี่ยนช่อง`
+                    : itemId && itemMeta
+                      ? `[${slotNum}] ${itemMeta.nameTh} (มี ${itemCount}) · กดค้าง/คลิกขวาเพื่อเปลี่ยนช่อง`
+                      : `ช่องว่าง [${slotNum}] · แตะเพื่อใส่สกิลหรือไอเทม`
                 }
-                aria-label={sk ? `สกิล ${slotNum}: ${sk.nameTh}` : `ช่องสกิลว่าง ${slotNum}`}
+                aria-label={
+                  sk
+                    ? `ช่อง ${slotNum}: ${sk.nameTh}`
+                    : itemId && itemMeta
+                      ? `ช่อง ${slotNum}: ${itemMeta.nameTh}`
+                      : `ช่องว่าง ${slotNum} แตะเพื่อตั้งค่า`
+                }
                 className={`tactile-hud-btn relative z-10 aspect-[142/137] h-[calc(27*var(--hud-u))] w-[calc(28*var(--hud-u))] shrink-0 focus-visible:outline-2 focus-visible:outline-amber-300 ${
-                  !sk
-                    ? 'opacity-80'
-                    : isLearned && isDivine
-                      ? isAssassin
-                        ? 'drop-shadow-[0_0_8px_rgba(244,63,94,0.75)]'
-                        : 'drop-shadow-[0_0_8px_rgba(56,189,248,0.65)]'
-                      : ''
+                  editMode
+                    ? 'ring-1 ring-amber-300/90 rounded-[4px]'
+                    : !hasEntry
+                      ? 'opacity-90 hover:brightness-120'
+                      : lv5BuffBlinkReady
+                        ? 'buff-blink-warn drop-shadow-[0_0_8px_rgba(250,204,21,0.85)]'
+                        : itemMeta?.isCashBuff && activeBuffMatch
+                          ? 'drop-shadow-[0_0_8px_rgba(52,211,153,0.75)]'
+                          : isLearned && isDivine
+                            ? isAssassin
+                              ? 'drop-shadow-[0_0_8px_rgba(244,63,94,0.75)]'
+                              : 'drop-shadow-[0_0_8px_rgba(56,189,248,0.65)]'
+                            : ''
                 }`}
                 style={{ transform: isPressed ? 'scale(0.89)' : 'scale(1)' }}
               >
@@ -349,24 +500,51 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                   className="pointer-events-none absolute inset-0 z-0 h-full w-full select-none object-contain"
                 />
 
-                {/* Inner Skill Artwork (true color rendered cleanly inside frame) */}
-                <span className="pointer-events-none absolute inset-[13.5%] z-10 block overflow-hidden rounded-[3px] bg-stone-950">
+                {/* Inner Skill / Item Artwork */}
+                <span className="pointer-events-none absolute inset-[13.5%] z-10 block overflow-hidden rounded-[3px] bg-stone-950/90">
                   {sk ? (
                     <SkillIconBadge
                       icon={sk.icon}
                       alt={sk.nameTh}
-                      className="h-full w-full"
+                      className={`h-full w-full ${lv5BuffLocked ? 'brightness-60 saturate-75' : ''}`}
                     />
-                  ) : null}
-
-                  {sk && !isLearned && (
-                    <span className="absolute right-[calc(1*var(--hud-u))] top-[calc(1*var(--hud-u))] z-10 inline-flex items-center gap-[calc(1*var(--hud-u))] rounded border border-amber-400/50 bg-stone-950/90 px-[calc(2.5*var(--hud-u))] py-[calc(0.5*var(--hud-u))] text-[calc(7.2*var(--hud-u))] font-black leading-none text-amber-200 shadow-sm">
-                      <Lock className="h-[calc(8.5*var(--hud-u))] w-[calc(8.5*var(--hud-u))] text-amber-300" aria-hidden="true" />
-                      <span>{sk.level}</span>
+                  ) : itemId ? (
+                    <BagItemIcon
+                      itemId={itemId}
+                      characterClass={characterClass}
+                      className={`h-full w-full p-[1px] ${itemCount <= 0 ? 'opacity-45 grayscale' : ''}`}
+                    />
+                  ) : (
+                    <span className="flex h-full w-full items-center justify-center text-amber-300/45">
+                      <Plus className="h-[calc(11*var(--hud-u))] w-[calc(11*var(--hud-u))]" aria-hidden="true" />
                     </span>
                   )}
 
-                  {sk && isLearned && onCd && (
+                  {sk && lv5BuffLocked && activeBuffMatch && (
+                    <span className="font-display absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/55 text-[calc(7.5*var(--hud-u))] font-extrabold tabular-nums leading-tight text-emerald-200 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
+                      <span>{Math.floor(Math.ceil(activeBuffMatch.remainingSec) / 60)}:{String(Math.ceil(activeBuffMatch.remainingSec) % 60).padStart(2, '0')}</span>
+                    </span>
+                  )}
+
+                  {itemId && itemMeta?.isCashBuff && activeBuffMatch && (
+                    <span className="font-display absolute inset-x-0 top-0 z-10 flex items-center justify-center bg-emerald-950/80 text-[calc(6.2*var(--hud-u))] font-extrabold tabular-nums leading-tight text-emerald-200">
+                      {activeBuffMatch.remainingSec >= 60
+                        ? `${Math.ceil(activeBuffMatch.remainingSec / 60)}m`
+                        : `${Math.ceil(activeBuffMatch.remainingSec)}s`}
+                    </span>
+                  )}
+
+                  {itemId && (
+                    <span
+                      className={`font-display absolute bottom-0 right-[calc(1*var(--hud-u))] z-10 rounded-tl-[3px] bg-black/80 px-[calc(2*var(--hud-u))] text-[calc(6.6*var(--hud-u))] font-black leading-tight tabular-nums ${
+                        itemCount > 0 ? 'text-amber-100' : 'text-rose-300'
+                      }`}
+                    >
+                      {itemCount > 999 ? '999+' : itemCount}
+                    </span>
+                  )}
+
+                  {onCd && (sk ? isLearned : true) && (
                     <>
                       <span
                         aria-hidden="true"
@@ -398,180 +576,462 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
               </button>
             );
           })}
+
+          {onAssignHotbarSlot && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditMode((v) => !v);
+              }}
+              title={editMode ? 'เสร็จสิ้นการตั้งค่าช่องลัด' : 'ตั้งค่า/เปลี่ยนสกิลและไอเทมในแถบ'}
+              aria-label={editMode ? 'เสร็จสิ้นการตั้งค่าช่องลัด' : 'ตั้งค่าแถบช่องลัด'}
+              aria-pressed={editMode}
+              className={`tactile-hud-btn absolute -left-[calc(13*var(--hud-u))] top-1/2 z-20 flex h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] -translate-y-1/2 items-center justify-center rounded-full border shadow-md ${
+                editMode
+                  ? 'border-amber-200 bg-amber-600 text-stone-950 shadow-[0_0_10px_rgba(251,191,36,0.9)]'
+                  : 'border-[#cfa15a]/85 bg-stone-950/90 text-amber-200 hover:brightness-125'
+              }`}
+            >
+              <Settings2 className="h-[calc(9.5*var(--hud-u))] w-[calc(9.5*var(--hud-u))]" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Utility & Potions Column neatly beside the Action Buttons */}
-      {(onUseHpPotion || onUseDivineElixir) && (
-        <div className="flex shrink-0 flex-col items-center gap-[calc(5*var(--hud-u))] pb-[calc(4*var(--hud-u))]">
-          {onUseDivineElixir && (
-            <button
-              type="button"
-              disabled={!pvpActive && !canDrinkElixir}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (pvpActive) {
-                  onUseDivineElixir();
-                  return;
-                }
-                if (!canDrinkElixir) return;
-                setElixirPressed(true);
-                onUseDivineElixir();
-              }}
-              onPointerUp={() => setElixirPressed(false)}
-              onPointerLeave={() => setElixirPressed(false)}
-              onPointerCancel={() => setElixirPressed(false)}
-              aria-label={
-                pvpActive
-                  ? 'ถูกล็อคระหว่าง PVP (ห้ามฟื้นฟูเลือด)'
-                  : `ฟื้นฟูเซราฟิมสวรรค์ (G) · ฟื้น 50% นาน 3 วิ · คงเหลือ ${divineElixirs}`
-              }
-              title={
-                pvpActive
-                  ? 'สถานะ PVP: ห้ามใช้ยาฟื้นฟูพลังชีวิตทุกชนิด'
-                  : `ฟื้นฟูเซราฟิมสวรรค์ [G] · ฟื้น HP 50% นาน 3 วิ (คูลดาวน์ 10 วิ · คงเหลือ ${divineElixirs})`
-              }
-              className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[calc(28*var(--hud-u))] shrink-0 rounded-full p-[calc(2.5*var(--hud-u))] focus-visible:outline-2 focus-visible:outline-sky-300 ${
-                pvpActive
-                  ? 'cursor-not-allowed opacity-55 grayscale border-rose-500/70'
-                  : elixirHotActive
-                    ? 'knight-hud-circle-ring-divine brightness-120'
-                    : canDrinkElixir
-                      ? 'brightness-110 drop-shadow-[0_0_10px_rgba(56,189,248,0.55)] hover:brightness-120'
-                      : 'cursor-not-allowed opacity-65 grayscale-[30%]'
-              }`}
-              style={{ transform: elixirPressed ? 'scale(0.89)' : 'scale(1)' }}
-            >
-              <span className="pointer-events-none relative block h-full w-full overflow-hidden rounded-full">
-                <img
-                  src={resolveAssetUrl(DIVINE_ELIXIR_ICON_URL)}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  draggable={false}
-                  className={`block h-full w-full select-none object-contain ${
-                    elixirCdActive || pvpActive ? 'brightness-40 saturate-50' : ''
-                  }`}
-                />
-                {pvpActive ? (
-                  <span className="absolute inset-0 flex items-center justify-center bg-rose-950/55">
-                    <Ban className="h-4 w-4 text-rose-400" aria-hidden="true" />
-                  </span>
-                ) : (
-                  elixirCdActive && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-0 origin-bottom bg-black/70"
-                        style={{ transform: `scaleY(${elixirCdRatio})` }}
-                      />
-                      <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[clamp(9.5px,1.2vw,12.5px)] font-extrabold tabular-nums text-sky-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
-                        {divineElixirCooldown.toFixed(1)}
-                      </span>
-                    </>
-                  )
-                )}
-              </span>
-              <span
-                aria-hidden="true"
-                className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] right-0 rounded border border-sky-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7*var(--hud-u))] font-extrabold leading-tight text-sky-200"
-              >
-                G
-              </span>
-              <span className="font-display pointer-events-none absolute -bottom-[calc(3*var(--hud-u))] right-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-100">
-                {divineElixirs}
-              </span>
-            </button>
-          )}
-
-          {onUseHpPotion && (
-            <button
-              type="button"
-              disabled={!pvpActive && !canDrinkHpPotion}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (pvpActive) {
-                  onUseHpPotion();
-                  return;
-                }
-                if (!canDrinkHpPotion) return;
-                setPotionPressed(true);
-                onUseHpPotion();
-              }}
-              onPointerUp={() => setPotionPressed(false)}
-              onPointerLeave={() => setPotionPressed(false)}
-              onPointerCancel={() => setPotionPressed(false)}
-              aria-label={
-                pvpActive
-                  ? 'ถูกล็อคระหว่าง PVP (ห้ามฟื้นฟูเลือด)'
-                  : `ยาฟื้นพลัง HP (H) · ฟื้น 20% นาน 5 วิ · คงเหลือ ${hpPotions}`
-              }
-              title={
-                pvpActive
-                  ? 'สถานะ PVP: ห้ามใช้ยาฟื้นฟูพลังชีวิตทุกชนิด'
-                  : `ยาฟื้นพลัง HP [H] · ฟื้น 20% นาน 5 วิ (คูลดาวน์ 5 วิ · คงเหลือ ${hpPotions})`
-              }
-              className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[calc(28*var(--hud-u))] shrink-0 rounded-full p-[calc(2.5*var(--hud-u))] focus-visible:outline-2 focus-visible:outline-rose-300 ${
-                pvpActive
-                  ? 'cursor-not-allowed opacity-55 grayscale border-rose-500/70'
-                  : hpHotActive
-                    ? 'brightness-120 drop-shadow-[0_0_14px_rgba(74,222,128,0.9)]'
-                    : canDrinkHpPotion
-                      ? 'brightness-110 drop-shadow-[0_0_10px_rgba(244,63,94,0.55)] hover:brightness-120'
-                      : 'cursor-not-allowed opacity-65 grayscale-[30%]'
-              }`}
-              style={{ transform: potionPressed ? 'scale(0.89)' : 'scale(1)' }}
-            >
-              <span className="pointer-events-none relative block h-full w-full overflow-hidden rounded-full">
-                <img
-                  src={resolveAssetUrl('/ui/btn-potion.webp')}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  draggable={false}
-                  className={`block h-full w-full select-none object-contain ${
-                    hpCdActive || pvpActive ? 'brightness-40 saturate-50' : ''
-                  }`}
-                />
-                {pvpActive ? (
-                  <span className="absolute inset-0 flex items-center justify-center bg-rose-950/55">
-                    <Ban className="h-4 w-4 text-rose-400" aria-hidden="true" />
-                  </span>
-                ) : (
-                  hpCdActive && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        className="absolute inset-0 origin-bottom bg-black/65"
-                        style={{ transform: `scaleY(${hpCdRatio})` }}
-                      />
-                      <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[clamp(9.5px,1.2vw,12.5px)] font-extrabold tabular-nums text-emerald-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
-                        {hpPotionCooldown.toFixed(1)}
-                      </span>
-                    </>
-                  )
-                )}
-              </span>
-              <span
-                aria-hidden="true"
-                className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] right-0 rounded border border-emerald-300/80 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7*var(--hud-u))] font-extrabold leading-tight text-emerald-200"
-              >
-                H
-              </span>
-              <span className="font-display pointer-events-none absolute -bottom-[calc(3*var(--hud-u))] right-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-100">
-                {hpPotions}
-              </span>
-            </button>
-          )}
-        </div>
+      {editingSlotIndex !== null && inventory && onAssignHotbarSlot && (
+        <HotbarSlotPickerModal
+          slotIndex={editingSlotIndex}
+          characterClass={characterClass}
+          form={activeForm}
+          currentEntry={hotbarSkillIds[editingSlotIndex] ?? ''}
+          learnedSkills={learnedSkills}
+          inventory={inventory}
+          activeBuffs={activeBuffs}
+          onAssign={(entryId) => {
+            onAssignHotbarSlot(characterClass, activeForm, editingSlotIndex, entryId);
+          }}
+          onClose={() => setEditingSlotIndex(null)}
+        />
       )}
 
-      {/* Right Wing: 2x2 Stepped Action Medallion Cluster (locked proportions) */}
+      {/* Right Wing: Left Col (AUTO above side-by-side Potions), Middle Col (Jump above Slide), Right Col (Transform above Attack) */}
       <div className="relative flex shrink-0 items-end gap-[calc(6*var(--hud-u))] pb-[calc(2*var(--hud-u))]">
-        {/* Left Column: Jump stacked cleanly above Slide */}
+        {/* Left Column: COMBO above AUTO above side-by-side Potions [G][H] */}
+        <div className="flex shrink-0 flex-col items-center justify-between gap-[calc(6*var(--hud-u))] pb-[calc(2*var(--hud-u))]">
+          {onToggleCombo && (() => {
+            const comboCdActive = !comboActive && comboCooldownSec > 0.05;
+            const comboCdRatio = Math.min(
+              1,
+              Math.max(0, comboCooldownSec / Math.max(1, comboMaxCooldownSec)),
+            );
+            return (
+              <div className="relative flex flex-col items-center">
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (comboCdActive) {
+                      onToggleCombo();
+                      return;
+                    }
+                    setComboPressed(true);
+                    setComboPulseKey((k) => k + 1);
+                    onToggleCombo();
+                  }}
+                  onPointerUp={() => setComboPressed(false)}
+                  onPointerLeave={() => setComboPressed(false)}
+                  onPointerCancel={() => setComboPressed(false)}
+                  aria-pressed={comboActive}
+                  aria-label={
+                    comboActive
+                      ? `กดจังหวะคอมโบ (${comboCount} คอมโบ)`
+                      : comboCdActive
+                        ? `คอมโบกำลังคูลดาวน์ (เหลือ ${Math.ceil(comboCooldownSec)} วิ)`
+                        : 'เปิดโหมดคอมโบ'
+                  }
+                  title={
+                    comboActive
+                      ? 'กดปุ่มโจมตีหรือปุ่มคอมโบให้ตรงแถบกลางเพื่อใช้สกิลต่อเนื่อง'
+                      : comboCdActive
+                        ? `คูลดาวน์คอมโบ: เหลือ ${Math.ceil(comboCooldownSec)} วินาที`
+                        : 'เปิดโหมดคอมโบ · เรียงสกิลตาม Auto และเล็งมอนสเตอร์ในระยะ 10 ม. อัตโนมัติ'
+                  }
+                  className={`tactile-hud-btn pointer-events-auto relative flex aspect-square w-[calc(52*var(--hud-u))] shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
+                    comboActive
+                      ? 'brightness-120 drop-shadow-[0_0_12px_rgba(251,191,36,0.9)]'
+                      : comboCdActive
+                        ? 'brightness-75 grayscale-[60%]'
+                        : 'hover:brightness-110'
+                  }`}
+                  style={{ transform: comboPressed ? 'scale(0.89)' : 'scale(1)' }}
+                >
+                  {comboPulseKey > 0 && (
+                    <span
+                      key={comboPulseKey}
+                      aria-hidden="true"
+                      className="combo-btn-pulse pointer-events-none absolute inset-[6%] rounded-full border-2 border-amber-200 will-change-transform"
+                    />
+                  )}
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 100 100"
+                    className="h-full w-full select-none"
+                  >
+                    <defs>
+                      <linearGradient id="comboRimGold" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stopColor="#fef08a" />
+                        <stop offset="32%" stopColor="#d97706" />
+                        <stop offset="68%" stopColor="#78350f" />
+                        <stop offset="100%" stopColor="#fde68a" />
+                      </linearGradient>
+                      <radialGradient id="comboCoreBg" cx="50%" cy="46%" r="54%">
+                        <stop offset="0%" stopColor="#7f1d1d" />
+                        <stop offset="65%" stopColor="#2c0b0e" />
+                        <stop offset="100%" stopColor="#120506" />
+                      </radialGradient>
+                      <linearGradient id="comboBladeGlow" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stopColor="#fef9c3" />
+                        <stop offset="45%" stopColor="#fbbf24" />
+                        <stop offset="100%" stopColor="#ea580c" />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      d="M11 50 L2 36 L14 40 L10 27 L19 36 L18 50 L19 64 L10 73 L14 60 L2 64 Z"
+                      fill="url(#comboRimGold)"
+                      stroke="#451a03"
+                      strokeWidth="1.2"
+                    />
+                    <path
+                      d="M89 50 L98 36 L86 40 L90 27 L81 36 L82 50 L82 64 L90 73 L86 60 L98 64 Z"
+                      fill="url(#comboRimGold)"
+                      stroke="#451a03"
+                      strokeWidth="1.2"
+                    />
+                    <circle cx="50" cy="48" r="39" fill="url(#comboRimGold)" stroke="#3b1806" strokeWidth="2.5" />
+                    <circle cx="50" cy="48" r="33" fill="url(#comboCoreBg)" stroke="#f59e0b" strokeWidth="1.5" />
+                    <path
+                      d="M25 32 L38 42 M75 30 L61 43 M30 67 L44 54 M70 67 L58 55"
+                      stroke={comboActive ? '#fbbf24' : '#ef4444'}
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      opacity={comboActive ? 0.95 : 0.65}
+                    />
+                    <g transform="rotate(-42 50 48)">
+                      <path
+                        d="M47 18 L50 10 L53 18 L53 56 L47 56 Z"
+                        fill="url(#comboBladeGlow)"
+                        stroke="#78350f"
+                        strokeWidth="1"
+                      />
+                      <rect x="41" y="55" width="18" height="4.5" rx="2" fill="url(#comboRimGold)" stroke="#451a03" strokeWidth="0.9" />
+                      <rect x="48" y="59.5" width="4" height="10" rx="1.2" fill="#451a03" stroke="#d97706" strokeWidth="0.8" />
+                    </g>
+                    <g transform="rotate(42 50 48)">
+                      <path
+                        d="M47 18 L50 10 L53 18 L53 56 L47 56 Z"
+                        fill="url(#comboBladeGlow)"
+                        stroke="#78350f"
+                        strokeWidth="1"
+                      />
+                      <rect x="41" y="55" width="18" height="4.5" rx="2" fill="url(#comboRimGold)" stroke="#451a03" strokeWidth="0.9" />
+                      <rect x="48" y="59.5" width="4" height="10" rx="1.2" fill="#451a03" stroke="#d97706" strokeWidth="0.8" />
+                    </g>
+                    <path
+                      d="M50 38 L52.5 45.5 L60 48 L52.5 50.5 L50 58 L47.5 50.5 L40 48 L47.5 45.5 Z"
+                      fill="#fef9c3"
+                      opacity={comboActive ? 1 : 0.72}
+                    />
+                  </svg>
+
+                  {comboCdActive && (
+                    <span className="pointer-events-none absolute inset-[12%] overflow-hidden rounded-full">
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-0 origin-bottom bg-black/72"
+                        style={{ transform: `scaleY(${comboCdRatio})` }}
+                      />
+                      <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[clamp(10px,1.3vw,13px)] font-extrabold tabular-nums text-amber-100">
+                        {Math.ceil(comboCooldownSec)}s
+                      </span>
+                    </span>
+                  )}
+
+                  {comboActive && comboCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] right-0 rounded border border-amber-300 bg-rose-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-black leading-tight tabular-nums text-amber-200 shadow"
+                    >
+                      {comboCount}
+                    </span>
+                  )}
+
+                  <span
+                    aria-hidden="true"
+                    className={`font-display pointer-events-none -bottom-[calc(3*var(--hud-u))] left-1/2 absolute -translate-x-1/2 whitespace-nowrap rounded-[3px] border px-[calc(6*var(--hud-u))] py-[calc(0.5*var(--hud-u))] text-[calc(7.8*var(--hud-u))] font-black leading-tight shadow-[0_2px_6px_rgba(0,0,0,0.9)] ${
+                      comboActive
+                        ? 'border-amber-200 bg-gradient-to-b from-amber-500 via-amber-600 to-amber-800 text-[#1c0c02]'
+                        : comboCdActive
+                          ? 'border-stone-500/80 bg-stone-950/95 text-stone-300'
+                          : 'border-[#d4a44d] bg-gradient-to-b from-[#3d210b] to-[#1a0d04] text-amber-100'
+                    }`}
+                  >
+                    {comboCdActive ? `${Math.ceil(comboCooldownSec)}s` : 'คอมโบ'}
+                  </span>
+                </button>
+              </div>
+            );
+          })()}
+
+          {/* AUTO Satellite (Tap = toggle ON/OFF, Hold = open settings) */}
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setAutoPressed(true);
+              autoHoldFiredRef.current = false;
+              clearAutoHoldTimer();
+              autoHoldTimerRef.current = window.setTimeout(() => {
+                autoHoldFiredRef.current = true;
+                setAutoPressed(false);
+                onOpenAutoSettings?.();
+              }, 420);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              setAutoPressed(false);
+              clearAutoHoldTimer();
+              if (!autoHoldFiredRef.current) {
+                onToggleAutoHunt?.();
+              }
+            }}
+            onPointerLeave={() => {
+              setAutoPressed(false);
+              clearAutoHoldTimer();
+            }}
+            onPointerCancel={() => {
+              setAutoPressed(false);
+              clearAutoHoldTimer();
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+            aria-label="ออโต้ (แตะเพื่อเปิด/ปิด · กดค้างเพื่อตั้งค่า)"
+            aria-pressed={autoHuntEnabled}
+            title="แตะ: เปิด/ปิดออโต้ · กดค้าง: ตั้งค่าระยะและสกิล"
+            className={`tactile-hud-btn pointer-events-auto relative aspect-[214/180] w-[calc(58*var(--hud-u))] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
+              autoHuntEnabled
+                ? 'brightness-120 drop-shadow-[0_0_16px_rgba(251,191,36,0.95)]'
+                : 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
+            }`}
+            style={{ transform: autoPressed ? 'scale(0.89)' : 'scale(1)' }}
+          >
+            <img
+              src="/ui/hud_4390/btn_auto.png"
+              alt="ออโต้"
+              draggable={false}
+              className={`pointer-events-none block h-full w-full select-none object-contain ${
+                autoHuntEnabled ? 'saturate-125' : ''
+              }`}
+            />
+            <span
+              aria-hidden="true"
+              className={`font-display pointer-events-none absolute bottom-[calc(2*var(--hud-u))] left-[46%] -translate-x-1/2 whitespace-nowrap text-[calc(8.2*var(--hud-u))] font-black leading-none tracking-tight ${
+                autoHuntEnabled
+                  ? 'text-emerald-950 drop-shadow-[0_1px_0_rgba(254,240,138,0.95)]'
+                  : 'text-[#1c1004]'
+              }`}
+            >
+              ออโต้
+            </span>
+          </button>
+
+          {/* Horizontal Side-by-Side Potions (H & G) directly under AUTO */}
+          {(onUseHpPotion || onUseDivineElixir) && (
+            <div className="flex shrink-0 items-center gap-[calc(4*var(--hud-u))]">
+              {onUseDivineElixir && (
+                <button
+                  type="button"
+                  disabled={!pvpActive && !canDrinkElixir}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (pvpActive) {
+                      onUseDivineElixir();
+                      return;
+                    }
+                    if (!canDrinkElixir) return;
+                    setElixirPressed(true);
+                    onUseDivineElixir();
+                  }}
+                  onPointerUp={() => setElixirPressed(false)}
+                  onPointerLeave={() => setElixirPressed(false)}
+                  onPointerCancel={() => setElixirPressed(false)}
+                  aria-label={
+                    pvpActive
+                      ? 'ถูกล็อคระหว่าง PVP (ห้ามฟื้นฟูเลือด)'
+                      : `ฟื้นฟูเซราฟิมสวรรค์ (G) · ฟื้น 50% นาน 3 วิ · คงเหลือ ${divineElixirs}`
+                  }
+                  title={
+                    pvpActive
+                      ? 'สถานะ PVP: ห้ามใช้ยาฟื้นฟูพลังชีวิตทุกชนิด'
+                      : `ฟื้นฟูเซราฟิมสวรรค์ [G] · ฟื้น HP 50% นาน 3 วิ (คูลดาวน์ 10 วิ · คงเหลือ ${divineElixirs})`
+                  }
+                  className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[calc(28*var(--hud-u))] shrink-0 rounded-full p-[calc(2.5*var(--hud-u))] focus-visible:outline-2 focus-visible:outline-sky-300 ${
+                    pvpActive
+                      ? 'cursor-not-allowed opacity-55 grayscale border-rose-500/70'
+                      : elixirHotActive
+                        ? 'knight-hud-circle-ring-divine brightness-120'
+                        : canDrinkElixir
+                          ? 'brightness-110 drop-shadow-[0_0_10px_rgba(56,189,248,0.55)] hover:brightness-120'
+                          : 'cursor-not-allowed opacity-65 grayscale-[30%]'
+                  }`}
+                  style={{ transform: elixirPressed ? 'scale(0.89)' : 'scale(1)' }}
+                >
+                  <span className="pointer-events-none relative block h-full w-full overflow-hidden rounded-full">
+                    <img
+                      src={resolveAssetUrl(DIVINE_ELIXIR_ICON_URL)}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      draggable={false}
+                      className={`block h-full w-full select-none object-contain ${
+                        elixirCdActive || pvpActive ? 'brightness-40 saturate-50' : ''
+                      }`}
+                    />
+                    {pvpActive ? (
+                      <span className="absolute inset-0 flex items-center justify-center bg-rose-950/55">
+                        <Ban className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                      </span>
+                    ) : (
+                      elixirCdActive && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 origin-bottom bg-black/70"
+                            style={{ transform: `scaleY(${elixirCdRatio})` }}
+                          />
+                          <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[clamp(9.5px,1.2vw,12.5px)] font-extrabold tabular-nums text-sky-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
+                            {divineElixirCooldown.toFixed(1)}
+                          </span>
+                        </>
+                      )
+                    )}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] right-0 rounded border border-sky-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7*var(--hud-u))] font-extrabold leading-tight text-sky-200"
+                  >
+                    G
+                  </span>
+                  {autoDivineElixirEnabled && (
+                    <span
+                      aria-hidden="true"
+                      className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] left-0 rounded border border-sky-300/80 bg-sky-950/95 px-[calc(2.2*var(--hud-u))] text-[calc(5.8*var(--hud-u))] font-black leading-tight text-sky-200"
+                    >
+                      A
+                    </span>
+                  )}
+                  <span className="font-display pointer-events-none absolute -bottom-[calc(3*var(--hud-u))] right-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-100">
+                    {divineElixirs}
+                  </span>
+                </button>
+              )}
+
+              {onUseHpPotion && (
+                <button
+                  type="button"
+                  disabled={!pvpActive && !canDrinkHpPotion}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (pvpActive) {
+                      onUseHpPotion();
+                      return;
+                    }
+                    if (!canDrinkHpPotion) return;
+                    setPotionPressed(true);
+                    onUseHpPotion();
+                  }}
+                  onPointerUp={() => setPotionPressed(false)}
+                  onPointerLeave={() => setPotionPressed(false)}
+                  onPointerCancel={() => setPotionPressed(false)}
+                  aria-label={
+                    pvpActive
+                      ? 'ถูกล็อคระหว่าง PVP (ห้ามฟื้นฟูเลือด)'
+                      : `ยาฟื้นพลัง HP (H) · ฟื้น 20% นาน 5 วิ · คงเหลือ ${hpPotions}`
+                  }
+                  title={
+                    pvpActive
+                      ? 'สถานะ PVP: ห้ามใช้ยาฟื้นฟูพลังชีวิตทุกชนิด'
+                      : `ยาฟื้นพลัง HP [H] · ฟื้น 20% นาน 5 วิ (คูลดาวน์ 5 วิ · คงเหลือ ${hpPotions})`
+                  }
+                  className={`tactile-hud-btn knight-hud-circle-ring pointer-events-auto relative aspect-square w-[calc(28*var(--hud-u))] shrink-0 rounded-full p-[calc(2.5*var(--hud-u))] focus-visible:outline-2 focus-visible:outline-rose-300 ${
+                    pvpActive
+                      ? 'cursor-not-allowed opacity-55 grayscale border-rose-500/70'
+                      : hpHotActive
+                        ? 'brightness-120 drop-shadow-[0_0_14px_rgba(74,222,128,0.9)]'
+                        : canDrinkHpPotion
+                          ? 'brightness-110 drop-shadow-[0_0_10px_rgba(244,63,94,0.55)] hover:brightness-120'
+                          : 'cursor-not-allowed opacity-65 grayscale-[30%]'
+                  }`}
+                  style={{ transform: potionPressed ? 'scale(0.89)' : 'scale(1)' }}
+                >
+                  <span className="pointer-events-none relative block h-full w-full overflow-hidden rounded-full">
+                    <img
+                      src={resolveAssetUrl('/ui/btn-potion.webp')}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      draggable={false}
+                      className={`block h-full w-full select-none object-contain ${
+                        hpCdActive || pvpActive ? 'brightness-40 saturate-50' : ''
+                      }`}
+                    />
+                    {pvpActive ? (
+                      <span className="absolute inset-0 flex items-center justify-center bg-rose-950/55">
+                        <Ban className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                      </span>
+                    ) : (
+                      hpCdActive && (
+                        <>
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 origin-bottom bg-black/65"
+                            style={{ transform: `scaleY(${hpCdRatio})` }}
+                          />
+                          <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[clamp(9.5px,1.2vw,12.5px)] font-extrabold tabular-nums text-emerald-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
+                            {hpPotionCooldown.toFixed(1)}
+                          </span>
+                        </>
+                      )
+                    )}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] right-0 rounded border border-emerald-300/80 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7*var(--hud-u))] font-extrabold leading-tight text-emerald-200"
+                  >
+                    H
+                  </span>
+                  {autoHpPotionEnabled && (
+                    <span
+                      aria-hidden="true"
+                      className="font-display pointer-events-none absolute -top-[calc(3*var(--hud-u))] left-0 rounded border border-emerald-300/80 bg-emerald-950/95 px-[calc(2.2*var(--hud-u))] text-[calc(5.8*var(--hud-u))] font-black leading-tight text-emerald-200"
+                    >
+                      A
+                    </span>
+                  )}
+                  <span className="font-display pointer-events-none absolute -bottom-[calc(3*var(--hud-u))] right-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-100">
+                    {hpPotions}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Middle Column: Jump stacked cleanly above Slide */}
         <div className="flex shrink-0 flex-col items-center gap-[calc(6*var(--hud-u))] pb-[calc(2*var(--hud-u))]">
           {/* Upper-Left Satellite: Jump (offset slightly inward along arc) */}
-          <div className="relative flex translate-x-[calc(8*var(--hud-u))] flex-col items-center">
+          <div className="relative flex translate-x-[calc(4*var(--hud-u))] flex-col items-center">
             <button
               type="button"
               onPointerDown={(e) => {
@@ -600,44 +1060,82 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
             </button>
           </div>
 
-          {/* Lower-Left Satellite: Slide (C) */}
-          <div className="relative flex flex-col items-center">
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setSlidePressed(true);
-                onSlide();
-              }}
-              onPointerUp={() => setSlidePressed(false)}
-              onPointerLeave={() => setSlidePressed(false)}
-              onPointerCancel={() => setSlidePressed(false)}
-              aria-label="สไลด์ (C)"
-              className={`tactile-hud-btn pointer-events-auto relative aspect-[223/207] w-[calc(57*var(--hud-u))] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
-                isSliding
-                  ? 'brightness-125 drop-shadow-[0_0_14px_rgba(52,211,153,0.9)]'
-                  : 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
-              }`}
-              style={{ transform: slidePressed ? 'scale(0.89)' : 'scale(1)' }}
-            >
-              <img
-                src="/ui/hud_4390/btn_slide.png"
-                alt="สไลด์"
-                draggable={false}
-                className="pointer-events-none block h-full w-full select-none object-contain"
-              />
-              <span
-                aria-hidden="true"
-                className="font-display pointer-events-none absolute right-[calc(4*var(--hud-u))] top-[calc(2*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold text-amber-200"
-              >
-                C
-              </span>
-            </button>
-          </div>
+          {/* Lower-Left Satellite: Slide (C) with 1.7s Cooldown Display */}
+          {(() => {
+            const slideCdActive = !isSliding && slideCooldownSec > 0.05;
+            const slideCdRatio = Math.min(
+              1,
+              Math.max(0, slideCooldownSec / Math.max(0.1, slideMaxCooldownSec)),
+            );
+            return (
+              <div className="relative flex flex-col items-center">
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (slideCdActive) return;
+                    setSlidePressed(true);
+                    onSlide();
+                  }}
+                  onPointerUp={() => setSlidePressed(false)}
+                  onPointerLeave={() => setSlidePressed(false)}
+                  onPointerCancel={() => setSlidePressed(false)}
+                  aria-label={
+                    slideCdActive
+                      ? `สไลด์กำลังคูลดาวน์ (เหลือ ${slideCooldownSec.toFixed(1)} วิ)`
+                      : 'สไลด์ (C)'
+                  }
+                  className={`tactile-hud-btn pointer-events-auto relative aspect-[223/207] w-[calc(57*var(--hud-u))] shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-amber-300 ${
+                    isSliding
+                      ? characterClass === 'mage'
+                        ? 'brightness-125 drop-shadow-[0_0_14px_rgba(192,132,252,0.95)]'
+                        : characterClass === 'assassin'
+                          ? 'brightness-125 drop-shadow-[0_0_14px_rgba(244,63,94,0.95)]'
+                          : characterClass === 'knight'
+                            ? 'brightness-125 drop-shadow-[0_0_14px_rgba(250,204,21,0.95)]'
+                            : 'brightness-125 drop-shadow-[0_0_14px_rgba(74,222,128,0.95)]'
+                      : slideCdActive
+                        ? 'brightness-75 grayscale-[55%] drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)]'
+                        : 'drop-shadow-[0_4px_10px_rgba(0,0,0,0.85)] hover:brightness-110'
+                  }`}
+                  style={{ transform: slidePressed ? 'scale(0.89)' : 'scale(1)' }}
+                >
+                  <span className="pointer-events-none relative block h-full w-full overflow-hidden rounded-full">
+                    <img
+                      src="/ui/hud_4390/btn_slide.png"
+                      alt="สไลด์"
+                      draggable={false}
+                      className={`block h-full w-full select-none object-contain ${
+                        slideCdActive ? 'brightness-50 saturate-50' : ''
+                      }`}
+                    />
+                    {slideCdActive && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-0 origin-bottom bg-black/68"
+                          style={{ transform: `scaleY(${slideCdRatio})` }}
+                        />
+                        <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[clamp(10px,1.25vw,13px)] font-extrabold tabular-nums text-amber-100 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
+                          {slideCooldownSec.toFixed(1)}
+                        </span>
+                      </>
+                    )}
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="font-display pointer-events-none absolute right-[calc(4*var(--hud-u))] top-[calc(2*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold text-amber-200"
+                  >
+                    C
+                  </span>
+                </button>
+              </div>
+            );
+          })()}
         </div>
 
-        {/* Far-Right Column: Transform Medallion stacked directly above Large Attack Medallion */}
+        {/* Far-Right Column: Transform Medallion above Large Attack Medallion */}
         <div className="flex shrink-0 flex-col items-center gap-[calc(6*var(--hud-u))]">
           <div className="relative flex flex-col items-center">
             <button
@@ -733,7 +1231,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
               >
                 R
               </span>
-              {!isTransformed ? (
+              {!isTransformed && (
                 <span
                   aria-hidden="true"
                   className={`font-display pointer-events-none absolute left-[calc(4*var(--hud-u))] top-[calc(2*var(--hud-u))] rounded border px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums ${
@@ -746,18 +1244,7 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
                 >
                   x{transformScrolls}
                 </span>
-              ) : transformRemainingSec > 0 ? (
-                <span
-                  aria-hidden="true"
-                  className={`font-display pointer-events-none absolute left-1/2 top-0 -translate-x-1/2 whitespace-nowrap rounded border px-[calc(5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold tabular-nums ${
-                    isAssassin
-                      ? 'border-rose-300/90 bg-rose-950/95 text-rose-100'
-                      : 'border-sky-300/90 bg-sky-950/95 text-sky-100'
-                  }`}
-                >
-                  {formatCountdown(Math.ceil(transformRemainingSec))}
-                </span>
-              ) : null}
+              )}
             </button>
           </div>
 

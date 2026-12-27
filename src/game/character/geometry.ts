@@ -917,3 +917,86 @@ export function createWolfShadowPlumeMaterial(isCrimson = false): THREE.ShaderMa
     `,
   });
 }
+
+export function createArmorPlus15AuraPointsMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: 0 },
+      uArmorColor: { value: new THREE.Color(0x93c5fd) },
+      uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+    vertexShader: `
+      attribute float aPhase;
+      attribute float aKind;
+      attribute float aSize;
+      attribute vec3 aDrift;
+      uniform float uTime;
+      uniform float uPixelRatio;
+      varying float vPhase;
+      varying float vKind;
+      void main() {
+        vPhase = aPhase;
+        vKind = aKind;
+        float t = uTime;
+        vec3 p = position + aDrift * sin(t * (aKind < 0.5 ? 0.72 : 1.05) + aPhase);
+        if (aKind < 0.5) {
+          p.y += sin(t * 0.62 + aPhase * 1.3) * 0.028;
+        }
+        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+        float dist = max(1.15, -mvPos.z);
+        float breath = aKind < 0.5
+          ? (0.90 + 0.14 * sin(t * 1.1 + aPhase))
+          : (0.82 + 0.28 * sin(t * 1.65 + aPhase * 2.1));
+        gl_PointSize = clamp((aSize * breath * uPixelRatio * 290.0) / dist, 1.5, 96.0);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uArmorColor;
+      varying float vPhase;
+      varying float vKind;
+      void main() {
+        if (uOpacity <= 0.004) discard;
+        vec2 p = (gl_PointCoord - 0.5) * 2.0;
+        float r = length(p);
+        if (r >= 1.0) discard;
+
+        vec3 tint = clamp(uArmorColor, vec3(0.08), vec3(1.0));
+        vec3 brightTint = mix(tint, vec3(1.0), 0.52);
+
+        if (vKind < 0.5) {
+          // Soft translucent dimensional vapor mist: never covers sculpted armor details
+          float ang = (abs(p.x) + abs(p.y) > 1e-4) ? atan(p.y, p.x) : 0.0;
+          float wisp = 0.76 + 0.24 * sin(ang * 2.0 - uTime * 0.85 + r * 3.4 + vPhase);
+          float cloud = exp(-r * r * 3.2) * pow(1.0 - r, 1.45) * wisp;
+          float slowBreathe = 0.40 + 0.60 * (0.5 + 0.5 * sin(uTime * 1.15 + vPhase));
+          float alpha = cloud * slowBreathe * 0.115 * uOpacity;
+          if (alpha <= 0.002) discard;
+          vec3 col = mix(tint, brightTint, cloud * 0.42);
+          gl_FragColor = vec4(col, alpha);
+        } else {
+          // Crisp yet delicate starlight sparkle that slowly blinks in and out
+          float core = exp(-r * r * 11.0);
+          float crossH = exp(-abs(p.y) * 10.5) * exp(-abs(p.x) * 2.6);
+          float crossV = exp(-abs(p.x) * 10.5) * exp(-abs(p.y) * 2.6);
+          float star = clamp(core * 0.85 + (crossH + crossV) * 0.55 * (1.0 - r), 0.0, 1.0);
+          float blinkWave = 0.5 + 0.5 * sin(uTime * 1.55 + vPhase * 2.7);
+          float subWave = 0.5 + 0.5 * cos(uTime * 0.82 + vPhase * 1.4);
+          float blink = (0.14 + 0.86 * pow(blinkWave, 2.8)) * (0.55 + 0.45 * subWave);
+          float alpha = star * blink * 0.64 * uOpacity;
+          if (alpha <= 0.003) discard;
+          vec3 col = mix(brightTint, vec3(1.0), core * 0.68);
+          gl_FragColor = vec4(col, alpha);
+        }
+      }
+    `,
+  });
+}
+

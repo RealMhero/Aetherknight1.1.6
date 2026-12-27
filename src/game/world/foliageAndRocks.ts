@@ -100,7 +100,7 @@ export function buildFoliageAndRocks(
   const isVillage = biome === 'village';
   const isDeadForest = biome === 'ghost_wasteland';
   const isCave = biome === 'demon_cave';
-  const isPharaohTemple = biome === 'pharaoh_temple' || biome === 'demon_dungeon';
+  const isPharaohTemple = biome === 'pharaoh_temple' || biome === 'demon_dungeon' || biome === 'ice_valley';
   const usesGlbTree = isHeavenForest || isVillage || isDeadForest;
 
   const uLeafWindTime = { value: 0 };
@@ -176,6 +176,7 @@ export function buildFoliageAndRocks(
       metalness: 0.02,
     }),
   );
+  leafMat.customProgramCacheKey = () => 'leaf-wind-v3';
   leafMat.onBeforeCompile = (shader) => {
     shader.uniforms.uLeafWindTime = uLeafWindTime;
     shader.vertexShader = shader.vertexShader
@@ -235,9 +236,9 @@ export function buildFoliageAndRocks(
 
       const mat = track(asset.material.clone());
       if (isDeadForest) {
-        mat.color.setHex(0x8b7e99);
+        mat.color.setHex(0xb9afc4);
       }
-      mat.customProgramCacheKey = () => 'tonmai1-wind-v1';
+      mat.customProgramCacheKey = () => 'tonmai1-wind-v3';
       mat.onBeforeCompile = (shader) => {
         shader.uniforms.uLeafWindTime = uLeafWindTime;
         shader.vertexShader = shader.vertexShader
@@ -299,7 +300,7 @@ export function buildFoliageAndRocks(
         map: textures.stoneRockColor,
         bumpMap: textures.stoneRockBump,
         bumpScale: 0.38,
-        color: 0x3b3542,
+        color: 0x635b6e,
         roughness: 0.96,
         metalness: 0.02,
       }),
@@ -315,7 +316,7 @@ export function buildFoliageAndRocks(
         bumpMap: textures.stoneRockBump,
         bumpScale: 0.34,
         roughnessMap: textures.stoneRockRoughness,
-        color: 0x7e838e,
+        color: 0xa6acb8,
         roughness: 0.9,
         metalness: 0.06,
       }),
@@ -327,7 +328,7 @@ export function buildFoliageAndRocks(
         map: textures.barkColor,
         bumpMap: textures.barkBump,
         bumpScale: 0.3,
-        color: 0x5c4f4a,
+        color: 0x8a7970,
         roughness: 0.88,
         metalness: 0.04,
       }),
@@ -488,19 +489,18 @@ export function buildFoliageAndRocks(
     scene.add(bushInst);
   }
 
-  // Sculpted Craggy Granite & Cavern Boulders
+  // Sculpted Weathered Granite & Cavern Boulders (organic low-poly rounded strata, mobile-friendly)
   const rockGeo = track(new THREE.IcosahedronGeometry(1.18, 1));
   const rPos = rockGeo.attributes.position;
   for (let i = 0; i < rPos.count; i++) {
     const vx = rPos.getX(i);
     const vy = rPos.getY(i);
     const vz = rPos.getZ(i);
-    const ridge1 = Math.abs(Math.sin(vx * 2.1 + vz * 1.7 + 0.6));
-    const ridge2 = Math.cos(vy * 3.2 - vx * 1.9) * 0.14;
-    const strata = Math.sin(vy * 5.2 + vx * 0.8) * 0.07;
-    const disp = 0.84 + ridge1 * 0.24 + ridge2 + strata;
-    const flatY = vy < -0.25 ? vy * 0.72 : vy;
-    rPos.setXYZ(i, vx * disp * 1.18, flatY * disp * 0.82, vz * disp * 1.02);
+    const ridge1 = Math.sin(vx * 1.9 + vz * 1.5 + 0.5) * 0.14;
+    const ridge2 = Math.cos(vy * 2.6 - vx * 1.7) * 0.11;
+    const disp = 0.88 + ridge1 + ridge2;
+    const flatY = vy < -0.22 ? vy * 0.68 : vy;
+    rPos.setXYZ(i, vx * disp * 1.18, flatY * disp * 0.78, vz * disp * 1.04);
   }
   rockGeo.computeVertexNormals();
 
@@ -547,7 +547,7 @@ export function buildFoliageAndRocks(
     update: (sceneryClock: number) => {
       uLeafWindTime.value = sceneryClock;
     },
-    setQuality: (quality: QualityLevel, shadowsEnabled: boolean, _isMobile: boolean) => {
+    setQuality: (quality: QualityLevel, shadowsEnabled: boolean, isMobile: boolean) => {
       const castMeshShadows = quality !== 'low' && shadowsEnabled;
       if (glbTreeInst) glbTreeInst.castShadow = false;
       if (graveMoundInst) graveMoundInst.castShadow = false;
@@ -555,7 +555,7 @@ export function buildFoliageAndRocks(
       if (headstoneInst) headstoneInst.castShadow = castMeshShadows;
       if (crossInst) crossInst.castShadow = castMeshShadows;
       bushInst.castShadow = false;
-      rockInst.castShadow = castMeshShadows;
+      rockInst.castShadow = castMeshShadows && !isMobile && quality === 'high';
     },
   };
 }

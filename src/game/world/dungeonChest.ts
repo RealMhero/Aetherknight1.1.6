@@ -65,6 +65,8 @@ export class DemonDungeonChest {
   private readonly innerGlowLight: THREE.PointLight;
   private readonly auraRing: THREE.Mesh;
   private readonly auraMat: THREE.MeshBasicMaterial;
+  private readonly lockRing: THREE.Mesh;
+  private readonly lockRingMat: THREE.MeshBasicMaterial;
   private readonly goldTrimMat: THREE.MeshStandardMaterial;
   private readonly lockGemMat: THREE.MeshStandardMaterial;
   private readonly woodMat: THREE.MeshStandardMaterial;
@@ -76,10 +78,11 @@ export class DemonDungeonChest {
   private flashTimer = 0;
   private openProgress = 0;
   private animClock = 0;
+  private isLocked = false;
   private disposed = false;
 
   constructor(x: number, y: number, z: number, maxHp: number, yaw = -Math.PI / 2) {
-    this.maxHp = Math.max(100, Math.round(maxHp));
+    this.maxHp = Math.max(1, Math.round(maxHp));
     this.hp = this.maxHp;
     this.position.set(x, y, z);
     this.group.position.copy(this.position);
@@ -181,6 +184,23 @@ export class DemonDungeonChest {
     this.auraRing.position.y = 0.06;
     this.group.add(this.auraRing);
 
+    // Target-lock indicator ring when clicked/selected
+    this.lockRingMat = track(
+      new THREE.MeshBasicMaterial({
+        color: 0xff3b30,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      }),
+    );
+    this.lockRing = new THREE.Mesh(track(new THREE.RingGeometry(1.88, 2.16, 36)), this.lockRingMat);
+    this.lockRing.rotation.x = -Math.PI / 2;
+    this.lockRing.position.y = 0.08;
+    this.lockRing.visible = false;
+    this.group.add(this.lockRing);
+
     // Plinth feet (4 forged iron-and-gold corner feet)
     const footGeo = track(new THREE.BoxGeometry(0.36, 0.16, 0.36));
     for (const fx of [-1.05, 1.05]) {
@@ -209,7 +229,7 @@ export class DemonDungeonChest {
     for (let i = 0; i < 6; i++) {
       const ang = (i / 6) * Math.PI * 2;
       const gMesh = new THREE.Mesh(
-        track(new THREE.OctahedronGeometry(0.14, 0)),
+        track(new THREE.SphereGeometry(0.13, 8, 6)),
         track(
           new THREE.MeshStandardMaterial({
             color: gemColors[i % gemColors.length],
@@ -286,12 +306,13 @@ export class DemonDungeonChest {
     // Front ornate skull/shield clasp lock + glowing crimson core gem
     const claspPlate = new THREE.Mesh(track(new THREE.BoxGeometry(0.46, 0.56, 0.14)), this.goldTrimMat);
     claspPlate.position.set(0, 0.88, 0.78);
-    const lockGem = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.16, 0)), this.lockGemMat);
+    const lockGem = new THREE.Mesh(track(new THREE.SphereGeometry(0.15, 8, 6)), this.lockGemMat);
+    lockGem.scale.set(1.0, 1.2, 0.72);
     lockGem.position.set(0, 0.9, 0.88);
     this.group.add(claspPlate, lockGem);
 
     // Warm treasure point light (gentle range so it illuminates Room 6 floor naturally)
-    this.innerGlowLight = new THREE.PointLight(0xffb830, 3.2, 14, 1.6);
+    this.innerGlowLight = new THREE.PointLight(0xffb830, 2.2, 11, 1.7);
     this.innerGlowLight.position.set(0, 1.65, 0);
     this.group.add(this.innerGlowLight);
 
@@ -370,6 +391,11 @@ export class DemonDungeonChest {
     tex.needsUpdate = true;
   }
 
+  public setLocked(locked: boolean): void {
+    this.isLocked = locked && !this.isBroken;
+    this.lockRing.visible = this.isLocked;
+  }
+
   public takeDamage(amount: number): boolean {
     if (this.isBroken || amount <= 0) return false;
     this.hp = Math.max(0, this.hp - amount);
@@ -378,6 +404,8 @@ export class DemonDungeonChest {
     this.redrawHpBar();
     if (this.hp <= 0) {
       this.isBroken = true;
+      this.isLocked = false;
+      this.lockRing.visible = false;
       this.hpSprite.visible = false;
       this.redrawHpBar();
       return true;
@@ -420,6 +448,14 @@ export class DemonDungeonChest {
     this.auraMat.opacity = this.isBroken
       ? 0.48 + Math.sin(this.animClock * 4.5) * 0.1
       : 0.28 + Math.sin(this.animClock * 2.6) * 0.08;
+    if (this.isLocked && !this.isBroken) {
+      this.lockRing.visible = true;
+      const lockPulse = 0.96 + Math.sin(this.animClock * 6.5) * 0.06;
+      this.lockRing.scale.setScalar(lockPulse);
+      this.lockRingMat.opacity = 0.72 + Math.sin(this.animClock * 6.5) * 0.24;
+    } else if (this.lockRing.visible) {
+      this.lockRing.visible = false;
+    }
 
     if (this.isBroken) {
       this.openProgress = Math.min(1, this.openProgress + dt * 2.4);

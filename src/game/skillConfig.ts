@@ -10,6 +10,7 @@ import {
 import { ASSASSIN_HUMAN_SKILLS, ASSASSIN_WOLF_SKILLS } from './assassinSkillConfig.js';
 import type { CharacterClass } from './mapData';
 import type { SkillKitId, SkillSlot } from './skills';
+import { STORM_PHOENIX_ICON_URL } from './stormPhoenixVfx';
 
 export type SkillVfxTheme = 'steel' | 'gold' | 'crimson' | 'azure' | 'violet';
 
@@ -32,8 +33,11 @@ export type BowPosePreset =
   | 'bow_multi_rain'
   | 'bow_golden_lightning'
   | 'bow_starlight_burst'
+  | 'bow_lv35_phoenix_rain'
   | 'bow_phoenix_strike'
-  | 'bow_apocalypse_storm';
+  | 'bow_lv40_phoenix_rain'
+  | 'bow_apocalypse_storm'
+  | 'bow_storm_phoenix';
 
 export type MageOrbPosePreset =
   | 'mage_arcane_bolt'
@@ -61,9 +65,28 @@ export type DaggerPosePreset =
   | 'wolf_claw_vortex'
   | 'wolf_fenrir_roar';
 
+export const BUFF_RENEW_BLINK_THRESHOLD_SEC = 10;
+
+export interface BuffEffectsSpec {
+  atkFlat?: number;
+  atkPct?: number; // e.g. 0.03 = +3% ATK
+  defFlat?: number;
+  defPct?: number; // e.g. -0.10 = -10% DEF
+  maxHpFlat?: number;
+  damageReductionPct?: number; // e.g. 0.10 = 10% damage absorb/reduction
+  critRatePct?: number; // e.g. 0.10 = +10% crit rate
+  critDmgFlat?: number; // e.g. 0.75 = +0.75x crit damage multiplier
+  attackSpeedPct?: number; // e.g. 0.05 = +5% attack speed
+  moveSpeedPct?: number; // e.g. 0.10 = +10% move speed
+  skillDamagePct?: number; // e.g. 0.10 = +10% skill damage
+  skillCooldownReductionPct?: number; // e.g. 20 = -20% skill cooldown
+  hpRegenPctPerSec?: number; // e.g. 0.0025 = 0.25% Max HP/s
+  hpCostFlatOnCast?: number; // e.g. 300 = -300 HP on cast (clamped min 1)
+}
+
 export interface SkillMetadata {
   id: string;
-  slotIndex: number; // 0-based index for skill bar (0..8 for 9-skill normal, 0..3 for 4-slot seraph)
+  slotIndex: number; // 0-based index for skill bar (0..8 for 9-skill normal, 0..3 for 4-slot seraph, 9..10 for buffs)
   level: number; // Required character level (1..50)
   name: string;
   nameTh: string;
@@ -73,7 +96,7 @@ export interface SkillMetadata {
   cooldown: number; // Cooldown in seconds
   vfxPreset: string;
   vfxTheme: SkillVfxTheme;
-  posePreset: DualSwordPosePreset | BowPosePreset | MageOrbPosePreset | DaggerPosePreset | 'legacy';
+  posePreset: DualSwordPosePreset | BowPosePreset | MageOrbPosePreset | DaggerPosePreset | 'legacy' | 'buff';
   legacyKit?: SkillKitId;
   legacySlot?: SkillSlot;
   icon: SpriteIconSpec | string;
@@ -82,6 +105,10 @@ export interface SkillMetadata {
   damageScale: number;
   range: number;
   aoeRadius: number;
+  isBuff?: boolean;
+  buffTier?: 'lv5' | 'lv45';
+  buffDurationSec?: number;
+  buffEffects?: BuffEffectsSpec;
 }
 
 export const KNIGHT_DUAL_SWORDS_SKILLS: readonly SkillMetadata[] = [
@@ -213,7 +240,7 @@ export const KNIGHT_DUAL_SWORDS_SKILLS: readonly SkillMetadata[] = [
     nameTh: 'เสยสวรรค์สะท้านฟ้า',
     descTh: 'เหวี่ยงดาบคู่เสยขึ้นกลางอากาศพร้อมกระโดดหมุนตัวฟันผ่าลงพื้น',
     goldCost: 7500,
-    castTime: 1.16,
+    castTime: 2.65,
     cooldown: 9.5,
     vfxPreset: 'steel_gold_ascension',
     vfxTheme: 'steel',
@@ -233,7 +260,7 @@ export const KNIGHT_DUAL_SWORDS_SKILLS: readonly SkillMetadata[] = [
     nameTh: 'มหายุทธ์ดาบเงาชาด',
     descTh: 'พุ่งรัวคมดาบเงา 5 จังหวะพร้อมปล่อยคลื่นพลังงานเหล็ก-แดงชาดพุ่งไปข้างหน้า',
     goldCost: 11000,
-    castTime: 1.24,
+    castTime: 2.85,
     cooldown: 11.0,
     vfxPreset: 'crimson_phantom_barrage',
     vfxTheme: 'crimson',
@@ -253,7 +280,7 @@ export const KNIGHT_DUAL_SWORDS_SKILLS: readonly SkillMetadata[] = [
     nameTh: 'พิพากษาราชันย์ดาบคู่',
     descTh: 'ท่าไม้ตายสูงสุด Lv.50 ปลดปล่อยคมดาบจักรพรรดิทอง-แดงชาดฟาดผ่ามิติและถล่มวงแหวนอัญมณี',
     goldCost: 18000,
-    castTime: 1.52,
+    castTime: 3.20,
     cooldown: 14.0,
     vfxPreset: 'crimson_gold_judgement',
     vfxTheme: 'crimson',
@@ -392,61 +419,61 @@ export const ELF_BOW_SKILLS: readonly SkillMetadata[] = [
     id: 'elf_bow_7',
     slotIndex: 6,
     level: 35,
-    name: 'Skyward Vault',
-    nameTh: 'ทะยานเวหาศรกระจาย (คอมโบ 1)',
-    descTh: 'จังหวะที่ 1: ดีดตัวขึ้นฟ้าด้วยลมพายุ ค้างตัวกลางอากาศ 0.8s พร้อมยิงศรกระจายเปิดทาง',
+    name: 'Phoenix Arrow Rain',
+    nameTh: 'ฝนศรพายุฟีนิกซ์ 10 ดอก',
+    descTh: 'ย่อยิงศรฟีนิกซ์มรกต 10 ดอกพุ่งทะยานขึ้นฟ้า 45-60 องศา กางแผ่เป็นม่านฝนศรอุกกาบาตกระหน่ำทะลุเป้า 400% ATK พร้อมสตั๊นลมและกระแทกล้มระเบิดวงแหวนรูน',
     goldCost: 7500,
-    castTime: 1.12,
+    castTime: 2.25,
     cooldown: 9.0,
     vfxPreset: 'azure_seraph_2',
     vfxTheme: 'azure',
-    posePreset: 'bow_starlight_burst',
+    posePreset: 'bow_lv35_phoenix_rain',
     icon: getElfBowSkillIconSpec(6),
     classId: 'elf',
     form: 'normal',
-    damageScale: 3.25,
+    damageScale: 4.0,
     range: 23,
-    aoeRadius: 5.4,
+    aoeRadius: 6.2,
   },
   {
     id: 'elf_bow_8',
     slotIndex: 7,
     level: 40,
-    name: 'Apex Twist',
-    nameTh: 'หมุนเวหา 8 ทิศ (คอมโบ 2)',
-    descTh: 'จังหวะที่ 2: หมุนตัว 360° กลางอากาศ ชะลอเวลา Cinematic Bullet-Time ยิงศรแสงนำทาง 8 ทิศทาง',
+    name: 'Emerald Phoenix Rain',
+    nameTh: 'ฝนศรฟีนิกซ์มรกต',
+    descTh: 'หมุนตัวถอยย่อชาร์จเกลียวลมมรกต ยิงศรปีกฟีนิกซ์พุ่งตรงใส่เป้าหมาย ตีลังกากลับหลังทะยานเวหา ระดมฝนศร 5 ระลอก แล้วดิ่งกระแทกเสาวายุวงแหวนรูน',
     goldCost: 11000,
-    castTime: 1.24,
+    castTime: 2.6,
     cooldown: 10.5,
     vfxPreset: 'crimson_phantom_barrage',
     vfxTheme: 'azure',
-    posePreset: 'bow_phoenix_strike',
+    posePreset: 'bow_lv40_phoenix_rain',
     icon: getElfBowSkillIconSpec(7),
     classId: 'elf',
     form: 'normal',
     damageScale: 3.7,
     range: 24,
-    aoeRadius: 6.4,
+    aoeRadius: 6.8,
   },
   {
     id: 'elf_bow_9',
     slotIndex: 8,
     level: 50,
-    name: 'Titanic Arrow Ground Strike',
-    nameTh: 'มหาศรยักษ์ปักพิภพ (คอมโบ 3 Ultimate)',
-    descTh: 'จังหวะที่ 3 (Ultimate): ง้างศรกลางเวหาเรียกมหาศรแสง bowkill ยาว 10 เมตรปักพื้น สร้างหลุมกระแทก คลื่นลม และรอยร้าวแสงมรกตทอง',
+    name: 'Storm Phoenix Arrow',
+    nameTh: 'ศรพายุฟีนิกซ์',
+    descTh: 'ย่อตัวพุ่งหลบซ้ายแบบอมตะ ยิงศรวายุ 3 ดอก วาร์ปพายุโผล่ขวาซัดอีก 3 ดอก ตีลังกาวงลมลอยฟ้า แล้วดิ่งยิงศรฟีนิกซ์ยักษ์ปักพิภพ 450% ATK พร้อมเลือดลมไหล 3 วินาที (ร่ายไวสมดุล 2.8s)',
     goldCost: 18000,
-    castTime: 1.56,
-    cooldown: 13.5,
+    castTime: 2.8,
+    cooldown: 11.5,
     vfxPreset: 'crimson_gold_judgement',
-    vfxTheme: 'gold',
-    posePreset: 'bow_apocalypse_storm',
-    icon: getElfBowSkillIconSpec(8),
+    vfxTheme: 'azure',
+    posePreset: 'bow_storm_phoenix',
+    icon: STORM_PHOENIX_ICON_URL,
     classId: 'elf',
     form: 'normal',
-    damageScale: 4.8,
+    damageScale: 4.5,
     range: 26,
-    aoeRadius: 8.5,
+    aoeRadius: 9.2,
   },
 ];
 
@@ -769,11 +796,11 @@ export const MAGE_ORB_SKILLS: readonly SkillMetadata[] = [
     id: 'mage_orb_7',
     slotIndex: 6,
     level: 35,
-    name: 'Thunder Cataclysm',
-    nameTh: 'อัสนีบาตถล่มปฐพี',
-    descTh: 'เรียกสายฟ้าสีม่วงเข้มสลับสว่างผ่าลงมาจากฟากฟ้ากระหน่ำพื้นที่เป้าหมายอย่างรุนแรง',
+    name: 'Abyssal Singularity',
+    nameTh: 'หลุมดำดาราอเวจี',
+    descTh: 'ลอยตัวกางวงแหวนเวทม่วงดำรัศมี 5 เมตร เรียก 6 หลุมดำดูดศัตรูเข้ามารวมกันแล้วระเบิดสายฟ้าม่วงรุนแรงพร้อมสถานะสตัน',
     goldCost: 9000,
-    castTime: 1.24,
+    castTime: 4.0,
     cooldown: 8.5,
     vfxPreset: 'mage_thunder_cataclysm',
     vfxTheme: 'violet',
@@ -783,19 +810,19 @@ export const MAGE_ORB_SKILLS: readonly SkillMetadata[] = [
     icon: getMageOrbSkillIconSpec(6),
     classId: 'mage',
     form: 'normal',
-    damageScale: 2.9,
+    damageScale: 3.2,
     range: 17,
-    aoeRadius: 6.4,
+    aoeRadius: 5.0,
   },
   {
     id: 'mage_orb_8',
     slotIndex: 7,
     level: 40,
-    name: 'Sovereign Aegis Burst',
-    nameTh: 'รัศมีจักรพรรดิเวท',
-    descTh: 'กางม่านออร่าจักรพรรดิสายฟ้าม่วงป้องกันและระเบิดคลื่นเวทสะท้อนศัตรูรอบตัว',
+    name: 'Spear of Satan',
+    nameTh: 'หอกเพลิงซาตาน',
+    descTh: 'ลอยตัวอัญเชิญตราผนึกปิศาจเหนือศีรษะ ก่อร่างหอกเพลิงโลหิตม่วงดำพุ่งทะลวงเป้าหมายและระเบิดหลุมเพลิงเผาไหม้รุนแรง',
     goldCost: 14000,
-    castTime: 1.26,
+    castTime: 4.0,
     cooldown: 9.5,
     vfxPreset: 'mage_sovereign_aegis',
     vfxTheme: 'violet',
@@ -805,19 +832,19 @@ export const MAGE_ORB_SKILLS: readonly SkillMetadata[] = [
     icon: getMageOrbSkillIconSpec(7),
     classId: 'mage',
     form: 'normal',
-    damageScale: 3.15,
-    range: 14,
-    aoeRadius: 6.8,
+    damageScale: 4.2,
+    range: 16,
+    aoeRadius: 6.4,
   },
   {
     id: 'mage_orb_9',
     slotIndex: 8,
     level: 50,
-    name: 'Astral Apocalypse',
-    nameTh: 'พิพากษาดาราอเวจี',
-    descTh: 'มหาเวทสูงสุด เปิดประตูมิติดาราสีม่วงกระหน่ำอัสนีบาตและระเบิดพลังล้างผลาญทั้งสมรภูมิ',
+    name: 'Astral Frost Meteor',
+    nameTh: 'มหาเวทอุกกาบาตเหมันต์ดารา',
+    descTh: 'เปิดประตูมิติ 4 ทิศ วาร์ปฟาดฟันก่อนเทเลพอร์ตเหนือวงแหวนฟากฟ้า ปล่อยฝนอุกกาบาตน้ำแข็งม่วง 5 ระลอกและระเบิดผลึกแช่แข็ง',
     goldCost: 25000,
-    castTime: 1.56,
+    castTime: 4.0,
     cooldown: 12.0,
     vfxPreset: 'mage_astral_apocalypse',
     vfxTheme: 'violet',
@@ -827,9 +854,9 @@ export const MAGE_ORB_SKILLS: readonly SkillMetadata[] = [
     icon: getMageOrbSkillIconSpec(8),
     classId: 'mage',
     form: 'normal',
-    damageScale: 3.65,
+    damageScale: 5.5,
     range: 18,
-    aoeRadius: 7.8,
+    aoeRadius: 7.5,
   },
 ];
 
@@ -970,11 +997,226 @@ export const ASSASSIN_WOLF_FORM_SKILLS: readonly SkillMetadata[] = ASSASSIN_WOLF
   aoeRadius: sk.aoeRadius,
 }));
 
+export const KNIGHT_BUFF_SKILLS: readonly SkillMetadata[] = [
+  {
+    id: 'knight_buff_5',
+    slotIndex: 9,
+    level: 5,
+    name: 'FORTIFY',
+    nameTh: 'เสริมแกร่งอัศวิน',
+    descTh: 'เพิ่มป้องกัน +75, โจมตี +75, เลือดสูงสุด +200 · แสดงผล 10 นาที · คูลดาวน์ 0 วินาที (ใช้ต่อเนื่องได้เมื่อบัพใกล้หมดกระพริบเตือน ≤10 วิ หรือหมดอายุแล้ว)',
+    goldCost: 300,
+    castTime: 0.58,
+    cooldown: 0,
+    vfxPreset: 'buff_gold_fortify',
+    vfxTheme: 'gold',
+    posePreset: 'buff',
+    icon: '/assets/buffs/knight_buff_5.png',
+    classId: 'knight',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv5',
+    buffDurationSec: 600,
+    buffEffects: { defFlat: 75, atkFlat: 75, maxHpFlat: 200 },
+  },
+  {
+    id: 'knight_buff_45',
+    slotIndex: 10,
+    level: 45,
+    name: 'BASTION',
+    nameTh: 'ป้อมปราการศักดิ์สิทธิ์',
+    descTh: 'ดูดซับ/ลดดาเมจ 10%, เพิ่มโจมตี +3% · แสดงผล 2 นาที · คูลดาวน์ 3 นาที (มีช่วงว่าง 1 นาทีก่อนใช้ซ้ำได้)',
+    goldCost: 14000,
+    castTime: 0.68,
+    cooldown: 180,
+    vfxPreset: 'buff_gold_bastion',
+    vfxTheme: 'gold',
+    posePreset: 'buff',
+    icon: '/assets/buffs/knight_buff_45.png',
+    classId: 'knight',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv45',
+    buffDurationSec: 120,
+    buffEffects: { damageReductionPct: 0.10, atkPct: 0.03 },
+  },
+];
+
+export const ELF_BUFF_SKILLS: readonly SkillMetadata[] = [
+  {
+    id: 'elf_buff_5',
+    slotIndex: 9,
+    level: 5,
+    name: 'SWIFT EYE',
+    nameTh: 'เนตรวายุเฉียบคม',
+    descTh: 'เพิ่มคริติคอล +10%, ความเร็วโจมตี +5% · แสดงผล 10 นาที · คูลดาวน์ 0 วินาที (ใช้ต่อเนื่องได้เมื่อบัพใกล้หมดกระพริบเตือน ≤10 วิ หรือหมดอายุแล้ว)',
+    goldCost: 300,
+    castTime: 0.58,
+    cooldown: 0,
+    vfxPreset: 'buff_emerald_swift',
+    vfxTheme: 'azure',
+    posePreset: 'buff',
+    icon: '/assets/buffs/elf_buff_5.png',
+    classId: 'elf',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv5',
+    buffDurationSec: 600,
+    buffEffects: { critRatePct: 0.10, attackSpeedPct: 0.05 },
+  },
+  {
+    id: 'elf_buff_45',
+    slotIndex: 10,
+    level: 45,
+    name: 'WIND GRACE',
+    nameTh: 'พรแห่งสายลม',
+    descTh: 'เพิ่มโจมตี +200, ป้องกัน +50, ฟื้นเลือด 0.25% Max HP/วิ · แสดงผล 2 นาที · คูลดาวน์ 3 นาที (มีช่วงว่าง 1 นาทีก่อนใช้ซ้ำได้)',
+    goldCost: 14000,
+    castTime: 0.68,
+    cooldown: 180,
+    vfxPreset: 'buff_emerald_grace',
+    vfxTheme: 'azure',
+    posePreset: 'buff',
+    icon: '/assets/buffs/elf_buff_45.png',
+    classId: 'elf',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv45',
+    buffDurationSec: 120,
+    buffEffects: { atkFlat: 200, defFlat: 50, hpRegenPctPerSec: 0.0025 },
+  },
+];
+
+export const MAGE_BUFF_SKILLS: readonly SkillMetadata[] = [
+  {
+    id: 'mage_buff_5',
+    slotIndex: 9,
+    level: 5,
+    name: 'ARCANE FORCE',
+    nameTh: 'พลังอาคมผสาน',
+    descTh: 'เพิ่มโจมตี +200, ดาเมจสกิล +10% · แสดงผล 10 นาที · คูลดาวน์ 0 วินาที (ใช้ต่อเนื่องได้เมื่อบัพใกล้หมดกระพริบเตือน ≤10 วิ หรือหมดอายุแล้ว)',
+    goldCost: 300,
+    castTime: 0.58,
+    cooldown: 0,
+    vfxPreset: 'buff_violet_force',
+    vfxTheme: 'violet',
+    posePreset: 'buff',
+    icon: '/assets/buffs/mage_buff_5.png',
+    classId: 'mage',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv5',
+    buffDurationSec: 600,
+    buffEffects: { atkFlat: 200, skillDamagePct: 0.10 },
+  },
+  {
+    id: 'mage_buff_45',
+    slotIndex: 10,
+    level: 45,
+    name: 'OVERCLOCK',
+    nameTh: 'เร่งพลังเวทเกินขีด',
+    descTh: 'ลดคูลดาวน์สกิล 20%, โจมตี +100, ลดป้องกัน 10%, เสียเลือด 300 (ไม่ตาย/คงเหลือขั้นต่ำ 1 HP) · แสดงผล 2 นาที · คูลดาวน์ 3 นาที (มีช่วงว่าง 1 นาที)',
+    goldCost: 14000,
+    castTime: 0.68,
+    cooldown: 180,
+    vfxPreset: 'buff_violet_overclock',
+    vfxTheme: 'violet',
+    posePreset: 'buff',
+    icon: '/assets/buffs/mage_buff_45.png',
+    classId: 'mage',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv45',
+    buffDurationSec: 120,
+    buffEffects: { skillCooldownReductionPct: 20, atkFlat: 100, defPct: -0.10, hpCostFlatOnCast: 300 },
+  },
+];
+
+export const ASSASSIN_BUFF_SKILLS: readonly SkillMetadata[] = [
+  {
+    id: 'assassin_buff_5',
+    slotIndex: 9,
+    level: 5,
+    name: 'SHADOW HASTE',
+    nameTh: 'ก้าวเงาว่องไว',
+    descTh: 'เพิ่มความเร็วโจมตี +10%, ความเร็วเคลื่อนที่ +10% · แสดงผล 10 นาที · คูลดาวน์ 0 วินาที (ใช้ต่อเนื่องได้เมื่อบัพใกล้หมดกระพริบเตือน ≤10 วิ หรือหมดอายุแล้ว)',
+    goldCost: 300,
+    castTime: 0.58,
+    cooldown: 0,
+    vfxPreset: 'buff_crimson_haste',
+    vfxTheme: 'crimson',
+    posePreset: 'buff',
+    icon: '/assets/buffs/assassin_buff_5.png',
+    classId: 'assassin',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv5',
+    buffDurationSec: 600,
+    buffEffects: { attackSpeedPct: 0.10, moveSpeedPct: 0.10 },
+  },
+  {
+    id: 'assassin_buff_45',
+    slotIndex: 10,
+    level: 45,
+    name: 'FATAL STRIKE',
+    nameTh: 'สังหารเฉียบขาด',
+    descTh: 'เพิ่มคริติคอล +5%, แรงคริติคอล +0.75× · แสดงผล 2 นาที · คูลดาวน์ 3 นาที (มีช่วงว่าง 1 นาทีก่อนใช้ซ้ำได้)',
+    goldCost: 14000,
+    castTime: 0.68,
+    cooldown: 180,
+    vfxPreset: 'buff_crimson_fatal',
+    vfxTheme: 'crimson',
+    posePreset: 'buff',
+    icon: '/assets/buffs/assassin_buff_45.png',
+    classId: 'assassin',
+    form: 'normal',
+    damageScale: 0,
+    range: 0,
+    aoeRadius: 0,
+    isBuff: true,
+    buffTier: 'lv45',
+    buffDurationSec: 120,
+    buffEffects: { critRatePct: 0.05, critDmgFlat: 0.75 },
+  },
+];
+
+export const ALL_BUFF_SKILLS: readonly SkillMetadata[] = [
+  ...KNIGHT_BUFF_SKILLS,
+  ...ELF_BUFF_SKILLS,
+  ...MAGE_BUFF_SKILLS,
+  ...ASSASSIN_BUFF_SKILLS,
+];
+
 export const ALL_SKILLS: readonly SkillMetadata[] = [
   ...KNIGHT_DUAL_SWORDS_SKILLS,
+  ...KNIGHT_BUFF_SKILLS,
   ...ELF_BOW_SKILLS,
+  ...ELF_BUFF_SKILLS,
   ...MAGE_ORB_SKILLS,
+  ...MAGE_BUFF_SKILLS,
   ...ASSASSIN_DAGGER_SKILLS,
+  ...ASSASSIN_BUFF_SKILLS,
   ...KNIGHT_SERAPH_SKILLS,
   ...ELF_SERAPH_SKILLS,
   ...MAGE_SERAPH_SKILLS,
@@ -988,6 +1230,13 @@ export function getSkillById(id: string | null | undefined): SkillMetadata | nul
   return SKILL_BY_ID.get(id) ?? null;
 }
 
+export function getBuffSkillsForClass(characterClass: CharacterClass): readonly SkillMetadata[] {
+  if (characterClass === 'elf') return ELF_BUFF_SKILLS;
+  if (characterClass === 'mage') return MAGE_BUFF_SKILLS;
+  if (characterClass === 'assassin') return ASSASSIN_BUFF_SKILLS;
+  return KNIGHT_BUFF_SKILLS;
+}
+
 export function getDefaultLearnedSkills(characterClass: CharacterClass): string[] {
   if (characterClass === 'elf') return ['elf_bow_1'];
   if (characterClass === 'mage') return ['mage_orb_1'];
@@ -996,10 +1245,10 @@ export function getDefaultLearnedSkills(characterClass: CharacterClass): string[
 }
 
 export function getLearnableSkillsForClass(characterClass: CharacterClass): readonly SkillMetadata[] {
-  if (characterClass === 'elf') return ELF_BOW_SKILLS;
-  if (characterClass === 'mage') return MAGE_ORB_SKILLS;
-  if (characterClass === 'assassin') return ASSASSIN_DAGGER_SKILLS;
-  return KNIGHT_DUAL_SWORDS_SKILLS;
+  if (characterClass === 'elf') return [...ELF_BOW_SKILLS, ...ELF_BUFF_SKILLS];
+  if (characterClass === 'mage') return [...MAGE_ORB_SKILLS, ...MAGE_BUFF_SKILLS];
+  if (characterClass === 'assassin') return [...ASSASSIN_DAGGER_SKILLS, ...ASSASSIN_BUFF_SKILLS];
+  return [...KNIGHT_DUAL_SWORDS_SKILLS, ...KNIGHT_BUFF_SKILLS];
 }
 
 export function getSkillsForClassAndForm(
@@ -1012,10 +1261,10 @@ export function getSkillsForClassAndForm(
     if (characterClass === 'assassin') return ASSASSIN_WOLF_FORM_SKILLS;
     return KNIGHT_SERAPH_SKILLS;
   }
-  if (characterClass === 'elf') return ELF_BOW_SKILLS;
-  if (characterClass === 'mage') return MAGE_ORB_SKILLS;
-  if (characterClass === 'assassin') return ASSASSIN_DAGGER_SKILLS;
-  return KNIGHT_DUAL_SWORDS_SKILLS;
+  if (characterClass === 'elf') return [...ELF_BOW_SKILLS, ...ELF_BUFF_SKILLS];
+  if (characterClass === 'mage') return [...MAGE_ORB_SKILLS, ...MAGE_BUFF_SKILLS];
+  if (characterClass === 'assassin') return [...ASSASSIN_DAGGER_SKILLS, ...ASSASSIN_BUFF_SKILLS];
+  return [...KNIGHT_DUAL_SWORDS_SKILLS, ...KNIGHT_BUFF_SKILLS];
 }
 
 export function getActiveBarSkillsForState(

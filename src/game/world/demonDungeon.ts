@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import { mergeStaticGroupByMaterial } from '../performanceOptimizer';
 import {
   DEMON_DUNGEON_GATES,
   DEMON_DUNGEON_ROOMS,
   type DungeonGateDef,
 } from '../demonDungeonConfig';
 import type { WorldMapData } from '../mapData';
+import { loadTerrainTileTexture } from '../terrain';
 import type { ProceduralTexturePack } from '../textures';
 import { createTorchClusterController } from './torchEffect';
 import { seededRand, type TrackDisposableFn, type WalkablePlatform, type WorldCollider } from './types';
@@ -335,6 +337,13 @@ function createTortureSigilTexture(track: TrackDisposableFn): THREE.CanvasTextur
   const cy = 256;
   ctx.clearRect(0, 0, size, size);
 
+  const glow = ctx.createRadialGradient(cx, cy, 16, cx, cy, 220);
+  glow.addColorStop(0, 'rgba(239, 68, 68, 0.35)');
+  glow.addColorStop(0.7, 'rgba(185, 28, 28, 0.14)');
+  glow.addColorStop(1, 'rgba(185, 28, 28, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, size, size);
+
   ctx.strokeStyle = '#ef4444';
   ctx.shadowColor = '#b91c1c';
   ctx.shadowBlur = 14;
@@ -348,29 +357,13 @@ function createTortureSigilTexture(track: TrackDisposableFn): THREE.CanvasTextur
   ctx.arc(cx, cy, 150, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Four-pointed blade cross
-  ctx.beginPath();
+  // Flowing curved arcane ring arcs
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2;
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(a) * 215, cy + Math.sin(a) * 215);
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a) * 110, cy + Math.sin(a) * 110, 62, 0, Math.PI * 2);
+    ctx.stroke();
   }
-  ctx.stroke();
-
-  ctx.beginPath();
-  for (let i = 0; i < 4; i++) {
-    const a = (i * Math.PI) / 2;
-    const b = a + Math.PI / 4;
-    const x1 = cx + Math.cos(a) * 185;
-    const y1 = cy + Math.sin(a) * 185;
-    const x2 = cx + Math.cos(b) * 82;
-    const y2 = cy + Math.sin(b) * 82;
-    if (i === 0) ctx.moveTo(x1, y1);
-    else ctx.lineTo(x1, y1);
-    ctx.lineTo(x2, y2);
-  }
-  ctx.closePath();
-  ctx.stroke();
 
   const tex = track(new THREE.CanvasTexture(canvas));
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -396,16 +389,15 @@ function createCarpetTexture(track: TrackDisposableFn): THREE.CanvasTexture {
   ctx.fillStyle = '#991b22';
   ctx.fillRect(28, 0, w - 56, h);
 
-  // Subtle woven diamond motifs
-  ctx.strokeStyle = 'rgba(212, 161, 61, 0.55)';
+  // Soft circular woven damask medallions (no geometric diamonds)
+  ctx.strokeStyle = 'rgba(212, 161, 61, 0.52)';
   ctx.lineWidth = 3;
   for (let y = 32; y < h; y += 64) {
     ctx.beginPath();
-    ctx.moveTo(w / 2, y - 22);
-    ctx.lineTo(w / 2 + 44, y);
-    ctx.lineTo(w / 2, y + 22);
-    ctx.lineTo(w / 2 - 44, y);
-    ctx.closePath();
+    ctx.ellipse(w / 2, y, 42, 22, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(w / 2, y, 10, 0, Math.PI * 2);
     ctx.stroke();
   }
 
@@ -452,10 +444,8 @@ export function buildDemonDungeon(
   const tortureSigilTex = createTortureSigilTexture(track);
   const carpetTex = createCarpetTexture(track);
 
-  const makeFloorMat = (repX: number, repZ: number, tint = 0xa69894): THREE.MeshStandardMaterial => {
-    const c = track(flagTex.color.clone());
-    c.repeat.set(repX, repZ);
-    c.needsUpdate = true;
+  const makeFloorMat = (repX: number, repZ: number, tint = 0xd2c4bd): THREE.MeshStandardMaterial => {
+    const c = loadTerrainTileTexture('dungeon_stone.jpg', repX, repZ);
     const b = track(flagTex.bump.clone());
     b.repeat.set(repX, repZ);
     b.needsUpdate = true;
@@ -477,10 +467,10 @@ export function buildDemonDungeon(
 
   const wallStoneMat = track(
     new THREE.MeshStandardMaterial({
-      map: textures.castleStoneColor,
+      map: loadTerrainTileTexture('ashlar_tile.jpg', 3, 2),
       bumpMap: textures.castleStoneBump,
       bumpScale: 0.36,
-      color: 0x5c504f,
+      color: 0x92827f,
       roughness: 0.88,
       metalness: 0.08,
     }),
@@ -488,10 +478,10 @@ export function buildDemonDungeon(
 
   const darkRockMat = track(
     new THREE.MeshStandardMaterial({
-      map: textures.stoneRockColor,
+      map: loadTerrainTileTexture('cave_rock.jpg', 2, 2),
       bumpMap: textures.stoneRockBump,
       bumpScale: 0.45,
-      color: 0x3b3133,
+      color: 0x6a5a5c,
       roughness: 0.94,
       metalness: 0.06,
     }),
@@ -499,7 +489,7 @@ export function buildDemonDungeon(
 
   const ironMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x2d292d,
+      color: 0x4c464d,
       roughness: 0.36,
       metalness: 0.88,
     }),
@@ -552,24 +542,26 @@ export function buildDemonDungeon(
     }),
   );
 
+  const lavaBasaltTex = loadTerrainTileTexture('lava_basalt.jpg', 5, 16);
+  const lavaFallBasaltTex = loadTerrainTileTexture('lava_basalt.jpg', 2, 3);
   const lavaMat = track(
     new THREE.MeshStandardMaterial({
-      map: lavaTex,
+      map: lavaBasaltTex,
       emissiveMap: lavaTex,
       emissive: new THREE.Color(0xff6b1a),
-      emissiveIntensity: 1.9,
-      roughness: 0.28,
+      emissiveIntensity: 1.65,
+      roughness: 0.32,
       metalness: 0.05,
     }),
   );
 
   const lavaFallMat = track(
     new THREE.MeshStandardMaterial({
-      map: lavaFallTex,
+      map: lavaFallBasaltTex,
       emissiveMap: lavaFallTex,
       emissive: new THREE.Color(0xff7714),
-      emissiveIntensity: 2.1,
-      roughness: 0.22,
+      emissiveIntensity: 1.85,
+      roughness: 0.26,
       metalness: 0.05,
       side: THREE.DoubleSide,
     }),
@@ -598,7 +590,7 @@ export function buildDemonDungeon(
       map: textures.castleStoneColor,
       bumpMap: textures.castleStoneBump,
       bumpScale: 0.22,
-      color: 0x625a5d,
+      color: 0x92888c,
       roughness: 0.72,
       metalness: 0.18,
     }),
@@ -741,7 +733,7 @@ export function buildDemonDungeon(
     root.add(g);
   };
 
-  const addBrazier = (x: number, y: number, z: number, scale = 1.0, lightRange = 16, intensity = 2.6) => {
+  const addBrazier = (x: number, y: number, z: number, scale = 1.0, lightRange = 22, intensity = 3.4) => {
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.scale.setScalar(scale);
@@ -810,6 +802,7 @@ export function buildDemonDungeon(
       g.add(bar);
     }
 
+    g.userData.noMerge = true;
     root.add(g);
     swingingCages.push({ group: g, phase: rand() * Math.PI * 2, baseRotZ: (rand() - 0.5) * 0.04 });
   };
@@ -831,7 +824,7 @@ export function buildDemonDungeon(
     // Body
     const torso = new THREE.Mesh(track(new THREE.CylinderGeometry(0.56, 0.44, 1.45, 8)), statueMat);
     torso.position.y = 3.05;
-    const head = new THREE.Mesh(track(new THREE.DodecahedronGeometry(0.42, 0)), statueMat);
+    const head = new THREE.Mesh(track(new THREE.SphereGeometry(0.4, 8, 6)), statueMat);
     head.position.set(0, 4.05, 0.08);
     // Glowing red eyes
     const eyeMat = track(
@@ -898,15 +891,13 @@ export function buildDemonDungeon(
     g.position.set(x, y, z);
     g.scale.setScalar(scale);
 
-    for (let i = 0; i < 4; i++) {
-      const ang = (i / 4) * Math.PI * 2 + rand() * 0.5;
-      const h = 1.1 + rand() * 1.3;
-      const shard = new THREE.Mesh(track(new THREE.ConeGeometry(0.24 + rand() * 0.14, h, 5)), crystalRedMat);
-      shard.position.set(Math.cos(ang) * 0.28, h * 0.42, Math.sin(ang) * 0.28);
-      shard.rotation.z = (rand() - 0.5) * 0.42;
-      shard.rotation.x = (rand() - 0.5) * 0.42;
-      g.add(shard);
-    }
+    const mainStone = new THREE.Mesh(track(new THREE.IcosahedronGeometry(0.65, 1)), darkRockMat);
+    mainStone.scale.set(1.2, 0.72, 1.0);
+    mainStone.position.y = 0.28;
+    const emberStone = new THREE.Mesh(track(new THREE.SphereGeometry(0.34, 7, 5)), crystalRedMat);
+    emberStone.scale.set(0.95, 1.15, 0.95);
+    emberStone.position.set(0.15, 0.62, 0);
+    g.add(mainStone, emberStone);
     root.add(g);
   };
 
@@ -995,8 +986,8 @@ export function buildDemonDungeon(
     archLintel.castShadow = true;
     g.add(archLintel);
 
-    // Horned skull keystone over arch
-    const keystone = new THREE.Mesh(track(new THREE.DodecahedronGeometry(0.95, 0)), boneMat);
+    const keystone = new THREE.Mesh(track(new THREE.SphereGeometry(0.88, 8, 6)), boneMat);
+    keystone.scale.set(1.05, 0.95, 0.85);
     keystone.position.set(0, archH + 1.0, 1.1);
     const keystoneBack = keystone.clone();
     keystoneBack.position.z = -1.1;
@@ -1042,10 +1033,12 @@ export function buildDemonDungeon(
         }),
       );
       sealMaterials.push(lockMat);
-      const lockSigil = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.78, 0)), lockMat);
+      const lockSigil = new THREE.Mesh(track(new THREE.SphereGeometry(0.65, 8, 6)), lockMat);
+      lockSigil.scale.set(1.0, 1.25, 0.72);
       lockSigil.position.set(0, 3.8, 0);
       port.add(lockSigil);
 
+      port.userData.noMerge = true;
       g.add(port);
       runtime.portcullisGroup = port;
     } else {
@@ -1078,6 +1071,8 @@ export function buildDemonDungeon(
       };
       const left = makeDoorLeaf(-1);
       const right = makeDoorLeaf(1);
+      left.userData.noMerge = true;
+      right.userData.noMerge = true;
       g.add(left, right);
       runtime.doorLeftPivot = left;
       runtime.doorRightPivot = right;
@@ -1108,15 +1103,15 @@ export function buildDemonDungeon(
   chasmBackdrop.position.set(0, -14.0, 8);
   root.add(chasmBackdrop);
 
-  // Dramatic canyon cliffs flanking central lava chasm (never intersecting walkways!)
-  for (let i = 0; i < 24; i++) {
-    const cz = -96 + i * 10.5;
+  // Dramatic canyon cliffs flanking central lava chasm (reduced for mobile smoothness)
+  for (let i = 0; i < 12; i++) {
+    const cz = -92 + i * 20.5;
     for (const cx of [-5.5, 49.5]) {
       if (cz > -54 && cz < -26) continue; // bridge opening 3
       if (cz > -7 && cz < 15) continue; // corridor opening 4->5
       if (cz > 40 && cz < 64) continue; // bridge opening 5->6
       const cliff = new THREE.Mesh(
-        track(new THREE.DodecahedronGeometry(6.4 + rand() * 3.4, 0)),
+        track(new THREE.IcosahedronGeometry(6.4 + rand() * 3.2, 1)),
         darkRockMat,
       );
       cliff.position.set(cx + (rand() - 0.5) * 2.5, -5.2 + rand() * 3.2, cz);
@@ -1185,7 +1180,7 @@ export function buildDemonDungeon(
   const skullGroup = new THREE.Group();
   skullGroup.position.set(-104, 2.4, -74.6);
   skullGroup.scale.setScalar(1.55);
-  const cliffMound = new THREE.Mesh(track(new THREE.DodecahedronGeometry(6.8, 1)), darkRockMat);
+  const cliffMound = new THREE.Mesh(track(new THREE.IcosahedronGeometry(6.8, 1)), darkRockMat);
   cliffMound.scale.set(1.6, 1.25, 0.72);
   cliffMound.position.set(0, 4.6, -1.6);
   const brow = new THREE.Mesh(track(new THREE.BoxGeometry(8.6, 2.6, 3.0)), wallStoneMat);
@@ -1218,11 +1213,9 @@ export function buildDemonDungeon(
   skullGroup.add(cliffMound, brow, cheekL, cheekR, sEyeL, sEyeR);
   root.add(skullGroup);
 
-  // Cleanly grounded Room 1 perimeter props (far from central walkway & Gate 0!)
+  // Cleanly grounded Room 1 perimeter props
   addCrystalCluster(-121.0, 2.4, -67.0, 1.7);
   addCrystalCluster(-87.0, 2.4, -67.0, 1.6);
-  addCrystalCluster(-122.0, 0, -29.5, 1.85);
-  addCrystalCluster(-86.0, 0, -29.0, 1.6);
   addBonesPile(-116.0, 0, -28.0);
   addBonesPile(-96.0, 0, -27.5);
   addCrate(-123.5, 0, -48.0, 1.5, 0.25);
@@ -1232,8 +1225,6 @@ export function buildDemonDungeon(
   addBrazier(-93.5, 2.4, -61.8, 1.25);
   addBrazier(-84.5, 0, -47.0, 1.35);
   addBrazier(-84.5, 0, -33.0, 1.35);
-  addBrazier(-116.0, 0, -54.0, 1.25);
-  addBrazier(-92.0, 0, -54.0, 1.25);
   // Crisp floor guide chevrons leading straight down stairs and directly into Gate 0!
   addGuideChevron(-104.0, 0, -49.0, Math.PI);
   addGuideChevron(-104.0, 0, -40.0, Math.PI / 2);
@@ -1262,16 +1253,16 @@ export function buildDemonDungeon(
     [-51.0, -63.0, 8.0],
     [-25.0, -63.0, 7.6],
   ] as const) {
-    const pool = new THREE.Mesh(track(new THREE.CircleGeometry(pr, 28)), bloodMat);
+    const pool = new THREE.Mesh(track(new THREE.CircleGeometry(pr, 18)), bloodMat);
     pool.rotation.x = -Math.PI / 2;
     pool.position.set(px, 0.05, pz);
     root.add(pool);
-    const rim = new THREE.Mesh(track(new THREE.TorusGeometry(pr, 0.52, 8, 28)), darkRockMat);
+    const rim = new THREE.Mesh(track(new THREE.TorusGeometry(pr, 0.52, 6, 18)), darkRockMat);
     rim.rotation.x = Math.PI / 2;
     rim.position.set(px, 0.14, pz);
     root.add(rim);
   }
-  const fountHead = new THREE.Mesh(track(new THREE.DodecahedronGeometry(3.6, 0)), darkRockMat);
+  const fountHead = new THREE.Mesh(track(new THREE.IcosahedronGeometry(3.6, 1)), darkRockMat);
   fountHead.position.set(-38, 6.2, -73.8);
   const fountStream = new THREE.Mesh(track(new THREE.CylinderGeometry(0.55, 0.85, 6.6, 10)), bloodMat);
   fountStream.position.set(-38, 3.0, -72.8);
@@ -1285,12 +1276,9 @@ export function buildDemonDungeon(
   addHangingCage(-38, 2.4, -64);
   addHangingCage(-26, 2.0, -59);
   addBrazier(-61, 0, -47.5, 1.3);
-  addBrazier(-61, 0, -32.5, 1.3);
-  addBrazier(-14.5, 0, -47.5, 1.3);
   addBrazier(-14.5, 0, -32.5, 1.3);
   addBrazier(-38, 0, -54.0, 1.3);
-  addWallTorch(-51.0, 5.2, -74.0);
-  addWallTorch(-25.0, 5.2, -74.0);
+  addWallTorch(-38.0, 5.2, -74.0);
   addBonesPile(-42, 0, -29);
   addBonesPile(-28, 0, -30);
   addGuideChevron(-20.0, 0, -40.0, Math.PI / 2);
@@ -1315,7 +1303,7 @@ export function buildDemonDungeon(
       post.position.set(bx, 1.4, bz);
       post.castShadow = true;
       root.add(post);
-      if (i % 2 === 1) {
+      if (i === 3 && bz === -49.8) {
         addWallTorch(bx, 3.1, bz);
       }
       if (i < 6) {
@@ -1402,12 +1390,8 @@ export function buildDemonDungeon(
   addHangingCage(84, 2.2, -63);
   addHangingCage(96, 2.0, -59);
   addBrazier(60, 0, -30, 1.3);
-  addBrazier(108, 0, -30, 1.3);
-  addBrazier(60, 0, -64, 1.3);
   addBrazier(108, 0, -64, 1.3);
-  addWallTorch(72, 5.2, -74.5);
   addWallTorch(84, 5.2, -74.5);
-  addWallTorch(96, 5.2, -74.5);
   addGuideChevron(84.0, 0, -31.5, Math.PI);
 
   /* --------------------- Corridor 4 -> 5 (16m wide sweeping L-bridge!) --------------------- */
@@ -1420,8 +1404,6 @@ export function buildDemonDungeon(
   addLowParapet(-8.8, 12.0, 92.6, 12.0, 0, 1.3);
   addBrazier(84, 0, 8.8, 1.15);
   addBrazier(52, 0, -2.5, 1.15);
-  addBrazier(52, 0, 10.5, 1.15);
-  addBrazier(14, 0, -2.5, 1.15);
   addBrazier(14, 0, 10.5, 1.15);
   addGuideChevron(62.0, 0, 4.0, -Math.PI / 2);
   addGuideChevron(26.0, 0, 4.0, -Math.PI / 2);
@@ -1502,7 +1484,7 @@ export function buildDemonDungeon(
   addWalkableSlab(20, 52, 58.8, 18.8, 0, 2.4, makeFloorMat(8, 3, 0xac9a8d));
   addLowParapet(-8.8, 43.2, 48.8, 43.2, 0, 1.35);
   addLowParapet(-8.8, 60.8, 48.8, 60.8, 0, 1.35);
-  for (const bx of [6, 20, 34]) {
+  for (const bx of [20]) {
     addBrazier(bx, 0, 44.5, 1.25);
     addBrazier(bx, 0, 59.5, 1.25);
   }
@@ -1607,9 +1589,10 @@ export function buildDemonDungeon(
   thCushion.position.y = 1.45;
   const thBack = new THREE.Mesh(track(new THREE.BoxGeometry(4.8, 7.6, 0.9)), darkRockMat);
   thBack.position.set(0, 4.4, -1.0);
-  const thSkull = new THREE.Mesh(track(new THREE.DodecahedronGeometry(1.15, 0)), boneMat);
+  const thSkull = new THREE.Mesh(track(new THREE.SphereGeometry(1.05, 8, 6)), boneMat);
+  thSkull.scale.set(0.95, 1.15, 0.9);
   thSkull.position.set(0, 7.2, -0.3);
-  const thHalo = new THREE.Mesh(track(new THREE.TorusGeometry(2.6, 0.14, 8, 24)), brassMat);
+  const thHalo = new THREE.Mesh(track(new THREE.TorusGeometry(2.6, 0.14, 6, 16)), brassMat);
   thHalo.position.set(0, 5.6, -1.2);
   for (const s of [-1, 1]) {
     const arm = new THREE.Mesh(track(new THREE.BoxGeometry(0.65, 2.2, 2.6)), wallStoneMat);
@@ -1678,8 +1661,6 @@ export function buildDemonDungeon(
   }
 
   addBrazier(54, 0, 42, 1.5, 26, 3.5);
-  addBrazier(54, 0, 62, 1.5, 26, 3.5);
-  addBrazier(84, 0, 42, 1.55, 28, 3.6);
   addBrazier(84, 0, 62, 1.55, 28, 3.6);
   addBrazier(113, 1.2, 43.5, 1.6, 30, 3.8);
   addBrazier(113, 1.2, 60.5, 1.6, 30, 3.8);
@@ -1691,7 +1672,7 @@ export function buildDemonDungeon(
 
   torches.finalize(root, textures, track, {
     enablePointLights: true,
-    maxPointLights: 10,
+    maxPointLights: 3,
   });
 
   const unlockGate = (gateIdx: number) => {
@@ -1751,6 +1732,9 @@ export function buildDemonDungeon(
       }
     }
   };
+
+  pentagramMesh.userData.noMerge = true;
+  mergeStaticGroupByMaterial(root);
 
   return {
     unlockGate,

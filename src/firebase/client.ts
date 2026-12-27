@@ -17,7 +17,13 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import { get, getDatabase, ref } from 'firebase/database';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -217,9 +223,7 @@ export function handleFirestoreError(
 
 export function formatFirestoreSaveError(error: unknown, fallback: string): string {
   if (isFirebasePermissionError(error)) {
-    return USE_REALTIME_DATABASE
-      ? 'ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)'
-      : 'ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)';
+    return 'ไม่มีสิทธิ์บันทึกข้อมูล กรุณาตรวจสอบการเข้าสู่ระบบแล้วลองใหม่อีกครั้ง';
   }
   const raw = error instanceof Error ? error.message : String(error ?? '');
   let inner = raw;
@@ -233,9 +237,7 @@ export function formatFirestoreSaveError(error: unknown, fallback: string): stri
   }
   const lower = inner.toLowerCase();
   if (lower.includes('permission') || lower.includes('insufficient')) {
-    return USE_REALTIME_DATABASE
-      ? 'ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)'
-      : 'ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)';
+    return 'ไม่มีสิทธิ์บันทึกข้อมูล กรุณาตรวจสอบการเข้าสู่ระบบแล้วลองใหม่อีกครั้ง';
   }
   if (
     lower.includes('offline') ||
@@ -245,7 +247,7 @@ export function formatFirestoreSaveError(error: unknown, fallback: string): stri
     lower.includes('timeout') ||
     lower.includes('deadline')
   ) {
-    return 'ไม่สามารถเชื่อมต่อ Firebase ได้ชั่วคราว กรุณาลองซิงค์อีกครั้ง';
+    return 'ไม่สามารถเชื่อมต่อฐานข้อมูลได้ชั่วคราว กรุณาลองใหม่อีกครั้ง';
   }
   return inner || fallback;
 }
@@ -324,26 +326,24 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
-      return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง หากยังไม่มีบัญชีกรุณากดสมัครสมาชิก';
+      return 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง หากยังไม่มีบัญชีกรุณากดสมัครสมาชิก';
     case 'auth/email-already-in-use':
       return 'อีเมลนี้ถูกใช้งานแล้ว กรุณาเข้าสู่ระบบแทน';
     case 'auth/weak-password':
       return 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
-      return 'ระบบอีเมล/รหัสผ่านยังไม่ถูกเปิดใช้งานใน Firebase Console (Authentication > Sign-in method > Email/Password) หรือใช้ปุ่มเข้าสู่ระบบ Google แทน';
+      return 'ระบบสมัคร/เข้าสู่ระบบด้วยชื่อผู้ใช้และอีเมลยังไม่ถูกเปิดใช้งาน (ผู้ดูแลต้องเปิดวิธีเข้าสู่ระบบแบบ Email/Password ในระบบสมาชิกก่อน) หรือใช้บัญชี Google แทนชั่วคราว';
     case 'auth/too-many-requests':
       return 'มีการลองเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่';
-    case 'auth/unauthorized-domain': {
-      const host = typeof window !== 'undefined' ? window.location.hostname : '';
-      return `โดเมนนี้ (${host}) ยังไม่ได้รับอนุญาตใน Firebase Authentication > Settings > Authorized domains`;
-    }
+    case 'auth/unauthorized-domain':
+      return 'ไม่สามารถเข้าสู่ระบบจากโดเมนนี้ได้ในขณะนี้ กรุณาติดต่อผู้ดูแลระบบ';
     case 'auth/account-exists-with-different-credential':
       return 'อีเมลนี้เชื่อมต่อกับวิธีเข้าสู่ระบบอื่นไว้แล้ว กรุณาใช้วิธีเดิมในการเข้าสู่ระบบ';
     case 'auth/network-request-failed':
       return 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ยืนยันตัวตนได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่';
     case 'auth/internal-error':
-      return 'ไม่สามารถเปิดหน้าต่างเข้าสู่ระบบ Google ในเบราว์เซอร์/กรอบแสดงผลนี้ได้ กรุณาเข้าสู่ระบบด้วยอีเมลและรหัสผ่านหรือเปิดหน้าเว็บโดยตรง';
+      return 'ไม่สามารถเปิดหน้าต่างเข้าสู่ระบบ Google ในเบราว์เซอร์นี้ได้ กรุณาเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน';
     default:
       return error instanceof Error ? error.message : 'ไม่สามารถเข้าสู่ระบบได้ในขณะนี้';
   }
@@ -397,6 +397,9 @@ export async function signInWithGoogle(): Promise<User> {
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   const cleanEmail = email.trim();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('กรุณากรอกอีเมลที่ถูกต้อง');
+  }
   const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
   return result.user;
 }
@@ -425,28 +428,29 @@ export function clearPendingRegistrationName(email?: string | null): void {
 export async function registerWithEmail(
   email: string,
   password: string,
-  displayName: string,
+  displayName?: string,
 ): Promise<User> {
   const cleanEmail = email.trim();
+  const cleanEmailLower = cleanEmail.toLowerCase();
   const allowGm = isSuperGmEmail(cleanEmail);
-  const rawName = displayName.trim();
+  const rawName = (displayName ?? '').trim().replace(/\s+/g, ' ');
+  const fallbackName = cleanEmail.split('@')[0]?.slice(0, 32) || 'Knight';
+  let finalDisplayName = rawName || fallbackName;
   if (rawName) {
+    if (rawName.length < 2 || rawName.length > 32) {
+      throw new Error('ชื่อบัญชีต้องมีความยาว 2–32 ตัวอักษร');
+    }
     const check = validateCharacterName(rawName, { minLength: 2, maxLength: 32, allowGm });
     if (!check.ok) {
       throw new Error(check.reason);
     }
+    finalDisplayName = check.cleanName;
   }
-  const emailLocal = cleanEmail.split('@')[0] || 'Knight';
-  const fallbackSafe = validateCharacterName(emailLocal, { minLength: 2, maxLength: 24, allowGm }).ok
-    ? emailLocal
-    : 'Knight';
-  const cleanName = rawName ? rawName.slice(0, 32) : fallbackSafe;
-  if (rawName) {
-    pendingRegistration = { email: cleanEmail.toLowerCase(), name: cleanName };
-  }
+
+  pendingRegistration = { email: cleanEmailLower, name: finalDisplayName };
   try {
     const result = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-    await updateProfile(result.user, { displayName: cleanName });
+    await updateProfile(result.user, { displayName: finalDisplayName }).catch(() => undefined);
     void sendEmailVerification(result.user).catch(() => {});
     return result.user;
   } catch (err) {

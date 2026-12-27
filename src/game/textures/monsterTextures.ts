@@ -20,7 +20,7 @@ export interface MonsterTextureGroup {
 }
 
 export function buildMonsterTextures(register: RegisterTextureFn): MonsterTextureGroup {
-  // 15. Demon Crimson-Maroon Muscular Skin Texture
+  // 15. Demon Crimson-Maroon Muscular Skin Texture (organic vein/muscle striation)
   const [dmC, dmCtx] = createCanvas(256, 256);
   const randDem = seededRandom(3274);
   const dmGrad = dmCtx.createLinearGradient(0, 0, 0, 256);
@@ -29,11 +29,27 @@ export function buildMonsterTextures(register: RegisterTextureFn): MonsterTextur
   dmGrad.addColorStop(1, '#522227');
   dmCtx.fillStyle = dmGrad;
   dmCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 1600; i++) {
-    dmCtx.fillStyle = randDem() > 0.5 ? 'rgba(165, 88, 86, 0.14)' : 'rgba(42, 14, 18, 0.18)';
+  for (let i = 0; i < 65; i++) {
+    const mx = randDem() * 256;
+    const my = randDem() * 256;
+    const mr = 16 + randDem() * 34;
+    const mg = dmCtx.createRadialGradient(mx, my, 2, mx, my, mr);
+    mg.addColorStop(0, randDem() > 0.5 ? 'rgba(165, 88, 86, 0.14)' : 'rgba(42, 14, 18, 0.16)');
+    mg.addColorStop(1, 'rgba(107, 46, 51, 0)');
+    dmCtx.fillStyle = mg;
     dmCtx.beginPath();
-    dmCtx.arc(randDem() * 256, randDem() * 256, 1 + randDem() * 3, 0, Math.PI * 2);
+    dmCtx.arc(mx, my, mr, 0, Math.PI * 2);
     dmCtx.fill();
+  }
+  for (let v = 0; v < 24; v++) {
+    const vx = randDem() * 256;
+    const vy = randDem() * 256;
+    dmCtx.strokeStyle = 'rgba(46, 14, 18, 0.22)';
+    dmCtx.lineWidth = 1.6;
+    dmCtx.beginPath();
+    dmCtx.moveTo(vx, vy);
+    dmCtx.bezierCurveTo(vx + 18, vy + 14, vx - 12, vy + 28, vx + 10, vy + 46);
+    dmCtx.stroke();
   }
   const demonSkin = register(new THREE.CanvasTexture(dmC), true, 1);
 
@@ -230,7 +246,7 @@ export function buildMonsterTextures(register: RegisterTextureFn): MonsterTextur
   }
   const gryphonWing = register(new THREE.CanvasTexture(gwC), true, 1);
 
-  // 24. Boss Lv.10 Dark Slate-Violet Abyssal Skin
+  // 24. Boss Lv.10 Dark Slate-Violet Abyssal Skin (smooth organic mottling & veins)
   const [bsC, bsCtx] = createCanvas(256, 256);
   const randBoss = seededRandom(3290);
   const bsGrad = bsCtx.createLinearGradient(0, 0, 0, 256);
@@ -239,11 +255,27 @@ export function buildMonsterTextures(register: RegisterTextureFn): MonsterTextur
   bsGrad.addColorStop(1, '#231f2b');
   bsCtx.fillStyle = bsGrad;
   bsCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 1600; i++) {
-    bsCtx.fillStyle = randBoss() > 0.5 ? 'rgba(130, 120, 152, 0.14)' : 'rgba(16, 14, 22, 0.24)';
+  for (let i = 0; i < 70; i++) {
+    const bx = randBoss() * 256;
+    const by = randBoss() * 256;
+    const br = 18 + randBoss() * 36;
+    const bg = bsCtx.createRadialGradient(bx, by, 2, bx, by, br);
+    bg.addColorStop(0, randBoss() > 0.5 ? 'rgba(130, 120, 152, 0.14)' : 'rgba(16, 14, 22, 0.22)');
+    bg.addColorStop(1, 'rgba(53, 48, 63, 0)');
+    bsCtx.fillStyle = bg;
     bsCtx.beginPath();
-    bsCtx.arc(randBoss() * 256, randBoss() * 256, 1 + randBoss() * 2.8, 0, Math.PI * 2);
+    bsCtx.arc(bx, by, br, 0, Math.PI * 2);
     bsCtx.fill();
+  }
+  for (let v = 0; v < 22; v++) {
+    const vx = randBoss() * 256;
+    const vy = randBoss() * 256;
+    bsCtx.strokeStyle = 'rgba(18, 14, 26, 0.28)';
+    bsCtx.lineWidth = 1.6;
+    bsCtx.beginPath();
+    bsCtx.moveTo(vx, vy);
+    bsCtx.quadraticCurveTo(vx + 22, vy + 18, vx + (randBoss() - 0.5) * 34, vy + 42);
+    bsCtx.stroke();
   }
   const bossSkin = register(new THREE.CanvasTexture(bsC), true, 1);
 
@@ -271,11 +303,7 @@ export function buildMonsterTextures(register: RegisterTextureFn): MonsterTextur
 
   bfCtx.fillStyle = '#5f1210';
   bfCtx.beginPath();
-  bfCtx.moveTo(256, 152);
-  bfCtx.lineTo(272, 178);
-  bfCtx.lineTo(256, 204);
-  bfCtx.lineTo(240, 178);
-  bfCtx.closePath();
+  bfCtx.ellipse(256, 178, 13, 21, 0, 0, Math.PI * 2);
   bfCtx.fill();
   const gemGlow = bfCtx.createRadialGradient(256, 178, 2, 256, 178, 22);
   gemGlow.addColorStop(0, '#fff2c2');
@@ -480,13 +508,21 @@ export function buildMonsterTextures(register: RegisterTextureFn): MonsterTextur
     chCtx.lineTo(256, y);
     chCtx.stroke();
   }
-  for (let i = 0; i < 400; i++) {
-    chCtx.fillStyle = 'rgba(192, 132, 252, 0.12)';
-    chCtx.fillRect(randChitin() * 256, randChitin() * 256, 2, 2);
+  for (let i = 0; i < 42; i++) {
+    const cx = randChitin() * 256;
+    const cy = randChitin() * 256;
+    const cr = 12 + randChitin() * 22;
+    const cg = chCtx.createRadialGradient(cx, cy, 1, cx, cy, cr);
+    cg.addColorStop(0, 'rgba(192, 132, 252, 0.08)');
+    cg.addColorStop(1, 'rgba(192, 132, 252, 0)');
+    chCtx.fillStyle = cg;
+    chCtx.beginPath();
+    chCtx.arc(cx, cy, cr, 0, Math.PI * 2);
+    chCtx.fill();
   }
   const chitinShell = register(new THREE.CanvasTexture(chC), true, 1);
 
-  // 32. Demonic Shaman Ritual Vestment
+  // 32. Demonic Shaman Ritual Vestment (organic flowing embroidery, no rigid boxes/diamonds)
   const [svC, svCtx] = createCanvas(256, 256);
   const svGrad = svCtx.createLinearGradient(0, 0, 0, 256);
   svGrad.addColorStop(0, '#4a1d5c');
@@ -494,17 +530,19 @@ export function buildMonsterTextures(register: RegisterTextureFn): MonsterTextur
   svGrad.addColorStop(1, '#1b0924');
   svCtx.fillStyle = svGrad;
   svCtx.fillRect(0, 0, 256, 256);
-  svCtx.strokeStyle = 'rgba(232, 121, 249, 0.42)';
-  svCtx.lineWidth = 3;
-  svCtx.strokeRect(10, 180, 236, 56);
+  svCtx.strokeStyle = 'rgba(232, 121, 249, 0.36)';
+  svCtx.lineWidth = 2.6;
+  svCtx.beginPath();
+  for (let x = 0; x <= 256; x += 8) {
+    const wy = 202 + Math.sin(x * 0.08) * 10;
+    if (x === 0) svCtx.moveTo(x, wy);
+    else svCtx.lineTo(x, wy);
+  }
+  svCtx.stroke();
   for (let g = 0; g < 6; g++) {
-    const gx = 30 + g * 38;
+    const gx = 28 + g * 40;
     svCtx.beginPath();
-    svCtx.moveTo(gx, 192);
-    svCtx.lineTo(gx + 10, 208);
-    svCtx.lineTo(gx, 224);
-    svCtx.lineTo(gx - 10, 208);
-    svCtx.closePath();
+    svCtx.arc(gx, 212, 10, 0, Math.PI * 1.45);
     svCtx.stroke();
   }
   const shamanVestment = register(new THREE.CanvasTexture(svC), true, 1);

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getGoldTextColorClass } from '../../shared/gold';
 import {
   ArrowLeft,
   Flame,
@@ -22,7 +23,7 @@ import {
   ARMOR_SET_ORDER,
   type ArmorSetTier,
   AWAKEN_GOLD_COST,
-  AWAKEN_MIN_LEVEL,
+  AWAKEN_MIN_UPGRADE_LEVEL,
   type EquippedGearMap,
   formatSpecialOptionTh,
   GEAR_PIECE_ORDER,
@@ -112,10 +113,10 @@ function getVisualMilestoneHint(piece: GearPieceSlot, nextLevel: number): string
     return null;
   }
   if (piece === 'helm' || piece === 'armor' || piece === 'arms' || piece === 'boots') {
-    if (nextLevel >= 15) return 'ครบเซ็ตเกราะ +15 ผีเสื้อใหญ่บนไหล่ + ออร่าขาวผสมส้ม';
-    if (nextLevel >= 13) return 'ครบเซ็ตเกราะ +13 ผีเสื้อแสงสีส้มบนไหล่';
-    if (nextLevel >= 8) return 'ครบเซ็ตเกราะ +8 ผีเสื้อกลาง + แสงกระพริบสีขาว';
-    if (nextLevel >= 6) return 'ครบเซ็ตเกราะ +6 ผีเสื้อขนาดเล็กลอยบนไหล่';
+    if (nextLevel >= 15) return 'ครบเซ็ตเกราะ +15 ผิวเงาระยิบระยับ + ออร่าไอลำตัว/แขน/ขา ตามสีชุด';
+    if (nextLevel >= 7) return `ครบเซ็ตเกราะ +${nextLevel} ผิวเกราะเงางามเปล่งประกายระยิบระยับ`;
+    if (nextLevel >= 6) return 'ครบเซ็ตเกราะ +6 ผิวเกราะเงางามขึ้นตามโมเดล';
+    if (nextLevel >= 1) return `ครบเซ็ตเกราะ +${nextLevel} ผิวเกราะด้านเรียบ`;
     return null;
   }
   return null;
@@ -277,12 +278,13 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
     }, [awakenSlot, equipCandidates]);
 
     const awakenReqLevel = awakenItem ? ARMOR_SET_DEFS[awakenItem.tier].requiredLevel : 0;
+    const awakenUpgradeLevel = awakenItem ? (awakenItem.upgradeLevel ?? 0) : 0;
     const awakenAlreadyDone = Boolean(awakenItem?.specialOptions && awakenItem.specialOptions.length > 0);
-    const awakenLevelOk = Boolean(awakenItem && awakenReqLevel >= AWAKEN_MIN_LEVEL);
+    const awakenUpgradeOk = Boolean(awakenItem && awakenUpgradeLevel >= AWAKEN_MIN_UPGRADE_LEVEL);
     const awakenHasKey = (inventory.ancientKeys ?? 0) >= 1;
     const awakenHasGold = (inventory.gold ?? 0) >= AWAKEN_GOLD_COST;
     const canAwakenSelected = Boolean(
-      awakenItem && awakenLevelOk && !awakenAlreadyDone && awakenHasKey && awakenHasGold && onAwakenGear,
+      awakenItem && awakenUpgradeOk && !awakenAlreadyDone && awakenHasKey && awakenHasGold && onAwakenGear,
     );
     const awakenCategory = awakenItem ? getAwakenCategoryForPiece(awakenItem.piece) : null;
 
@@ -372,7 +374,7 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
         : view === 'extract'
           ? 'สกัดหินตีบวกคริสตั้น'
           : view === 'awaken'
-            ? 'ไขพลังอุปกรณ์ (Lv.40+)'
+            ? `ไขพลังอุปกรณ์ (+${AWAKEN_MIN_UPGRADE_LEVEL}+ ทุกชุด)`
             : 'อัพเกรดอุปกรณ์ & กระเป๋า';
 
     return (
@@ -441,7 +443,7 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                   </div>
                   <div className="flex flex-col border-l border-amber-500/20 pl-3">
                     <span className="text-[10px] text-yellow-200/80">ทองคำ</span>
-                    <span className="font-display text-sm font-black tabular-nums text-yellow-300">
+                    <span className={`font-display text-sm font-black tabular-nums ${getGoldTextColorClass(inventory.gold ?? 0, 'text-yellow-300')}`}>
                       {(inventory.gold ?? 0).toLocaleString()} G
                     </span>
                   </div>
@@ -546,7 +548,7 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                         </div>
                         <div className="min-w-0">
                           <div className="font-display text-sm font-extrabold leading-snug text-rose-200">
-                            3. ไขพลังอุปกรณ์ (Lv.{AWAKEN_MIN_LEVEL}+)
+                            3. ไขพลังอุปกรณ์ (+{AWAKEN_MIN_UPGRADE_LEVEL}+ ทุกอุปกรณ์)
                           </div>
                           <div className="mt-1 text-[11px] leading-relaxed text-amber-100/85">
                             ใช้กุญแจไขพลัง 1 ดอก + {AWAKEN_GOLD_COST.toLocaleString()} G สุ่มออฟชั่น 1–4 แถว (1 ชิ้นไขได้ 1 ครั้ง)
@@ -851,10 +853,18 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                                             HP +{currentStatBonus.hp} → +{nextStatBonus.hp}
                                           </span>
                                         )}
+                                        {nextStatBonus.crit > 0 && (
+                                          <span className="text-rose-300">
+                                            CRIT +{(currentStatBonus.crit * 100).toFixed(1)}% → +{(nextStatBonus.crit * 100).toFixed(1)}%
+                                          </span>
+                                        )}
                                       </>
                                     ) : (
                                       <span>
                                         โบนัสปัจจุบัน: ATK +{currentStatBonus.atk} · DEF +{currentStatBonus.def} · HP +{currentStatBonus.hp}
+                                        {currentStatBonus.crit > 0
+                                          ? ` · CRIT +${(currentStatBonus.crit * 100).toFixed(1)}%`
+                                          : ''}
                                       </span>
                                     )}
                                   </div>
@@ -985,7 +995,7 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                 </div>
               )}
 
-              {/* MENU 3: EQUIPMENT AWAKENING (ไขพลังอุปกรณ์ Lv.40+) */}
+              {/* MENU 3: EQUIPMENT AWAKENING (ไขพลังอุปกรณ์ +13+ ทุกชุด) */}
               {view === 'awaken' && (
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
@@ -996,15 +1006,15 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                           <KeyRound className="h-4 w-4 text-rose-300" aria-hidden="true" />
                           <span>เลือกอุปกรณ์ ({equipCandidates.length} ชิ้น)</span>
                         </span>
-                        <span className="text-[10px] text-amber-200/75">เฉพาะ Lv.{AWAKEN_MIN_LEVEL}+</span>
+                        <span className="text-[10px] text-amber-200/75">เฉพาะ +{AWAKEN_MIN_UPGRADE_LEVEL} ขึ้นไป</span>
                       </div>
 
                       <div className="grid max-h-[340px] grid-cols-2 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-3">
                         {equipCandidates.map((item) => {
                           const isSelected = awakenItem?.id === item.id;
                           const setDef = ARMOR_SET_DEFS[item.tier];
-                          const reqLv = setDef.requiredLevel;
-                          const eligibleLv = reqLv >= AWAKEN_MIN_LEVEL;
+                          const upgLv = item.upgradeLevel ?? 0;
+                          const eligibleUpgrade = upgLv >= AWAKEN_MIN_UPGRADE_LEVEL;
                           const awakened = Boolean(item.specialOptions && item.specialOptions.length > 0);
                           const hiRarity = getHighestSpecialOptionRarity(item.specialOptions);
                           return (
@@ -1021,7 +1031,7 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                                   ? 'border-rose-300 bg-rose-950/50 ring-2 ring-rose-300/70'
                                   : awakened
                                     ? 'border-sky-400/45 bg-stone-900/80 hover:border-sky-300/70'
-                                    : eligibleLv
+                                    : eligibleUpgrade
                                       ? 'border-amber-500/35 bg-stone-900/85 hover:border-amber-300/70'
                                       : 'border-stone-700/60 bg-stone-950/60 opacity-60 hover:opacity-85'
                               }`}
@@ -1041,13 +1051,13 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                                 >
                                   ไขแล้ว
                                 </span>
-                              ) : !eligibleLv ? (
+                              ) : !eligibleUpgrade ? (
                                 <span className="absolute right-1 top-1 rounded bg-stone-800 px-1 text-[8px] font-bold text-stone-300">
-                                  Lv.{reqLv}
+                                  +{upgLv}
                                 </span>
                               ) : (
                                 <span className="absolute right-1 top-1 rounded bg-amber-400 px-1 text-[8px] font-black text-stone-950">
-                                  Lv.{reqLv}
+                                  +{upgLv}
                                 </span>
                               )}
                               <div className="mt-3 h-10 w-10 overflow-hidden rounded p-0.5">
@@ -1099,7 +1109,7 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                           <div className="flex h-[112px] flex-col items-center justify-center rounded-lg border-2 border-dashed border-rose-400/35 bg-stone-900/55 px-3 text-center">
                             <KeyRound className="mb-1.5 h-7 w-7 text-rose-300/60" aria-hidden="true" />
                             <div className="text-xs font-extrabold text-amber-200">
-                              เลือกอุปกรณ์ Lv.{AWAKEN_MIN_LEVEL} ขึ้นไปทางด้านซ้าย
+                              เลือกอุปกรณ์ +{AWAKEN_MIN_UPGRADE_LEVEL} ขึ้นไปทางด้านซ้าย (ใช้ได้ทุกเลเวล)
                             </div>
                             <div className="mt-1 text-[10.5px] text-amber-100/70">
                               อาวุธ/ชุด/ประดับ 1 ชิ้น สามารถไขพลังได้เพียง 1 ครั้งเท่านั้น
@@ -1124,8 +1134,9 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                                   <span style={{ color: ARMOR_SET_DEFS[awakenItem.tier].accentColor }}>
                                     {ARMOR_SET_DEFS[awakenItem.tier].nameTh}
                                   </span>
-                                  <span className={awakenLevelOk ? 'text-emerald-300' : 'text-rose-300'}>
-                                    Lv.{awakenReqLevel} {awakenLevelOk ? '(ไขได้)' : `(ต้อง Lv.${AWAKEN_MIN_LEVEL}+)`}
+                                  <span className="text-amber-200/80">Lv.{awakenReqLevel}</span>
+                                  <span className={awakenUpgradeOk ? 'text-emerald-300' : 'text-rose-300'}>
+                                    +{awakenUpgradeLevel} {awakenUpgradeOk ? '(ไขได้)' : `(ต้อง +${AWAKEN_MIN_UPGRADE_LEVEL} ขึ้นไป)`}
                                   </span>
                                 </div>
                                 <div className="mt-0.5 text-[10px] text-amber-100/80">
@@ -1220,7 +1231,11 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                             กุญแจไขพลัง: {inventory.ancientKeys ?? 0}/1
                           </span>
                           <span className={awakenHasGold ? 'text-emerald-300' : 'text-rose-300'}>
-                            ค่าใช้จ่าย: {AWAKEN_GOLD_COST.toLocaleString()} G (มี {(inventory.gold ?? 0).toLocaleString()} G)
+                            ค่าใช้จ่าย: {AWAKEN_GOLD_COST.toLocaleString()} G (มี{' '}
+                            <span className={`tabular-nums ${getGoldTextColorClass(inventory.gold ?? 0, awakenHasGold ? 'text-emerald-300' : 'text-rose-300')}`}>
+                              {(inventory.gold ?? 0).toLocaleString()}
+                            </span>{' '}
+                            G)
                           </span>
                         </div>
                       </div>
@@ -1236,8 +1251,8 @@ export const BlacksmithModal: React.FC<BlacksmithModalProps> = React.memo(
                           <span>
                             {!awakenItem
                               ? 'กรุณาเลือกอุปกรณ์'
-                              : !awakenLevelOk
-                                ? `ต้องเป็นอุปกรณ์ Lv.${AWAKEN_MIN_LEVEL} ขึ้นไป`
+                              : !awakenUpgradeOk
+                                ? `ต้องตีบวก +${AWAKEN_MIN_UPGRADE_LEVEL} ขึ้นไป`
                                 : awakenAlreadyDone
                                   ? 'อุปกรณ์ชิ้นนี้ไขพลังแล้ว (1/1)'
                                   : !awakenHasKey

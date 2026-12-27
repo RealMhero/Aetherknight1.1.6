@@ -7,17 +7,22 @@ import type {
 
 export type ServerMessageListener = (msg: ServerToClientMessage) => void;
 export type ConnectionStateListener = (connected: boolean, selfId: string | null) => void;
+export type PingListener = (pingMs: number | null) => void;
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<ServerMessageListener>();
   private connListeners = new Set<ConnectionStateListener>();
+  private pingListeners = new Set<PingListener>();
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private disposed = false;
   private selfId: string | null = null;
   private connected = false;
   private lastJoinPayload: NetworkPlayerState | null = null;
+  private pingMs: number | null = null;
+  private pendingPingSentAt: number | null = null;
+  private visibilityHandler: (() => void) | null = null;
 
   public connect(initialPlayer: NetworkPlayerState): void {
     this.lastJoinPayload = initialPlayer;
@@ -59,6 +64,7 @@ export class MultiplayerClient {
       if (this.lastJoinPayload) {
         this.send({ type: 'join_world', player: this.lastJoinPayload });
       }
+      this.sendPingNow();
       this.emitConnectionState();
     };
 
@@ -68,6 +74,18 @@ export class MultiplayerClient {
       try {
         parsed = JSON.parse(String(ev.data)) as ServerToClientMessage;
       } catch {
+        return;
+      }
+      if (parsed.type === 'pong') {
+        const sentAt = typeof parsed.t === 'number' ? parsed.t : this.pendingPingSentAt;
+        if (typeof sentAt === 'number' && Number.isFinite(sentAt)) {
+          const rtt = Math.max(1, Math.min(9999, Math.round(Date.now() - sentAt)));
+          this.pendingPingSentAt = null;
+          if (this.pingMs !== rtt) {
+            this.pingMs = rtt;
+            this.emitPing();
+          }
+        }
         return;
       }
       if (parsed.type === 'world_init') {
@@ -83,6 +101,11 @@ export class MultiplayerClient {
       this.stopHeartbeat();
       this.ws = null;
       this.connected = false;
+      this.pendingPingSentAt = null;
+      if (this.pingMs !== null) {
+        this.pingMs = null;
+        this.emitPing();
+      }
       this.emitConnectionState();
       this.scheduleReconnect();
     };
@@ -92,19 +115,35 @@ export class MultiplayerClient {
     };
   }
 
+  private sendPingNow(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    const now = Date.now();
+    this.pendingPingSentAt = now;
+    this.send({ type: 'ping', t: now });
+  }
+
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = window.setInterval(() => {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.send({ type: 'ping', t: Date.now() });
-      }
-    }, 25000);
+      this.sendPingNow();
+    }, 6000);
+    if (typeof document !== 'undefined' && !this.visibilityHandler) {
+      this.visibilityHandler = () => {
+        if (!document.hidden) this.sendPingNow();
+      };
+      document.addEventListener('visibilitychange', this.visibilityHandler);
+    }
   }
 
   private stopHeartbeat(): void {
     if (this.heartbeatTimer !== null) {
       window.clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
+    }
+    if (typeof document !== 'undefined' && this.visibilityHandler) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
     }
   }
 
@@ -122,12 +161,22 @@ export class MultiplayerClient {
     }
   }
 
+  private emitPing(): void {
+    for (const cb of this.pingListeners) {
+      cb(this.pingMs);
+    }
+  }
+
   public isConnected(): boolean {
     return this.connected && this.ws?.readyState === WebSocket.OPEN;
   }
 
   public getSelfId(): string | null {
     return this.selfId;
+  }
+
+  public getPingMs(): number | null {
+    return this.pingMs;
   }
 
   public onMessage(listener: ServerMessageListener): () => void {
@@ -142,6 +191,14 @@ export class MultiplayerClient {
     listener(this.connected, this.selfId);
     return () => {
       this.connListeners.delete(listener);
+    };
+  }
+
+  public onPingChange(listener: PingListener): () => void {
+    this.pingListeners.add(listener);
+    listener(this.pingMs);
+    return () => {
+      this.pingListeners.delete(listener);
     };
   }
 
@@ -175,6 +232,11 @@ export class MultiplayerClient {
     this.lastJoinPayload = null;
     this.selfId = null;
     this.connected = false;
+    this.pendingPingSentAt = null;
+    if (this.pingMs !== null) {
+      this.pingMs = null;
+      this.emitPing();
+    }
     if (this.ws) {
       const sock = this.ws;
       this.ws = null;
@@ -196,5 +258,6 @@ export class MultiplayerClient {
     this.disconnect();
     this.listeners.clear();
     this.connListeners.clear();
+    this.pingListeners.clear();
   }
 }

@@ -45,18 +45,26 @@ export function buildHeroTextures(register: RegisterTextureFn): HeroTextureGroup
   shortsFabric.wrapS = THREE.ClampToEdgeWrapping;
   shortsFabric.wrapT = THREE.ClampToEdgeWrapping;
 
-  // 5. Anatomical Skin Shading Texture
+  // 5. Smooth Anatomical Skin Shading Texture (organic subsurface warmth, zero square noise)
   const [skC, skCtx] = createCanvas(256, 256);
   const skGrad = skCtx.createLinearGradient(0, 0, 0, 256);
-  skGrad.addColorStop(0, '#efc1a1');
-  skGrad.addColorStop(0.5, '#e7b18e');
+  skGrad.addColorStop(0, '#f2c6a8');
+  skGrad.addColorStop(0.5, '#e8b391');
   skGrad.addColorStop(1, '#dc9f7a');
   skCtx.fillStyle = skGrad;
   skCtx.fillRect(0, 0, 256, 256);
   const randSkin = seededRandom(331);
-  for (let i = 0; i < 1400; i++) {
-    skCtx.fillStyle = randSkin() > 0.5 ? 'rgba(255,235,215,0.05)' : 'rgba(180,115,75,0.04)';
-    skCtx.fillRect(randSkin() * 256, randSkin() * 256, 2, 2);
+  for (let i = 0; i < 42; i++) {
+    const px = randSkin() * 256;
+    const py = randSkin() * 256;
+    const rad = 18 + randSkin() * 32;
+    const warm = skCtx.createRadialGradient(px, py, 2, px, py, rad);
+    warm.addColorStop(0, randSkin() > 0.5 ? 'rgba(255,232,212,0.08)' : 'rgba(186,118,82,0.06)');
+    warm.addColorStop(1, 'rgba(232,175,140,0)');
+    skCtx.fillStyle = warm;
+    skCtx.beginPath();
+    skCtx.arc(px, py, rad, 0, Math.PI * 2);
+    skCtx.fill();
   }
   const skinDetail = register(new THREE.CanvasTexture(skC), true, 1);
   skinDetail.wrapS = THREE.ClampToEdgeWrapping;
@@ -420,12 +428,12 @@ export function buildHeroTextures(register: RegisterTextureFn): HeroTextureGroup
   mrCtx.stroke();
 
   mrCtx.strokeStyle = 'rgba(186, 230, 253, 0.78)';
-  mrCtx.lineWidth = 2;
-  for (let sq = 0; sq < 2; sq++) {
-    mrCtx.save();
-    mrCtx.rotate((sq * Math.PI) / 4);
-    mrCtx.strokeRect(-144, -144, 288, 288);
-    mrCtx.restore();
+  mrCtx.lineWidth = 2.2;
+  for (let p = 0; p < 8; p++) {
+    const a = (p / 8) * Math.PI * 2;
+    mrCtx.beginPath();
+    mrCtx.arc(Math.cos(a) * 168, Math.sin(a) * 168, 42, a + Math.PI * 0.65, a + Math.PI * 1.35);
+    mrCtx.stroke();
   }
   for (let i = 0; i < 24; i++) {
     const a = (i / 24) * Math.PI * 2;

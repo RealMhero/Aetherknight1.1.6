@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { mergeStaticGroupByMaterial } from '../performanceOptimizer';
 import type { WorldMapData } from '../mapData';
+import { loadTerrainTileTexture } from '../terrain';
 import type { ProceduralTexturePack } from '../textures';
 import {
   getCachedMapaccGlbAsset,
@@ -33,115 +35,40 @@ export function getPharaohFloorIndexAtY(y: number): 0 | 1 | 2 | 3 {
   return idx as 0 | 1 | 2 | 3;
 }
 
-function createTempleMosaicFloorTexture(): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#a89678';
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Outer sandstone border bands
-  ctx.fillStyle = '#8b795e';
-  ctx.fillRect(0, 0, 48, 512);
-  ctx.fillRect(464, 0, 48, 512);
-
-  ctx.strokeStyle = '#4e4131';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(48, 0, 416, 512);
-
-  // Checkered diamond/square mosaic center runner
-  const cols = 8;
-  const rows = 8;
-  const innerX = 56;
-  const innerW = 400;
-  const cellW = innerW / cols;
-  const cellH = 512 / rows;
-
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x = innerX + c * cellW;
-      const y = r * cellH;
-      const isDark = (r + c) % 2 === 0;
-      ctx.fillStyle = isDark ? '#786851' : '#c6b494';
-      ctx.fillRect(x + 1.5, y + 1.5, cellW - 3, cellH - 3);
-      ctx.strokeStyle = 'rgba(42, 34, 24, 0.55)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x + 1.5, y + 1.5, cellW - 3, cellH - 3);
-    }
-  }
-
-  // Central ornamental sandstone medallions
-  for (const cy of [128, 384]) {
-    ctx.save();
-    ctx.translate(256, cy);
-    ctx.rotate(Math.PI / 4);
-    ctx.fillStyle = '#9b8361';
-    ctx.fillRect(-38, -38, 76, 76);
-    ctx.strokeStyle = '#3f3324';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(-38, -38, 76, 76);
-    ctx.fillStyle = '#d6c3a1';
-    ctx.fillRect(-20, -20, 40, 40);
-    ctx.restore();
-  }
-
-  // Subtle stone grain speckle
-  let seed = 7331;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  for (let i = 0; i < 1800; i++) {
-    const px = rand() * 512;
-    const py = rand() * 512;
-    ctx.fillStyle = rand() > 0.5 ? 'rgba(255,244,220,0.08)' : 'rgba(35,28,20,0.1)';
-    ctx.fillRect(px, py, 2, 2);
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(1, 9);
-  tex.anisotropy = 8;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 function createTapestryTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#6f553b';
+  const bg = ctx.createLinearGradient(0, 0, 0, 512);
+  bg.addColorStop(0, '#6a5037');
+  bg.addColorStop(0.5, '#58412b');
+  bg.addColorStop(1, '#4c3825');
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, 256, 512);
 
-  // Gold side trim
-  ctx.fillStyle = '#b48a46';
-  ctx.fillRect(14, 14, 228, 484);
-  ctx.fillStyle = '#5c4630';
-  ctx.fillRect(28, 28, 200, 456);
+  // Soft woven linen bands
+  ctx.fillStyle = 'rgba(202, 162, 92, 0.35)';
+  ctx.fillRect(16, 0, 12, 512);
+  ctx.fillRect(228, 0, 12, 512);
 
-  // Inner geometric lotus/sun motif
-  ctx.strokeStyle = '#d6b26a';
+  // Organic sun & crescent lotus arcs
+  const sunGlow = ctx.createRadialGradient(128, 175, 10, 128, 175, 68);
+  sunGlow.addColorStop(0, 'rgba(232, 198, 128, 0.92)');
+  sunGlow.addColorStop(0.65, 'rgba(196, 152, 78, 0.55)');
+  sunGlow.addColorStop(1, 'rgba(196, 152, 78, 0)');
+  ctx.fillStyle = sunGlow;
+  ctx.beginPath();
+  ctx.arc(128, 175, 68, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(218, 178, 104, 0.72)';
   ctx.lineWidth = 4;
-  ctx.strokeRect(42, 46, 172, 412);
-
-  ctx.fillStyle = '#d6b26a';
-  ctx.beginPath();
-  ctx.arc(128, 170, 44, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#5c4630';
-  ctx.beginPath();
-  ctx.arc(128, 170, 28, 0, Math.PI * 2);
-  ctx.fill();
-
-  for (let y = 255; y <= 415; y += 38) {
-    ctx.fillStyle = '#b99352';
-    ctx.fillRect(64, y, 128, 12);
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.arc(128, 285 + i * 44, 42 - i * 4, Math.PI * 0.15, Math.PI * 0.85);
+    ctx.stroke();
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -193,11 +120,7 @@ export function buildPharaohTemple(
   };
 
   // --- Shared PBR Sandstone, Wood, Brass & Flame Materials ---
-  const floorTex = track(textures.castleStoneColor.clone());
-  floorTex.wrapS = THREE.RepeatWrapping;
-  floorTex.wrapT = THREE.RepeatWrapping;
-  floorTex.repeat.set(14, 20);
-  floorTex.needsUpdate = true;
+  const floorTex = loadTerrainTileTexture('ashlar_tile.jpg', 11, 16);
 
   const floorBumpTex = track(textures.castleStoneBump.clone());
   floorBumpTex.wrapS = THREE.RepeatWrapping;
@@ -205,44 +128,38 @@ export function buildPharaohTemple(
   floorBumpTex.repeat.set(14, 20);
   floorBumpTex.needsUpdate = true;
 
-  const wallTex = track(textures.castleStoneColor.clone());
-  wallTex.wrapS = THREE.RepeatWrapping;
-  wallTex.wrapT = THREE.RepeatWrapping;
-  wallTex.repeat.set(4, 2);
-  wallTex.needsUpdate = true;
+  const wallTex = loadTerrainTileTexture('ashlar_tile.jpg', 4, 2);
 
   const floorStoneMat = track(
     new THREE.MeshStandardMaterial({
       map: floorTex,
       bumpMap: floorBumpTex,
       bumpScale: 0.22,
-      color: 0xb7a688,
+      color: 0xc2b294,
       roughness: 0.86,
       metalness: 0.04,
     }),
   );
 
-  const mosaicRunnerTex = track(createTempleMosaicFloorTexture());
+  const mosaicRunnerTex = loadTerrainTileTexture('temple_mosaic.jpg', 1, 9);
   const mosaicRunnerMat = track(
     new THREE.MeshStandardMaterial({
       map: mosaicRunnerTex,
       bumpMap: textures.castleStoneBump,
       bumpScale: 0.16,
-      color: 0xd5c5a7,
+      color: 0xe2d4b8,
       roughness: 0.82,
       metalness: 0.05,
     }),
   );
 
-  const stairRunnerTex = track(mosaicRunnerTex.clone());
-  stairRunnerTex.repeat.set(1, 1);
-  stairRunnerTex.needsUpdate = true;
+  const stairRunnerTex = loadTerrainTileTexture('temple_mosaic.jpg', 1, 1);
   const stairRunnerMat = track(
     new THREE.MeshStandardMaterial({
       map: stairRunnerTex,
       bumpMap: textures.castleStoneBump,
       bumpScale: 0.14,
-      color: 0xe3cf9e,
+      color: 0xebd8ad,
       roughness: 0.78,
       metalness: 0.08,
     }),
@@ -253,7 +170,7 @@ export function buildPharaohTemple(
       map: wallTex,
       bumpMap: textures.castleStoneBump,
       bumpScale: 0.28,
-      color: 0xc5b496,
+      color: 0xcbbba0,
       roughness: 0.85,
       metalness: 0.05,
     }),
@@ -400,7 +317,8 @@ export function buildPharaohTemple(
   const scrollGeo = track(new THREE.BoxGeometry(0.68, 0.04, 0.48));
   const candleBaseGeo = track(new THREE.CylinderGeometry(0.12, 0.16, 0.08, 8));
   const candleStickGeo = track(new THREE.CylinderGeometry(0.04, 0.05, 0.24, 6));
-  const candleTipGeo = track(new THREE.OctahedronGeometry(0.06, 0));
+  const candleTipGeo = track(new THREE.SphereGeometry(0.05, 5, 4));
+  candleTipGeo.scale(0.65, 1.75, 0.65);
 
   const stair1Geo = track(new THREE.BoxGeometry(8.6, 0.36, 1.25));
   const stair2Geo = track(new THREE.BoxGeometry(7.8, 0.62, 1.25));
@@ -414,7 +332,8 @@ export function buildPharaohTemple(
   const chaliceGeo = track(new THREE.CylinderGeometry(0.18, 0.1, 0.34, 10));
   const altarScrollGeo = track(new THREE.BoxGeometry(0.6, 0.04, 0.42));
   const altarStickGeo = track(new THREE.CylinderGeometry(0.05, 0.08, 0.32, 6));
-  const altarTipGeo = track(new THREE.OctahedronGeometry(0.07, 0));
+  const altarTipGeo = track(new THREE.SphereGeometry(0.058, 5, 4));
+  altarTipGeo.scale(0.65, 1.75, 0.65);
 
   const bannerRodGeo = track(new THREE.CylinderGeometry(0.08, 0.08, 2.3, 8));
   const bannerGeo = track(new THREE.PlaneGeometry(1.85, 3.8));
@@ -444,7 +363,8 @@ export function buildPharaohTemple(
   const candStemGeo = track(new THREE.CylinderGeometry(0.05, 0.09, 1.85, 6));
   const candBarGeo = track(new THREE.BoxGeometry(0.76, 0.06, 0.08));
   const candCandleGeo = track(new THREE.CylinderGeometry(0.035, 0.04, 0.24, 6));
-  const candFlameGeo = track(new THREE.OctahedronGeometry(0.055, 0));
+  const candFlameGeo = track(new THREE.SphereGeometry(0.048, 5, 4));
+  candFlameGeo.scale(0.65, 1.75, 0.65);
 
   const torchBracketGeo = track(new THREE.BoxGeometry(0.12, 0.12, 0.45));
   const torchStickGeo = track(new THREE.CylinderGeometry(0.06, 0.04, 0.55, 6));
@@ -1119,30 +1039,15 @@ export function buildPharaohTemple(
     };
 
     for (const side of [-1, 1] as const) {
-      addStoneBrazier(side * 5.6, baseY + 0.68, -29.2, 1.05);
-      addStoneBrazier(side * 5.6, baseY + 0.68, -34.2, 1.05);
+      addStoneBrazier(side * 5.6, baseY + 0.68, -31.5, 1.05);
 
-      for (const bz of [-22, -12, -2, 8, 18, 28]) {
+      for (const bz of [-18, 2, 22]) {
         addStoneBrazier(side * 10.6, baseY, bz, 0.96);
       }
-      for (const bz of [-16, 4, 24]) {
-        addStoneBrazier(side * 17.6, baseY, bz, 0.96);
-      }
       addStoneBrazier(side * 4.4, baseY, 36.2, 1.02);
-      addStoneBrazier(side * 15.8, baseY, 36.6, 1.0);
-      addStoneBrazier(side * 8.4, baseY, -35.2, 0.95);
-      addStoneBrazier(side * 14.4, baseY, -35.2, 0.95);
 
-      if (side !== outgoingSide && side !== incomingSide) {
-        addStoneBrazier(side * 29.2, baseY, -11.2, 0.95);
-        addStoneBrazier(side * 29.2, baseY, -4.8, 0.95);
-      }
       if (side === outgoingSide) {
-        addStoneBrazier(side * 33.6, baseY, 17.6, 0.9);
         addStoneBrazier(side * 29.6, baseY, 22.8, 0.95);
-      } else {
-        addStoneBrazier(side * 29.2, baseY, 16.4, 0.95);
-        addStoneBrazier(side * 29.2, baseY, 22.6, 0.95);
       }
     }
 
@@ -1173,7 +1078,7 @@ export function buildPharaohTemple(
     };
 
     for (const side of [-1, 1] as const) {
-      for (const cz of [-19.5, -7.8, 6.2, 18.2]) {
+      for (const cz of [-14.0, 12.0]) {
         addCandelabrum(side * 3.15, cz);
       }
     }
@@ -1210,11 +1115,11 @@ export function buildPharaohTemple(
     };
 
     for (const side of [-1, 1] as const) {
-      for (const tz of [-24, -12, 0, 12, 24]) {
+      for (const tz of [-16, 16]) {
         addWallTorch(side * 20.0, baseY + 2.8, tz, -side, 0);
         addWallTorch(side * 34.6, baseY + 2.8, tz, -side, 0);
       }
-      for (const tx of [-15, -10, 10, 15]) {
+      for (const tx of [-12, 12]) {
         addWallTorch(tx, baseY + 3.1, -37.9, 0, 1);
         addWallTorch(tx, baseY + 3.1, 41.45, 0, -1);
       }
@@ -1289,7 +1194,6 @@ export function buildPharaohTemple(
         colliders.push({ x: px, z: STAIR_Z_TOP + 0.8, radius: 0.45, minY: colMinY, maxY: colMaxY });
       }
       addStoneBrazier(sx - 3.45, baseY, STAIR_Z_TOP + 2.6, 0.85, true, colMinY, colMaxY);
-      addStoneBrazier(sx + 3.45, baseY, STAIR_Z_TOP + 2.6, 0.85, true, colMinY, colMaxY);
 
       // Balustrade railing along North pit edge (z = -10.65) & North-Arch pit edge (x = outgoingSide * 27.05)
       const railNorthTop = new THREE.Mesh(stairRailNorthGeo, trimStoneMat);
@@ -1361,7 +1265,7 @@ export function buildPharaohTemple(
         }
 
         // Wall torches stepping down the stairwell shaft
-        if (s === 3 || s === 9 || s === 15 || s === 21) {
+        if (s === 6 || s === 18) {
           addWallTorch(outgoingSide * 34.85, stepTopY + 2.5, stepCz, -outgoingSide, 0);
         }
       }
@@ -1558,17 +1462,17 @@ export function buildPharaohTemple(
     });
   }
 
-  // --- 9. Pooled Warm Torch PointLights (fixed 9-light budget, 3D floor-aware tracking) ---
+  // --- 9. Pooled Warm Torch PointLights (fixed 3-light budget for smooth mobile performance) ---
   const sanctuaryLight = new THREE.PointLight(0xffb454, 24, 34, 1.4);
   sanctuaryLight.position.set(0, 5.2, -32.2);
   sanctuaryLight.castShadow = false;
   root.add(sanctuaryLight);
 
   const pooledLights: Array<{ light: THREE.PointLight; baseIntensity: number }> = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 2; i++) {
     const l = new THREE.PointLight(0xffa94d, 18, 24, 1.55);
     l.castShadow = false;
-    l.position.set(0, 2.6, -24 + i * 8);
+    l.position.set(0, 2.6, -12 + i * 24);
     root.add(l);
     pooledLights.push({ light: l, baseIntensity: 18 });
   }
@@ -1584,6 +1488,8 @@ export function buildPharaohTemple(
       scene.remove(root);
     },
   });
+
+  mergeStaticGroupByMaterial(root);
 
   return {
     update: (_dt: number, sceneryClock: number, freezeScenery: boolean, playerPos?: THREE.Vector3) => {

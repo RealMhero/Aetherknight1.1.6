@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getGoldTextColorClass } from '../shared/gold';
 import * as THREE from 'three';
 import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
   Check,
-  Edit3,
   Loader2,
   LogOut,
   Plus,
@@ -18,13 +18,15 @@ import {
 import type { CharacterSlotsMap } from '../firebase/mapService';
 import { formatFirestoreSaveError, getPendingRegistrationName } from '../firebase/client';
 import { ArticulatedCharacter } from '../game/character';
+import { ensureCharacterSliceLoaded } from '../game/character/glbModels';
 import {
   CHARACTER_SLOT_IDS,
   type CharacterClass,
   type CharacterSlotId,
   type PlayerSaveData,
 } from '../game/mapData';
-import { type EquippedGearMap } from '../game/progression';
+import { type ArmorSetTier, type EquippedGearMap } from '../game/progression';
+import { shouldUseLowMemoryAssetMode } from '../game/settings';
 import { createProceduralTextures, type ProceduralTexturePack } from '../game/textures';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
 import {
@@ -86,7 +88,6 @@ export interface CharacterSelectScreenProps {
     name: string,
     characterClass: CharacterClass,
   ) => Promise<void>;
-  onLockCharacterName?: (slotId: CharacterSlotId, name: string) => Promise<void>;
   onDeleteCharacter: (slotId: CharacterSlotId) => Promise<void>;
   onSignOut: () => void;
 }
@@ -101,7 +102,6 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
   onSelectSlot,
   onEnterWorld,
   onCreateCharacter,
-  onLockCharacterName,
   onDeleteCharacter,
   onSignOut,
 }) => {
@@ -113,10 +113,6 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
   const [nameInput, setNameInput] = useState('');
   const [createError, setCreateError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [renameModalSlot, setRenameModalSlot] = useState<CharacterSlotId | null>(null);
-  const [renameInput, setRenameInput] = useState('');
-  const [renameError, setRenameError] = useState<string | null>(null);
-  const [renaming, setRenaming] = useState(false);
   const [confirmDeleteSlot, setConfirmDeleteSlot] = useState<CharacterSlotId | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -192,18 +188,20 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
     const host = hostRef.current;
     if (!host) return;
 
+    const lowMem = shouldUseLowMemoryAssetMode();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: !lowMem,
         alpha: true,
-        powerPreference: 'high-performance',
+        stencil: false,
+        powerPreference: lowMem ? 'default' : 'high-performance',
       });
     } catch (err) {
       console.warn('CharacterSelectScreen WebGL unavailable, using 2D fallback:', err);
       return;
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, lowMem ? 1.25 : 2));
     renderer.setSize(
       Math.max(1, host.clientWidth || window.innerWidth),
       Math.max(1, host.clientHeight || window.innerHeight),
@@ -469,9 +467,9 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
     let lastMs = performance.now();
     const tick = (nowMs: number) => {
       rafId = requestAnimationFrame(tick);
+      if (document.hidden || contextLost) return;
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastMs) * 0.001));
       lastMs = nowMs;
-      if (contextLost) return;
 
       const st = stageStateRef.current;
 
@@ -565,7 +563,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
     };
   }, [isGm]);
 
-  // Re-sync 3D models whenever slots, mode, or createClass change
+  // Re-sync 3D models whenever slots, mode, or createClass change & load missing slices on demand
   useEffect(() => {
     syncActorsRef.current();
     const prev = prevCreateShowcaseRef.current;
@@ -573,8 +571,47 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
       if (prev.mode !== 'create' || prev.createClass !== createClass) {
         previewCharRef.current?.triggerHeroicShowcasePose(createClass);
       }
-    } else if (prev.mode === 'create') {
-      previewCharRef.current?.clearHeroicShowcasePose();
+      void ensureCharacterSliceLoaded({
+        characterClass: createClass,
+        armorTiers: ['lv50'],
+        weaponTiers: ['lv50'],
+        includeTransform: false,
+      });
+    } else {
+      if (prev.mode === 'create') {
+        previewCharRef.current?.clearHeroicShowcasePose();
+      }
+      for (const slotId of CHARACTER_SLOT_IDS) {
+        const save = slots[slotId];
+        if (!save) continue;
+        const cls: CharacterClass =
+          save.characterClass === 'assassin' ||
+          save.characterClass === 'mage' ||
+          save.characterClass === 'elf'
+            ? save.characterClass
+            : 'knight';
+        const armorTier =
+          save.equippedGear?.armor && save.equippedGear.armor !== 'none'
+            ? save.equippedGear.armor
+            : (save.equippedSet ?? 'lv1');
+        const weaponTiers: ArmorSetTier[] = [];
+        for (const w of [
+          save.equippedGear?.sword,
+          save.equippedGear?.bow,
+          save.equippedGear?.orb,
+          save.equippedGear?.dagger,
+        ]) {
+          if (w && w !== 'none' && !weaponTiers.includes(w)) {
+            weaponTiers.push(w);
+          }
+        }
+        void ensureCharacterSliceLoaded({
+          characterClass: cls,
+          armorTiers: [armorTier],
+          weaponTiers: weaponTiers.length > 0 ? weaponTiers : ['lv1'],
+          includeTransform: Boolean(save.isTransformed),
+        });
+      }
     }
     prevCreateShowcaseRef.current = { mode, createClass };
   }, [slots, mode, createClass]);
@@ -640,30 +677,6 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
       setDeleteError(formatFirestoreSaveError(err, err instanceof Error ? err.message : 'ไม่สามารถลบตัวละครได้'));
     } finally {
       setDeleting(false);
-    }
-  };
-
-  const handleSubmitRename = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!renameModalSlot || !onLockCharacterName || renaming) return;
-    const check = validateCharacterName(renameInput, {
-      minLength: 2,
-      maxLength: 24,
-      allowGm: isGm,
-    });
-    if (!check.ok) {
-      setRenameError(check.reason);
-      return;
-    }
-    setRenaming(true);
-    setRenameError(null);
-    try {
-      await onLockCharacterName(renameModalSlot, check.cleanName);
-      setRenameModalSlot(null);
-    } catch (err) {
-      setRenameError(formatFirestoreSaveError(err, err instanceof Error ? err.message : 'ไม่สามารถบันทึกชื่อตัวละครได้'));
-    } finally {
-      setRenaming(false);
     }
   };
 
@@ -751,9 +764,9 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
 
       {/* Center / Side Overlay for Create View */}
       {mode === 'create' && (
-        <div className="pointer-events-none relative z-20 flex flex-1 items-center justify-between overflow-hidden px-4 sm:px-8">
+        <div className="pointer-events-none relative z-20 flex min-h-0 flex-1 items-center justify-between overflow-hidden px-4 pb-3 sm:px-8">
           {/* Left Class Selector */}
-          <div className="pointer-events-auto flex max-h-[calc(100dvh-76px)] w-[min(48vw,340px)] flex-col gap-2.5 overflow-y-auto rounded-2xl border border-amber-400/45 bg-stone-950/88 p-3.5 shadow-[0_14px_34px_rgba(0,0,0,0.85)]">
+          <div className="pointer-events-auto flex max-h-full w-[min(48vw,340px)] flex-col gap-2.5 overflow-y-auto rounded-2xl border border-amber-400/45 bg-stone-950/88 p-3.5 shadow-[0_14px_34px_rgba(0,0,0,0.85)]">
             <div className="flex items-center justify-between gap-2 border-b border-amber-400/20 pb-2">
               <span className="font-display text-xs font-black tracking-wide text-amber-200 sm:text-sm">
                 เลือกอาชีพ · ช่องที่ {CHARACTER_SLOT_IDS.indexOf(creatingSlotId) + 1}
@@ -1122,7 +1135,9 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                     >
                       {clsLabel}
                     </span>
-                    <span className="truncate">{save.gold.toLocaleString()} G</span>
+                    <span className={`truncate font-bold tabular-nums ${getGoldTextColorClass(save.gold, 'text-amber-200')}`}>
+                      {save.gold.toLocaleString()} G
+                    </span>
                   </div>
                 </button>
               );
@@ -1144,27 +1159,6 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                 </span>
               </button>
 
-              {onLockCharacterName && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    const seedCheck = validateCharacterName(activeSlotSave.displayName || '', {
-                      minLength: 2,
-                      maxLength: 24,
-                      allowGm: isGm,
-                    });
-                    setRenameInput(seedCheck.ok ? seedCheck.cleanName : '');
-                    setRenameError(null);
-                    setRenameModalSlot(selectedSlotId);
-                  }}
-                  className="knight-btn inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-sky-400/55 bg-sky-950/75 px-4 py-2.5 text-xs font-extrabold text-sky-100 hover:border-sky-300/85 hover:bg-sky-900/80 disabled:opacity-50"
-                >
-                  <Edit3 className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
-                  <span>ตั้งชื่อตัวละคร</span>
-                </button>
-              )}
-
               <button
                 type="button"
                 disabled={busy}
@@ -1180,65 +1174,6 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
             </div>
           )}
         </footer>
-      )}
-
-      {/* In-UI Set & Save Character Name Modal */}
-      {renameModalSlot && slots[renameModalSlot] && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          <form onSubmit={(e) => void handleSubmitRename(e)} className="knight-panel w-[min(92vw,390px)] rounded-2xl p-5">
-            <div className="flex items-center justify-center gap-2 text-sky-300">
-              <Edit3 className="h-6 w-6" aria-hidden="true" />
-              <h3 className="font-display text-base font-black text-amber-100">
-                ตั้งชื่อตัวละครและบันทึกข้อมูล
-              </h3>
-            </div>
-            <p className="mt-1.5 text-center text-[11px] text-amber-100/75">
-              ตั้งชื่อ 2–24 ตัวอักษร (ไม่ซ้ำกับผู้เล่นอื่นในระบบ และบันทึกบนฐานข้อมูลทันที)
-            </p>
-            <input
-              type="text"
-              required
-              maxLength={24}
-              value={renameInput}
-              onChange={(e) => {
-                setRenameInput(e.target.value);
-                if (renameError) setRenameError(null);
-              }}
-              placeholder={isGm ? 'ชื่อ GM (เช่น GM Aether)' : 'พิมพ์ชื่อตัวละครที่ต้องการ'}
-              className="mt-3 w-full rounded-lg border border-amber-400/45 bg-black/70 px-3 py-2 text-xs font-bold text-amber-50 placeholder-amber-200/40 outline-none focus:border-amber-300"
-            />
-            {renameError && (
-              <p className="mt-2 rounded-lg border border-rose-400/50 bg-rose-950/80 px-2.5 py-1.5 text-[11px] font-bold text-rose-200">
-                {renameError}
-              </p>
-            )}
-            <div className="mt-4 flex items-center justify-center gap-2.5">
-              <button
-                type="button"
-                disabled={renaming}
-                onClick={() => {
-                  setRenameError(null);
-                  setRenameModalSlot(null);
-                }}
-                className="knight-btn min-w-fit flex-1 whitespace-nowrap rounded-xl border border-amber-400/40 bg-stone-900/85 px-4 py-2.5 text-xs font-bold text-amber-100 hover:bg-stone-800/90"
-              >
-                ยกเลิก
-              </button>
-              <button
-                type="submit"
-                disabled={renaming}
-                className="knight-btn min-w-fit flex-1 whitespace-nowrap rounded-xl border border-amber-300/80 bg-gradient-to-b from-amber-600/90 to-amber-800/95 px-4 py-2.5 text-xs font-extrabold text-amber-50 hover:brightness-110 disabled:opacity-60"
-              >
-                {renaming ? 'กำลังบันทึก...' : 'ยืนยันบันทึกชื่อ'}
-              </button>
-            </div>
-          </form>
-        </div>
       )}
 
       {/* In-UI Delete Confirmation Modal */}

@@ -44,6 +44,8 @@ export interface SkillCallbacks {
   onCrystalHit?: (crystal: InteractiveCrystal, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
   pvpTarget?: PvpSkillTarget | null;
   onPvpHit?: (playerId: string, damage: number, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
+  chestTarget?: { position: THREE.Vector3; radius?: number } | null;
+  onChestHit?: (damage: number, hitPos: THREE.Vector3, dir: THREE.Vector3) => void;
   onCameraShake: (amount: number) => void;
   onShieldReturned?: () => void;
   onPlaySound?: (kind: 'lightning' | 'catch' | 'magic' | 'divine' | 'compress' | 'slash') => void;
@@ -271,16 +273,17 @@ function createSoftBoltGlowShader(glowHex = 0x38bdf8): THREE.ShaderMaterial {
       void main() {
         if (uOpacity <= 0.002) discard;
         float dist = abs(vUv.y - 0.5) * 2.0;
-        float crossFeather = pow(max(smoothstep(1.0, 0.0, dist), 1e-4), 2.15);
-        float coreLine = pow(max(smoothstep(0.55, 0.0, dist), 1e-4), 3.0);
-        float endFeather = smoothstep(0.0, 0.10, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
-        float alpha = clamp(crossFeather * endFeather * uOpacity, 0.0, 1.0);
-        vec3 deepRim = uColor * 0.24;
-        vec3 midCol = uColor * 0.96;
-        vec3 hotCore = uColor * 1.48 + vec3(0.09, 0.11, 0.15);
-        vec3 col = mix(deepRim, midCol, smoothstep(0.08, 0.62, crossFeather));
-        col = mix(col, hotCore, coreLine * 0.72);
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), alpha);
+        float crossFeather = pow(max(smoothstep(1.0, 0.0, dist), 1e-4), 1.95);
+        float wideHalo = exp(-dist * dist * 1.85) * smoothstep(1.0, 0.48, dist) * 0.34;
+        float coreLine = pow(max(smoothstep(0.50, 0.0, dist), 1e-4), 2.8);
+        float endFeather = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
+        float alpha = clamp((crossFeather + wideHalo) * endFeather * uOpacity, 0.0, 1.0);
+        vec3 deepRim = uColor * 0.28;
+        vec3 midCol = uColor * 0.94;
+        vec3 hotCore = uColor * 1.32 + vec3(0.07, 0.08, 0.10);
+        vec3 col = mix(deepRim, midCol, smoothstep(0.06, 0.60, crossFeather));
+        col = mix(col, hotCore, coreLine * 0.66);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.8)), alpha);
       }
     `,
   });
@@ -395,18 +398,22 @@ function createCrescentArcShader(
             : '(abs(vLocalPos.x) + abs(vLocalPos.y) > 1e-5) ? atan(vLocalPos.y, vLocalPos.x) : 0.0'
         };
         float rNorm = clamp((r - uInnerR) / max(0.001, uOuterR - uInnerR), 0.0, 1.0);
-        float radialBell = pow(max(sin(rNorm * 3.14159265), 1e-4), ${isCore ? '1.15' : '1.45'});
-        float outerEdge = smoothstep(0.45, 0.92, rNorm);
+        // Smooth Gaussian bell + wider ambient halo dissolves inner/outer slash ring cutoffs completely
+        float rD = (rNorm - 0.5) * 2.55;
+        float radialBell = exp(-rD * rD * (1.72 + ${isCore ? '0.30' : '0.0'}));
+        float ambientHalo = exp(-rD * rD * 0.78) * 0.34;
+        float edgeZero = smoothstep(0.0, 0.14, rNorm) * smoothstep(1.0, 0.84, rNorm);
+        float outerEdge = smoothstep(0.40, 0.90, rNorm);
         float angNorm = clamp(abs(ang) / max(0.001, uHalfArc), 0.0, 1.0);
-        float tipFeather = pow(max(smoothstep(1.0, 0.04, angNorm), 1e-4), 1.35);
-        float alpha = clamp(radialBell * tipFeather * uOpacity, 0.0, 1.0);
-        vec3 deepBody = uColor * 0.22;
-        vec3 richMid = uColor * 1.04;
-        vec3 razorHot = uColor * 1.45 + vec3(0.10, 0.11, 0.15);
-        vec3 hot = mix(deepBody, richMid, radialBell * (1.0 - angNorm * 0.4));
-        float razorMask = pow(max(radialBell, 1e-4), 2.8) * (1.0 - angNorm * 0.55) * ${isCore ? '0.68' : '0.32'} + outerEdge * 0.14;
+        float tipFeather = pow(max(smoothstep(1.0, 0.0, angNorm), 1e-4), 1.80);
+        float alpha = clamp((radialBell + ambientHalo) * edgeZero * tipFeather * uOpacity, 0.0, 1.0);
+        vec3 deepBody = uColor * 0.30;
+        vec3 richMid = uColor * 1.02;
+        vec3 razorHot = uColor * 1.34 + vec3(0.08, 0.09, 0.12);
+        vec3 hot = mix(deepBody, richMid, radialBell * (1.0 - angNorm * 0.35));
+        float razorMask = pow(max(radialBell, 1e-4), 2.5) * (1.0 - angNorm * 0.5) * ${isCore ? '0.68' : '0.34'} + outerEdge * 0.10;
         hot = mix(hot, razorHot, clamp(razorMask, 0.0, 1.0));
-        gl_FragColor = vec4(clamp(hot, vec3(0.0), vec3(6.0)), alpha);
+        gl_FragColor = vec4(clamp(hot, vec3(0.0), vec3(3.2)), alpha);
       }
     `,
   });
@@ -447,20 +454,21 @@ function createVortexBandShader(colorHex: number, phase: number): THREE.ShaderMa
       varying vec3 vViewDir;
       void main() {
         if (uOpacity <= 0.002) discard;
-        float vFeather = smoothstep(0.0, 0.34, vUv.y) * smoothstep(1.0, 0.66, vUv.y);
+        float vFeather = smoothstep(0.0, 0.38, vUv.y) * smoothstep(1.0, 0.62, vUv.y);
         float swirl = 0.45 + 0.55 * sin(vUv.x * 18.84955 + vUv.y * 5.2 - uTime * 8.0 + uPhase);
         float fine = 0.72 + 0.28 * cos(vUv.x * 31.4159 - vUv.y * 7.0 + uTime * 11.0);
         vec3 nv = dot(vNormalView, vNormalView) > 1e-6 ? normalize(vNormalView) : vec3(0.0, 1.0, 0.0);
         vec3 vd = dot(vViewDir, vViewDir) > 1e-6 ? normalize(vViewDir) : vec3(0.0, 0.0, 1.0);
         float ndv = abs(dot(nv, vd));
-        float edgeGlow = 0.55 + 0.45 * pow(max(1.0 - clamp(ndv, 0.0, 1.0), 1e-4), 1.3);
-        float alpha = clamp(vFeather * swirl * fine * edgeGlow * uOpacity, 0.0, 1.0);
-        vec3 deepCol = uColor * 0.22;
-        vec3 richCol = uColor * 1.02;
-        vec3 hotCol = uColor * 1.42 + vec3(0.08, 0.10, 0.14);
+        float sideFade = smoothstep(0.08, 0.48, ndv);
+        float softVol = 0.52 + 0.48 * pow(max(ndv, 1e-4), 1.35);
+        float alpha = clamp(vFeather * swirl * fine * sideFade * softVol * uOpacity, 0.0, 1.0);
+        vec3 deepCol = uColor * 0.26;
+        vec3 richCol = uColor * 0.98;
+        vec3 hotCol = uColor * 1.28 + vec3(0.07, 0.08, 0.11);
         vec3 col = mix(deepCol, richCol, swirl * 0.85);
-        col = mix(col, hotCol, pow(max(swirl * edgeGlow, 1e-4), 3.0) * 0.48);
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), alpha);
+        col = mix(col, hotCol, pow(max(swirl * softVol, 1e-4), 2.8) * 0.44);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.8)), alpha);
       }
     `,
   });
@@ -491,15 +499,16 @@ function createSoftBeamShader(colorHex: number, opacity: number, widthPow = 1.9)
       varying vec2 vUv;
       void main() {
         if (uOpacity <= 0.002) discard;
-        float lenFeather = pow(max(sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265), 1e-4), 1.15);
+        float lenFeather = pow(max(sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265), 1e-4), 1.35);
         float widFeather = pow(max(sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265), 1e-4), uWidthPow);
-        float mask = lenFeather * widFeather;
-        vec3 deepCol = uColor * 0.22;
-        vec3 midCol = uColor * 1.0;
-        vec3 hotCol = uColor * 1.44 + vec3(0.09, 0.10, 0.14);
-        vec3 col = mix(deepCol, midCol, smoothstep(0.1, 0.7, widFeather));
-        col = mix(col, hotCol, pow(max(widFeather, 1e-4), 2.8) * 0.55);
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), clamp(mask * uOpacity, 0.0, 1.0));
+        float halo = pow(max(sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265), 1e-4), max(0.8, uWidthPow * 0.55)) * 0.30;
+        float mask = lenFeather * (widFeather + halo);
+        vec3 deepCol = uColor * 0.26;
+        vec3 midCol = uColor * 0.96;
+        vec3 hotCol = uColor * 1.30 + vec3(0.07, 0.08, 0.11);
+        vec3 col = mix(deepCol, midCol, smoothstep(0.08, 0.68, widFeather));
+        col = mix(col, hotCol, pow(max(widFeather, 1e-4), 2.7) * 0.50);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.8)), clamp(mask * uOpacity, 0.0, 1.0));
       }
     `,
   });
@@ -534,10 +543,52 @@ function createRadialRingShader(colorHex: number, opacity: number, innerR: numbe
         if (uOpacity <= 0.002) discard;
         float r = length(vLocalPos.xz);
         float rNorm = clamp((r - uInnerR) / max(0.001, uOuterR - uInnerR), 0.0, 1.0);
-        float band = pow(max(sin(rNorm * 3.14159265), 1e-4), 2.05);
-        vec3 col = mix(uColor * 0.24, uColor * 1.04, band);
-        col = mix(col, uColor * 1.45 + vec3(0.09, 0.10, 0.14), pow(max(band, 1e-4), 3.1) * 0.52);
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), clamp(band * uOpacity, 0.0, 1.0));
+        float rD = (rNorm - 0.5) * 2.55;
+        float band = exp(-rD * rD * 1.72);
+        float halo = exp(-rD * rD * 0.74) * 0.34;
+        float edgeZero = smoothstep(0.0, 0.14, rNorm) * smoothstep(1.0, 0.84, rNorm);
+        vec3 col = mix(uColor * 0.30, uColor * 1.00, band);
+        col = mix(col, uColor * 1.32 + vec3(0.08, 0.09, 0.12), pow(max(band, 1e-4), 2.8) * 0.48);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.8)), clamp((band + halo) * edgeZero * uOpacity, 0.0, 1.0));
+      }
+    `,
+  });
+}
+
+function createSoftTorusRingShader(colorHex: number, opacity: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uOpacity: { value: opacity },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec3 vNormalV;
+      varying vec3 vViewV;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vec3 n = normalMatrix * normal;
+        vNormalV = dot(n, n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+        vViewV = dot(mv.xyz, mv.xyz) > 1e-6 ? normalize(-mv.xyz) : vec3(0.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec3 vNormalV;
+      varying vec3 vViewV;
+      void main() {
+        if (uOpacity <= 0.002) discard;
+        // Center-lit soft radial falloff removes hard wire-donut rim on Mage/Nova/Vortex gyros
+        float ndv = abs(dot(normalize(vNormalV), normalize(vViewV)));
+        float soft = pow(max(ndv, 1e-4), 2.08);
+        float mist = pow(max(ndv, 1e-4), 1.05) * 0.24;
+        vec3 col = mix(uColor * 0.62, uColor * 0.86, pow(max(ndv, 1e-4), 3.0) * 0.65);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(0.78)), clamp((soft + mist) * uOpacity, 0.0, 1.0));
       }
     `,
   });
@@ -584,13 +635,14 @@ function createSoftFresnelSphereShader(
         vec3 vd = dot(vViewDir, vViewDir) > 1e-6 ? normalize(vViewDir) : vec3(0.0, 0.0, 1.0);
         float ndv = abs(dot(nv, vd));
         float softVol = pow(max(clamp(ndv, 0.0, 1.0), 1e-4), uEdgePow);
-        float rimGlow = pow(max(1.0 - clamp(ndv, 0.0, 1.0), 1e-4), 2.2);
-        vec3 deepShade = uColor * 0.20;
-        vec3 richBody = uColor * 1.02;
-        vec3 hotCenter = uColor * 1.40 + vec3(0.08, 0.09, 0.13);
-        vec3 col = mix(deepShade, richBody, clamp(softVol * 0.9 + rimGlow * 0.45, 0.0, 1.0));
+        float halo = pow(max(clamp(ndv, 0.0, 1.0), 1e-4), max(1.0, uEdgePow * 0.58)) * 0.22;
+        float rimGlow = pow(max(1.0 - clamp(ndv, 0.0, 1.0), 1e-4), 2.4);
+        vec3 deepShade = uColor * 0.24;
+        vec3 richBody = uColor * 0.78;
+        vec3 hotCenter = uColor * 0.90;
+        vec3 col = mix(deepShade, richBody, clamp(softVol * 0.9 + rimGlow * 0.35, 0.0, 1.0));
         col = mix(col, hotCenter, pow(max(softVol, 1e-4), 2.8) * uCoreLift);
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), clamp(softVol * uOpacity, 0.0, 1.0));
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(0.78)), clamp((softVol + halo) * uOpacity, 0.0, 1.0));
       }
     `,
   });
@@ -633,15 +685,16 @@ function createSoftConeShader(
       varying vec3 vViewDir;
       void main() {
         if (uOpacity <= 0.002) discard;
-        float vFeather = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.06, vUv.y);
+        float vFeather = smoothstep(0.0, 0.34, vUv.y) * smoothstep(1.0, 0.14, vUv.y);
         vec3 nv = dot(vNormalView, vNormalView) > 1e-6 ? normalize(vNormalView) : vec3(0.0, 1.0, 0.0);
         vec3 vd = dot(vViewDir, vViewDir) > 1e-6 ? normalize(vViewDir) : vec3(0.0, 0.0, 1.0);
         float ndv = abs(dot(nv, vd));
         float radialFeather = pow(max(clamp(ndv, 0.0, 1.0), 1e-4), uEdgePow);
-        float alpha = clamp(vFeather * radialFeather * uOpacity, 0.0, 1.0);
-        vec3 col = mix(uColor * 0.22, uColor * 1.02, radialFeather * vFeather);
-        col = mix(col, uColor * 1.42 + vec3(0.08, 0.10, 0.14), pow(max(radialFeather * vFeather, 1e-4), 2.6) * 0.48);
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), alpha);
+        float halo = pow(max(clamp(ndv, 0.0, 1.0), 1e-4), max(1.0, uEdgePow * 0.58)) * 0.20;
+        float alpha = clamp(vFeather * (radialFeather + halo) * uOpacity, 0.0, 1.0);
+        vec3 col = mix(uColor * 0.24, uColor * 0.78, radialFeather * vFeather);
+        col = mix(col, uColor * 0.90, pow(max(radialFeather * vFeather, 1e-4), 2.6) * 0.42);
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(0.78)), alpha);
       }
     `,
   });
@@ -1000,8 +1053,15 @@ interface SkyArrowRain {
   fallingArrows: Array<{
     mesh: THREE.Group;
     mats: THREE.MeshStandardMaterial[];
+    trailMat: THREE.ShaderMaterial;
+    trailH: THREE.Mesh;
+    trailV: THREE.Mesh;
+    startPos: THREE.Vector3;
+    landOffsetX: number;
+    landOffsetZ: number;
+    age: number;
+    duration: number;
     pos: THREE.Vector3;
-    velY: number;
     done: boolean;
   }>;
   visualOnly: boolean;
@@ -1116,7 +1176,7 @@ interface MageOrbPoolSlot {
   coreMat: THREE.ShaderMaterial;
   shellMat: THREE.ShaderMaterial;
   haloMat: THREE.ShaderMaterial;
-  gyroMat: THREE.MeshBasicMaterial;
+  gyroMat: THREE.ShaderMaterial;
   lanceMat: THREE.ShaderMaterial;
   glowSpriteMat: THREE.SpriteMaterial;
   orbAuraPivot: THREE.Group | null;
@@ -1164,7 +1224,7 @@ interface MageNovaPoolSlot {
   sphereMat: THREE.ShaderMaterial;
   innerSphereMat: THREE.ShaderMaterial;
   spireMat: THREE.ShaderMaterial;
-  gyroMat: THREE.MeshBasicMaterial;
+  gyroMat: THREE.ShaderMaterial;
   ringMat: THREE.ShaderMaterial;
   runeMat: THREE.MeshBasicMaterial;
   glowSpriteMat: THREE.SpriteMaterial;
@@ -1325,7 +1385,7 @@ export class SkillVFXManager {
     glowSprite: THREE.Sprite;
     coreMat: THREE.MeshBasicMaterial;
     accretionMat: THREE.ShaderMaterial;
-    gyroMat: THREE.MeshBasicMaterial;
+    gyroMat: THREE.ShaderMaterial;
     runeMat: THREE.MeshBasicMaterial;
     glowSpriteMat: THREE.SpriteMaterial;
     orbAuraPivot: THREE.Group | null;
@@ -1483,6 +1543,7 @@ export class SkillVFXManager {
   private spearHeadGeo: THREE.ConeGeometry;
   private skyArrowShaftGeo: THREE.CylinderGeometry;
   private skyArrowHeadGeo: THREE.ConeGeometry;
+  private skyArrowTrailGeo: THREE.PlaneGeometry;
   private shieldBackGeo: THREE.ExtrudeGeometry;
   private shieldFaceGeo: THREE.BoxGeometry;
   private shieldCrossVGeo: THREE.BoxGeometry;
@@ -1538,6 +1599,8 @@ export class SkillVFXManager {
 
     this.skyArrowShaftGeo = new THREE.CylinderGeometry(0.032, 0.038, 1.45, 8);
     this.skyArrowHeadGeo = new THREE.ConeGeometry(0.11, 0.36, 4);
+    this.skyArrowTrailGeo = new THREE.PlaneGeometry(0.46, 1.0);
+    this.skyArrowTrailGeo.translate(0, -0.5, 0);
 
     const shieldShape = new THREE.Shape();
     const hw = 0.26;
@@ -3449,13 +3512,7 @@ export class SkillVFXManager {
     const coreMat = createSoftFresnelSphereShader(0x7e22ce, 0.92, 1.5, 0.52);
     const shellMat = createSoftFresnelSphereShader(0x4c1d95, 0.66, 2.35, 0.32);
     const haloMat = createRadialRingShader(0x6d28d9, 0.86, 0.62, 1.0);
-    const gyroMat = new THREE.MeshBasicMaterial({
-      color: 0xd97706,
-      transparent: true,
-      opacity: 0.78,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
+    const gyroMat = createSoftTorusRingShader(0xd97706, 0.86);
     const lanceMat = createSoftConeShader(0x3730a3, 0.88, 1.65);
     const glowSpriteMat = new THREE.SpriteMaterial({
       map: this.textures.softGlowSprite,
@@ -3547,13 +3604,7 @@ export class SkillVFXManager {
     const sphereMat = createSoftFresnelSphereShader(0x4c1d95, 0.56, 2.4, 0.34);
     const innerSphereMat = createSoftFresnelSphereShader(0x7e22ce, 0.76, 1.75, 0.52);
     const spireMat = createSoftConeShader(0x581c87, 0.5, 1.9);
-    const gyroMat = new THREE.MeshBasicMaterial({
-      color: 0xd97706,
-      transparent: true,
-      opacity: 0.76,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
+    const gyroMat = createSoftTorusRingShader(0xd97706, 0.84);
     const ringMat = createRadialRingShader(0x7e22ce, 0.9, 0.62, 1.0);
     const runeMat = new THREE.MeshBasicMaterial({
       map: this.textures.magicRuneRing,
@@ -3734,19 +3785,19 @@ export class SkillVFXManager {
     slot.sphereMat.uniforms.uColor.value.setHex(outerHex);
     slot.innerSphereMat.uniforms.uColor.value.setHex(coreHex);
     slot.spireMat.uniforms.uColor.value.setHex(outerHex);
-    slot.gyroMat.color.setHex(coreHex);
+    slot.gyroMat.uniforms.uColor.value.setHex(coreHex);
     slot.ringMat.uniforms.uColor.value.setHex(outerHex);
     slot.runeMat.color.setHex(coreHex);
     slot.glowSpriteMat.color.setHex(outerHex);
 
-    const baseOpacity = opts?.baseOpacity ?? 0.54;
+    const baseOpacity = Math.min(0.46, opts?.baseOpacity ?? 0.44);
     slot.sphereMat.uniforms.uOpacity.value = baseOpacity;
-    slot.innerSphereMat.uniforms.uOpacity.value = Math.min(0.92, baseOpacity * 1.25);
-    slot.spireMat.uniforms.uOpacity.value = Math.min(0.75, baseOpacity * 0.95);
-    slot.gyroMat.opacity = 0.85;
-    slot.ringMat.uniforms.uOpacity.value = 0.92;
-    slot.runeMat.opacity = 0.8;
-    slot.glowSpriteMat.opacity = 0.5;
+    slot.innerSphereMat.uniforms.uOpacity.value = Math.min(0.62, baseOpacity * 1.15);
+    slot.spireMat.uniforms.uOpacity.value = Math.min(0.55, baseOpacity * 0.90);
+    slot.gyroMat.uniforms.uOpacity.value = 0.65;
+    slot.ringMat.uniforms.uOpacity.value = 0.68;
+    slot.runeMat.opacity = 0.58;
+    slot.glowSpriteMat.opacity = 0.34;
     this.syncSlotOrbAura(
       slot,
       1.34,
@@ -3754,8 +3805,8 @@ export class SkillVFXManager {
       1.34,
       0.95,
       outerHex,
-      0.92,
-      Math.min(0.88, baseOpacity * 1.35),
+      0.55,
+      Math.min(0.64, baseOpacity * 1.1),
     );
 
     slot.group.position.set(center.x, groundY + 0.04, center.z);
@@ -3801,13 +3852,7 @@ export class SkillVFXManager {
       opacity: 0.98,
     });
     const accretionMat = createSoftFresnelSphereShader(0x7e22ce, 0.88, 1.55, 0.25);
-    const gyroMat = new THREE.MeshBasicMaterial({
-      color: 0xc084fc,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
+    const gyroMat = createSoftTorusRingShader(0xc084fc, 0.92);
     const runeMat = new THREE.MeshBasicMaterial({
       map: this.textures.magicRuneRing,
       color: 0x9333ea,
@@ -4001,16 +4046,16 @@ export class SkillVFXManager {
     slot.coreMat.uniforms.uColor.value.setHex(coreHex);
     slot.shellMat.uniforms.uColor.value.setHex(colorHex);
     slot.haloMat.uniforms.uColor.value.setHex(colorHex);
-    slot.gyroMat.color.setHex(coreHex);
+    slot.gyroMat.uniforms.uColor.value.setHex(coreHex);
     slot.lanceMat.uniforms.uColor.value.setHex(colorHex);
     slot.glowSpriteMat.color.setHex(colorHex);
 
-    slot.coreMat.uniforms.uOpacity.value = 0.88;
-    slot.shellMat.uniforms.uOpacity.value = 0.54;
-    slot.haloMat.uniforms.uOpacity.value = 0.82;
-    slot.gyroMat.opacity = 0.78;
-    slot.lanceMat.uniforms.uOpacity.value = 0.86;
-    slot.glowSpriteMat.opacity = 0.62;
+    slot.coreMat.uniforms.uOpacity.value = 0.72;
+    slot.shellMat.uniforms.uOpacity.value = 0.44;
+    slot.haloMat.uniforms.uOpacity.value = 0.64;
+    slot.gyroMat.uniforms.uOpacity.value = 0.62;
+    slot.lanceMat.uniforms.uOpacity.value = 0.68;
+    slot.glowSpriteMat.opacity = 0.36;
     this.syncSlotOrbAura(
       slot,
       0.94,
@@ -4018,8 +4063,8 @@ export class SkillVFXManager {
       kind === 'lance' ? 1.62 : 0.94,
       0,
       colorHex,
-      isDivineOrb ? 0.98 : 0.88,
-      0.88,
+      0.56,
+      0.64,
     );
 
     slot.lanceMesh.visible = kind === 'lance';
@@ -4043,7 +4088,7 @@ export class SkillVFXManager {
     slot.group.rotateY(Math.PI);
 
     this.scene.add(slot.group);
-    this.flashSkillLight(origin, colorHex, isDivineOrb ? 8.6 : 6.4, 13);
+    this.flashSkillLight(origin, colorHex, isDivineOrb ? 3.2 : 2.4, 10);
 
     this.mageOrbs.push({
       ...slot,
@@ -4109,7 +4154,17 @@ export class SkillVFXManager {
     const skillRange = Math.max(2, opts?.range ?? 17);
 
     const resolveTargetDir = (from: THREE.Vector3, out: THREE.Vector3) => {
-      out.set(targetPos.x - from.x, targetPos.y + 1.15 - from.y, targetPos.z - from.z);
+      if (opts?.targetMonster && opts.targetMonster.state !== 'dead') {
+        const tm = opts.targetMonster;
+        const aimY = tm.position.y + Math.min(1.65, Math.max(0.75, tm.stats.hpBarHeight * 0.45));
+        out.set(tm.position.x - from.x, aimY - from.y, tm.position.z - from.z);
+      } else if (opts?.pvpTarget) {
+        const pt = opts.pvpTarget;
+        const aimY = pt.position.y + Math.max(0.75, pt.hpBarHeight * 0.48);
+        out.set(pt.position.x - from.x, aimY - from.y, pt.position.z - from.z);
+      } else {
+        out.set(targetPos.x - from.x, targetPos.y + 0.95 - from.y, targetPos.z - from.z);
+      }
       if (out.lengthSq() < 0.04) {
         out.copy(dir);
       } else {
@@ -4250,7 +4305,7 @@ export class SkillVFXManager {
       this.spawnGroundFissure(origin, yaw, gy, 0x6d28d9, 0xa21caf, 1.75, 0.62);
       this.spawnRadialLightningBurst(_vA.set(origin.x, gy + 1.25, origin.z), aoeRadius, 8, 0x86198f);
       this.spawnInstancedSparks(_vA, 34, 0x9333ea, 10.2, 1.35);
-      this.flashSkillLight(_vA, 0x7e22ce, 7.6, 15);
+      this.flashSkillLight(_vA, 0x7e22ce, 3.2, 12);
       return;
     }
 
@@ -4301,7 +4356,7 @@ export class SkillVFXManager {
         spinSpeed: 6.4,
       });
       this.spawnGroundFissure(targetPos, yaw, gy, 0x4c1d95, 0x7e22ce, 2.25, 0.82);
-      this.flashSkillLight(targetPos, 0x6d28d9, 8.2, 18);
+      this.flashSkillLight(targetPos, 0x6d28d9, 3.2, 14);
       return;
     }
 
@@ -4316,16 +4371,16 @@ export class SkillVFXManager {
           baseOpacity: 0.44,
           spinSpeed: 5.5,
         });
-        this.flashSkillLight(origin, 0xb45309, 6.8, 16);
+        this.flashSkillLight(origin, 0xb45309, 2.8, 12);
       } else {
         this.spawnMageNovaSphere(origin, gy, 0x4c1d95, 0xd97706, 0.65, aoeRadius * 0.96, 0.72, {
-          baseOpacity: 0.62,
+          baseOpacity: 0.52,
           spinSpeed: 6.6,
         });
         this.spawnGroundFissure(origin, yaw, gy, 0x6d28d9, 0xd97706, 2.45, 0.88);
         this.spawnRadialLightningBurst(_vA.set(origin.x, gy + 1.35, origin.z), aoeRadius * 1.1, 12, 0x86198f);
         this.spawnInstancedSparks(_vA, 46, 0xf59e0b, 11.6, 1.5);
-        this.flashSkillLight(_vA, 0x7e22ce, 7.6, 18);
+        this.flashSkillLight(_vA, 0x7e22ce, 3.2, 14);
       }
       return;
     }
@@ -4347,7 +4402,7 @@ export class SkillVFXManager {
           baseOpacity: 0.46,
           spinSpeed: 6.4,
         });
-        this.flashSkillLight(origin, 0x6d28d9, 7.4, 18);
+        this.flashSkillLight(origin, 0x6d28d9, 2.8, 13);
       } else if (beat === 'mage_apocalypse_meteor') {
         const meteorCount = this.quality === 'low' ? 3 : 5;
         for (let m = 0; m < meteorCount; m++) {
@@ -4371,15 +4426,15 @@ export class SkillVFXManager {
           });
         }
         this.spawnMageNovaSphere(origin, gy, 0x581c87, 0xa21caf, 0.8, aoeRadius * 0.82, 0.58, {
-          baseOpacity: 0.56,
+          baseOpacity: 0.48,
           spinSpeed: 7.4,
         });
         this.spawnInstancedSparks(origin, 40, 0xa21caf, 11.4, 1.48);
-        this.flashSkillLight(origin, 0x7e22ce, 8.2, 18);
+        this.flashSkillLight(origin, 0x7e22ce, 3.2, 14);
       } else {
         this.spawnMageMeteorStrike(origin, gy, 0x4c1d95, 0xd97706, 1.6, 0.16);
         this.spawnMageNovaSphere(origin, gy, 0x4c1d95, 0xd97706, 0.75, aoeRadius * 1.06, 0.82, {
-          baseOpacity: 0.72,
+          baseOpacity: 0.52,
           spinSpeed: 8.6,
         });
         this.spawnGroundFissure(origin, yaw, gy, 0x6d28d9, 0xd97706, 2.75, 1.0);
@@ -4398,7 +4453,7 @@ export class SkillVFXManager {
           });
         }
         this.spawnInstancedSparks(_vA.set(origin.x, gy + 1.2, origin.z), 54, 0xa21caf, 12.8, 1.65);
-        this.flashSkillLight(_vA, 0x7e22ce, 8.8, 20);
+        this.flashSkillLight(_vA, 0x7e22ce, 3.6, 15);
       }
       return;
     }
@@ -4499,17 +4554,17 @@ export class SkillVFXManager {
           withLight: i === 0,
         });
       }
-      this.flashSkillLight(targetPos, 0xb45309, 8.2, 18);
+      this.flashSkillLight(targetPos, 0xb45309, 3.4, 14);
     } else {
       this.spawnMageMeteorStrike(targetPos, gy, 0x86198f, 0xd97706, 1.65, 0.14);
       this.spawnMageNovaSphere(targetPos, gy, 0x6d28d9, 0xd97706, 0.75, aoeRadius * 1.1, 0.86, {
-        baseOpacity: 0.76,
+        baseOpacity: 0.54,
         spinSpeed: 9.0,
       });
       this.spawnGroundFissure(targetPos, yaw, gy, 0x86198f, 0xd97706, 2.85, 1.0);
       this.spawnRadialLightningBurst(_vA.set(targetPos.x, gy + 1.5, targetPos.z), aoeRadius * 1.18, 14, 0xd97706);
       this.spawnInstancedSparks(_vA, 58, 0xf59e0b, 13.4, 1.7);
-      this.flashSkillLight(_vA, 0x86198f, 8.8, 20);
+      this.flashSkillLight(_vA, 0x86198f, 3.6, 15);
     }
   }
 
@@ -5677,37 +5732,100 @@ export class SkillVFXManager {
       ar.runeMesh.scale.set(runeScale, 1, runeScale);
       ar.groundRuneMesh.scale.set(runeScale * 0.84, 1, runeScale * 0.84);
 
-      const dropTimes = [0.28, 0.5, 0.72];
+      const dropTimes = [0.18, 0.30, 0.42, 0.54, 0.66];
       while (ar.shotsFired < dropTimes.length && ar.age >= dropTimes[ar.shotsFired]) {
         const idx = ar.shotsFired;
         ar.shotsFired++;
-        const offsetX = (idx - 1) * 0.72;
-        const offsetZ = idx === 1 ? -0.45 : 0.38;
-        const dropStart = new THREE.Vector3(ar.center.x + offsetX, ar.center.y + 6.7, ar.center.z + offsetZ);
+        const ang = (idx / dropTimes.length) * Math.PI * 2 + ar.age * 1.4;
+        const startR = 1.15 + (idx % 2) * 0.55;
+        const dropStart = new THREE.Vector3(
+          ar.center.x + Math.cos(ang) * startR,
+          ar.center.y + 7.2 + (idx % 2) * 0.35,
+          ar.center.z + Math.sin(ang) * startR,
+        );
+        const landOffsetX = Math.cos(ang + 0.5) * (idx === 2 ? 0.15 : 0.65);
+        const landOffsetZ = Math.sin(ang + 0.5) * (idx === 2 ? 0.15 : 0.65);
 
         const arrowGrp = new THREE.Group();
         const mats: THREE.MeshStandardMaterial[] = [];
         if (bowKillPartsForRain.length > 0) {
           const built = createSkillGlbGroup(bowKillPartsForRain, 0x38bdf8, 1.75);
-          built.group.scale.setScalar(1.78);
-          built.group.rotation.x = Math.PI * 0.5; // +Z tip -> -Y straight down
+          built.group.scale.setScalar(1.68);
+          // bowkill.glb native tip points along +Z, so arrowGrp.lookAt(nextPos) aims directly at target!
           arrowGrp.add(built.group);
           mats.push(...built.mats);
         } else {
+          const fallbackAlign = new THREE.Group();
           const shaft = new THREE.Mesh(this.skyArrowShaftGeo, this.spearShaftMat);
           const head = new THREE.Mesh(this.skyArrowHeadGeo, this.spearHeadMat);
-          head.rotation.x = Math.PI;
-          head.position.y = -0.82;
-          arrowGrp.add(shaft, head);
+          head.position.y = 0.82;
+          fallbackAlign.add(shaft, head);
+          fallbackAlign.rotation.x = Math.PI * 0.5; // +Y tip -> +Z forward
+          arrowGrp.add(fallbackAlign);
         }
+
+        const trailMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uOpacity: { value: 0 },
+            uTime: { value: 0 },
+          },
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform float uOpacity;
+            uniform float uTime;
+            varying vec2 vUv;
+            void main() {
+              if (uOpacity <= 0.002) discard;
+              float headCut = smoothstep(1.0, 0.85, vUv.y);
+              float tailFade = pow(max(vUv.y, 1e-4), 1.6);
+              float halfW = mix(0.14, 0.44, pow(max(vUv.y, 1e-4), 0.72));
+              float dx = (vUv.x - 0.5) / max(halfW, 0.04);
+              float cross = exp(-dx * dx * 2.4);
+              float pulse = 0.80 + 0.20 * sin(vUv.y * 16.0 - uTime * 26.0);
+              float a = cross * tailFade * headCut * pulse * uOpacity;
+              if (a < 0.003) discard;
+              vec3 col = mix(vec3(0.06, 0.36, 0.78), vec3(0.45, 0.86, 1.0), smoothstep(0.1, 0.65, vUv.y));
+              col = mix(col, vec3(0.92, 0.99, 1.0), smoothstep(0.62, 0.96, vUv.y) * cross * 0.78);
+              gl_FragColor = vec4(col * 1.25, clamp(a, 0.0, 1.0));
+            }
+          `,
+        });
+        const trailH = new THREE.Mesh(this.skyArrowTrailGeo, trailMat);
+        trailH.rotation.x = Math.PI * 0.5;
+        trailH.position.z = 0.55;
+        trailH.renderOrder = 14;
+        const trailV = new THREE.Mesh(this.skyArrowTrailGeo, trailMat);
+        trailV.rotation.x = Math.PI * 0.5;
+        trailV.rotation.z = Math.PI * 0.5;
+        trailV.position.z = 0.55;
+        trailV.renderOrder = 14;
+        arrowGrp.add(trailH, trailV);
+
         arrowGrp.position.copy(dropStart);
         this.scene.add(arrowGrp);
 
         ar.fallingArrows.push({
           mesh: arrowGrp,
           mats,
+          trailMat,
+          trailH,
+          trailV,
+          startPos: dropStart.clone(),
+          landOffsetX,
+          landOffsetZ,
+          age: 0,
+          duration: 0.26,
           pos: dropStart,
-          velY: -29,
           done: false,
         });
         cb.onPlaySound?.('lightning');
@@ -5716,34 +5834,55 @@ export class SkillVFXManager {
       for (let fIdx = 0; fIdx < ar.fallingArrows.length; fIdx++) {
         const fa = ar.fallingArrows[fIdx];
         if (fa.done) continue;
-        fa.pos.y += fa.velY * dt;
+        fa.age += dt;
+        const p = Math.min(1, fa.age / fa.duration);
+        const e = p * (0.62 + 0.38 * p);
+        const pNext = Math.min(1, p + 0.06);
+        const eNext = pNext * (0.62 + 0.38 * pNext);
+
+        const targetX = ar.center.x + fa.landOffsetX;
+        const targetZ = ar.center.z + fa.landOffsetZ;
+        const gy = cb.getSurfaceHeight(targetX, targetZ, ar.center.y);
+        _vEnd.set(targetX, gy + 0.15, targetZ);
+
+        fa.pos.lerpVectors(fa.startPos, _vEnd, e);
+        _vTmp.lerpVectors(fa.startPos, _vEnd, Math.min(1, eNext));
+        if (_vTmp.distanceToSquared(fa.pos) < 1e-4) _vTmp.copy(_vEnd).setY(_vEnd.y - 0.5);
+
         fa.mesh.position.copy(fa.pos);
-        fa.mesh.rotation.y += dt * 10.0;
-        const gy = cb.getSurfaceHeight(fa.pos.x, fa.pos.z, fa.pos.y);
-        if (fa.pos.y <= gy + 0.35) {
+        fa.mesh.lookAt(_vTmp);
+
+        const trailLen = 2.4 + Math.sin(p * Math.PI) * 2.8 + e * 0.9;
+        fa.trailH.scale.set(0.95, trailLen, 1);
+        fa.trailV.scale.set(0.95, trailLen, 1);
+        fa.trailMat.uniforms.uTime.value = ar.age;
+        fa.trailMat.uniforms.uOpacity.value = Math.min(1, p / 0.14) * 0.92;
+
+        if (p >= 1 || fa.pos.y <= gy + 0.32) {
           fa.done = true;
-          fa.pos.y = gy;
+          fa.pos.set(targetX, gy, targetZ);
           this.scene.remove(fa.mesh);
+          fa.trailMat.dispose();
           for (let k = 0; k < fa.mats.length; k++) fa.mats[k].dispose();
 
-          _vA.set(fa.pos.x, gy + 6.7, fa.pos.z);
+          _vA.set(fa.startPos.x, gy + 6.9, fa.startPos.z);
           this.spawnLightningBolt(_vA, fa.pos, { maxAge: 0.28, jag: 0.32, width: 0.055, branches: 2, withLight: true });
           cb.spawnShockwave(fa.pos, 0x38bdf8);
-          cb.spawnSparks(fa.pos, _up, 20, 0x7dd3fc);
+          cb.spawnSparks(fa.pos, _up, 18, 0x7dd3fc);
           if (!ar.visualOnly) {
-            cb.onCameraShake(0.12);
+            cb.onCameraShake(0.10);
             for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
               const m = monsters[mIdx];
               if (m.state === 'dead') continue;
               if (Math.abs(m.position.y - fa.pos.y) > 6.2) continue;
               if (Math.hypot(m.position.x - fa.pos.x, m.position.z - fa.pos.z) <= ar.aoeRadius) {
-                cb.onMonsterHit(m, 54, fa.pos, _up);
+                cb.onMonsterHit(m, 33, fa.pos, _up);
               }
             }
             const pvpRainT = cb.pvpTarget;
             if (pvpRainT && cb.onPvpHit && Math.abs(pvpRainT.position.y - fa.pos.y) <= 6.2) {
               if (Math.hypot(pvpRainT.position.x - fa.pos.x, pvpRainT.position.z - fa.pos.z) <= ar.aoeRadius) {
-                cb.onPvpHit(pvpRainT.id, 54, fa.pos, _up);
+                cb.onPvpHit(pvpRainT.id, 33, fa.pos, _up);
               }
             }
           }
@@ -5757,6 +5896,7 @@ export class SkillVFXManager {
           const fa = ar.fallingArrows[fIdx];
           if (!fa.done) {
             this.scene.remove(fa.mesh);
+            fa.trailMat.dispose();
             for (let k = 0; k < fa.mats.length; k++) fa.mats[k].dispose();
           }
         }
@@ -6299,7 +6439,7 @@ export class SkillVFXManager {
       orb.coreMat.uniforms.uOpacity.value = 0.88 * orbFade;
       orb.shellMat.uniforms.uOpacity.value = 0.54 * orbFade;
       orb.haloMat.uniforms.uOpacity.value = 0.82 * orbFade;
-      orb.gyroMat.opacity = 0.78 * orbFade;
+      orb.gyroMat.uniforms.uOpacity.value = 0.78 * orbFade;
       orb.lanceMat.uniforms.uOpacity.value = 0.86 * orbFade;
       orb.glowSpriteMat.opacity = (0.58 + Math.sin(orb.age * 18) * 0.06) * orbFade;
       for (let k = 0; k < orb.orbAuraMats.length; k++) {
@@ -6342,9 +6482,13 @@ export class SkillVFXManager {
           const m = monsters[mIdx];
           if (m.state === 'dead' || orb.hitSet.has(m)) continue;
           if (Math.abs(m.position.y - orb.pos.y) > 5.8) continue;
-          const mY = m.position.y + m.stats.hpBarHeight * 0.48;
+          const bodyTopY = m.position.y + Math.max(1.8, m.stats.hpBarHeight * 0.92);
+          const mY = THREE.MathUtils.clamp(orb.pos.y, m.position.y + 0.35, bodyTopY);
           const dist = Math.hypot(m.position.x - orb.pos.x, (mY - orb.pos.y) * 0.75, m.position.z - orb.pos.z);
-          if (dist <= orb.hitRadius + Math.min(0.45, m.stats.bodyRadius * 0.25)) {
+          const orbPad = m.isBoss
+            ? Math.min(m.stats.bodyRadius * 0.78, 3.0)
+            : Math.min(0.45, m.stats.bodyRadius * 0.25);
+          if (dist <= orb.hitRadius + orbPad) {
             orb.hitSet.add(m);
             _vDir.copy(orb.vel).normalize();
             if (!orb.visualOnly) {
@@ -6408,6 +6552,24 @@ export class SkillVFXManager {
               hitDone = true;
             } else {
               cb.spawnShockwave(orb.pos, orb.colorHex);
+            }
+          }
+        }
+
+        const chestT = cb.chestTarget ?? null;
+        if (!hitDone && chestT && cb.onChestHit && Math.abs(chestT.position.y - orb.pos.y) <= 5.8) {
+          const cY = chestT.position.y + 0.85;
+          const distC = Math.hypot(chestT.position.x - orb.pos.x, (cY - orb.pos.y) * 0.75, chestT.position.z - orb.pos.z);
+          if (distC <= orb.hitRadius + (chestT.radius ?? 1.25)) {
+            _vDir.copy(orb.vel).normalize();
+            if (!orb.visualOnly) {
+              cb.onChestHit(orb.damage, orb.pos, _vDir);
+              cb.onPlaySound?.('lightning');
+            }
+            cb.spawnSparks(orb.pos, _up, orb.kind === 'basic' ? 16 : 26, orb.coreHex);
+            this.flashSkillLight(orb.pos, orb.colorHex, orb.kind === 'basic' ? 7.8 : 10.2, 16);
+            if (!orb.pierce) {
+              hitDone = true;
             }
           }
         }
@@ -6539,7 +6701,7 @@ export class SkillVFXManager {
       nv.sphereMat.uniforms.uOpacity.value = alpha * nv.baseOpacity * 0.92;
       nv.innerSphereMat.uniforms.uOpacity.value = alpha * Math.min(0.84, nv.baseOpacity * 1.18);
       nv.spireMat.uniforms.uOpacity.value = alpha * Math.min(0.68, nv.baseOpacity * 0.9);
-      nv.gyroMat.opacity = alpha * 0.78;
+      nv.gyroMat.uniforms.uOpacity.value = alpha * 0.78;
       nv.ringMat.uniforms.uOpacity.value = alpha * 0.84;
       nv.runeMat.opacity = alpha * 0.8;
       nv.glowSpriteMat.opacity = alpha * 0.54;
@@ -6666,7 +6828,7 @@ export class SkillVFXManager {
       }
       bh.coreMat.opacity = 0.98 * shrinkOut;
       bh.accretionMat.uniforms.uOpacity.value = 0.86 * shrinkOut;
-      bh.gyroMat.opacity = 0.85 * shrinkOut;
+      bh.gyroMat.uniforms.uOpacity.value = 0.85 * shrinkOut;
       bh.runeMat.opacity = 0.84 * shrinkOut;
       bh.glowSpriteMat.opacity = 0.62 * shrinkOut;
 
@@ -6988,6 +7150,7 @@ export class SkillVFXManager {
       for (const fa of ar.fallingArrows) {
         if (!fa.done) {
           this.scene.remove(fa.mesh);
+          fa.trailMat.dispose();
           for (let k = 0; k < fa.mats.length; k++) fa.mats[k].dispose();
         }
       }
@@ -7248,6 +7411,7 @@ export class SkillVFXManager {
     this.spearHeadGeo.dispose();
     this.skyArrowShaftGeo.dispose();
     this.skyArrowHeadGeo.dispose();
+    this.skyArrowTrailGeo.dispose();
     this.shieldBackGeo.dispose();
     this.shieldFaceGeo.dispose();
     this.shieldCrossVGeo.dispose();

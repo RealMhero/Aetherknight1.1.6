@@ -87,6 +87,8 @@ export function biomeToSndEnvFx(biome: MapBiome): LastChaosEnvType {
       return 'SEFX_STONEROOM';
     case 'demon_dungeon':
       return 'SEFX_CAVE';
+    case 'ice_valley':
+      return 'SEFX_ARENA';
     default:
       return 'SEFX_FOREST';
   }

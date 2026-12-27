@@ -7,6 +7,7 @@ import {
   buildCurvedBowAuraMeshGroup,
   buildLightningRibbon,
   createAuraVeilShaderMaterial,
+  createArmorPlus15AuraPointsMaterial,
   createBladeAuraShaderMaterial,
   createButterflyAuraShaderMaterial,
   createCurvedBowGlowShaderMaterial,
@@ -898,8 +899,8 @@ export function buildCharacterRig(
   // MAGE ARCANE STAFF & SERAPH ORBS (Right Hand Staff + Dual Transformed Orbs)
   // =========================================================================
   const orbGroup = new THREE.Group();
-  orbGroup.position.set(-0.022, -0.044, 0.006);
-  orbGroup.rotation.set(1.36, 0.04, -0.06);
+  orbGroup.position.set(-0.010, -0.044, 0.006);
+  orbGroup.rotation.set(1.91, 1.48, -0.08);
   orbGroup.visible = false;
   rightArm.wrist.add(orbGroup);
 
@@ -1683,7 +1684,7 @@ export function buildCharacterRig(
   bowUpgradeMist.frustumCulled = false;
   baseBowLightningGroup.add(bowUpgradeMist);
 
-  // Mage Orb Upgrade Aura (+6/+8 subtle/strong purple glow at orb tip, +13 hand lightning, +15 tip+hand lightning)
+  // Mage Orb Upgrade Aura (+6/+8 omnidirectional glow + starlight motes around staff tip, +13 hand lightning, +15 tip+hand lightning)
   const upgradeOrbAuraGroup = new THREE.Group();
   upgradeOrbAuraGroup.visible = false;
   orbTipAuraGroup.add(upgradeOrbAuraGroup);
@@ -1694,11 +1695,56 @@ export function buildCharacterRig(
 
   const upgradeOrbAuraMat = createWhiteWeaponGlowShaderMaterial(true);
   disposables.push(upgradeOrbAuraMat);
-  const upOrbAuraGeo = trackGeo(new THREE.PlaneGeometry(0.24, 0.24));
+  const upOrbAuraGeo = trackGeo(new THREE.PlaneGeometry(0.38, 0.38));
   const upOrbP1 = new THREE.Mesh(upOrbAuraGeo, upgradeOrbAuraMat);
+  upOrbP1.frustumCulled = false;
   const upOrbP2 = new THREE.Mesh(upOrbAuraGeo, upgradeOrbAuraMat);
   upOrbP2.rotation.y = Math.PI * 0.5;
-  upgradeOrbAuraGroup.add(upOrbP1, upOrbP2);
+  upOrbP2.frustumCulled = false;
+  const upOrbP3 = new THREE.Mesh(upOrbAuraGeo, upgradeOrbAuraMat);
+  upOrbP3.rotation.x = Math.PI * 0.5;
+  upOrbP3.frustumCulled = false;
+  upgradeOrbAuraGroup.add(upOrbP1, upOrbP2, upOrbP3);
+
+  const upgradeOrbTipMistMat = createSoftBowMistMaterial();
+  (upgradeOrbTipMistMat.uniforms.uOuterColor.value as THREE.Vector3).set(0.62, 0.24, 1.32);
+  (upgradeOrbTipMistMat.uniforms.uCoreColor.value as THREE.Vector3).set(0.95, 0.68, 1.52);
+  upgradeOrbTipMistMat.uniforms.uIntensity.value = 0.0;
+  disposables.push(upgradeOrbTipMistMat);
+  const tipHaloPlaneGeo = trackGeo(new THREE.PlaneGeometry(0.46, 0.46));
+  const tipHaloA = new THREE.Mesh(tipHaloPlaneGeo, upgradeOrbTipMistMat);
+  tipHaloA.frustumCulled = false;
+  const tipHaloB = new THREE.Mesh(tipHaloPlaneGeo, upgradeOrbTipMistMat);
+  tipHaloB.rotation.y = Math.PI * 0.5;
+  tipHaloB.frustumCulled = false;
+  const tipHaloC = new THREE.Mesh(tipHaloPlaneGeo, upgradeOrbTipMistMat);
+  tipHaloC.rotation.x = Math.PI * 0.5;
+  tipHaloC.frustumCulled = false;
+  upgradeOrbAuraGroup.add(tipHaloA, tipHaloB, tipHaloC);
+
+  const orbMoteCount = 12;
+  const orbUpgradeMotePositions = new Float32Array(orbMoteCount * 3);
+  const orbUpgradeMoteSeeds = new Float32Array(orbMoteCount);
+  for (let i = 0; i < orbMoteCount; i++) {
+    orbUpgradeMoteSeeds[i] = i * 1.47 + 0.5;
+  }
+  const orbMoteGeo = trackGeo(new THREE.BufferGeometry());
+  orbMoteGeo.setAttribute('position', new THREE.BufferAttribute(orbUpgradeMotePositions, 3));
+  const orbMoteMat = new THREE.PointsMaterial({
+    map: textures.sparkSprite,
+    color: 0xe9d5ff,
+    size: 0.085,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    sizeAttenuation: true,
+    toneMapped: false,
+  });
+  disposables.push(orbMoteMat);
+  const orbUpgradeMotes = new THREE.Points(orbMoteGeo, orbMoteMat);
+  orbUpgradeMotes.frustumCulled = false;
+  upgradeOrbAuraGroup.add(orbUpgradeMotes);
 
   const leftUpOrbP1 = new THREE.Mesh(upOrbAuraGeo, upgradeOrbAuraMat);
   const leftUpOrbP2 = new THREE.Mesh(upOrbAuraGeo, upgradeOrbAuraMat);
@@ -1744,18 +1790,22 @@ export function buildCharacterRig(
 
   const baseOrbRingMat = createGripLightningRingMaterial(true);
   disposables.push(baseOrbRingMat);
-  const baseOrbRingMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.42, 0.42)), baseOrbRingMat);
+  const baseOrbRingGeo = trackGeo(new THREE.PlaneGeometry(0.54, 0.54));
+  const baseOrbRingMesh = new THREE.Mesh(baseOrbRingGeo, baseOrbRingMat);
   baseOrbRingMesh.frustumCulled = false;
-  baseOrbLightningGroup.add(baseOrbRingMesh);
+  const baseOrbRingMeshSide = new THREE.Mesh(baseOrbRingGeo, baseOrbRingMat);
+  baseOrbRingMeshSide.rotation.y = Math.PI * 0.5;
+  baseOrbRingMeshSide.frustumCulled = false;
+  baseOrbLightningGroup.add(baseOrbRingMesh, baseOrbRingMeshSide);
 
-  const leftBaseOrbRingMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(0.42, 0.42)), baseOrbRingMat);
+  const leftBaseOrbRingMesh = new THREE.Mesh(baseOrbRingGeo, baseOrbRingMat);
   leftBaseOrbRingMesh.frustumCulled = false;
   leftBaseOrbLightningGroup.add(leftBaseOrbRingMesh);
 
   const tipLightningCfg = [
-    { color: 0x4c1d95, width: 0.015, phase: 0.2, speed: 6.4, radius: 0.115, isWhite: false, rx: 0.22, ry: 0.12 },
-    { color: 0xc084fc, width: 0.012, phase: 2.1, speed: -7.1, radius: 0.132, isWhite: true, rx: -0.44, ry: 0.78 },
-    { color: 0xe879f9, width: 0.011, phase: 4.3, speed: 7.9, radius: 0.122, isWhite: true, rx: 0.92, ry: -0.48 },
+    { color: 0x4c1d95, width: 0.015, phase: 0.2, speed: 6.4, radius: 0.148, isWhite: false, rx: 0.24, ry: 0.16 },
+    { color: 0xc084fc, width: 0.012, phase: 2.1, speed: -7.1, radius: 0.168, isWhite: true, rx: -0.46, ry: 0.82 },
+    { color: 0xe879f9, width: 0.011, phase: 4.3, speed: 7.9, radius: 0.158, isWhite: true, rx: 0.94, ry: -0.52 },
   ];
   for (const tcfg of tipLightningCfg) {
     const rSlot = buildCircleLightningRibbon(36, tcfg.color, tcfg.width, tcfg.phase, tcfg.speed, tcfg.radius, tcfg.isWhite);
@@ -1875,6 +1925,78 @@ export function buildCharacterRig(
   butterflyMotes.frustumCulled = false;
   butterflyMotion.add(butterflyMotes);
 
+  // Armor +15 Dimensional Vapor Mist + Slow-Blinking Sparkle Aura (torso, arms, legs)
+  const armorPlus15AuraMat = createArmorPlus15AuraPointsMaterial();
+  disposables.push(armorPlus15AuraMat);
+  const armorPlus15AuraNodes: THREE.Points[] = [];
+
+  const createBoneArmorAuraCloud = (
+    parentBone: THREE.Object3D,
+    mistCount: number,
+    sparkleCount: number,
+    radMin: number,
+    radMax: number,
+    yMin: number,
+    yMax: number,
+    seedBase: number,
+  ): THREE.Points => {
+    const total = mistCount + sparkleCount;
+    const pos = new Float32Array(total * 3);
+    const phases = new Float32Array(total);
+    const kinds = new Float32Array(total);
+    const sizes = new Float32Array(total);
+    const drifts = new Float32Array(total * 3);
+
+    const seeded = (n: number) => {
+      const s = Math.sin(seedBase * 12.9898 + n * 78.233) * 43758.5453;
+      return s - Math.floor(s);
+    };
+
+    for (let i = 0; i < total; i++) {
+      const isSparkle = i >= mistCount;
+      const u1 = seeded(i * 4 + 1);
+      const u2 = seeded(i * 4 + 2);
+      const u3 = seeded(i * 4 + 3);
+      const u4 = seeded(i * 4 + 4);
+      const ang = (i / Math.max(1, total)) * Math.PI * 2 + u1 * 1.1;
+      const r = radMin + (radMax - radMin) * (isSparkle ? 0.35 + u2 * 0.65 : u2);
+      const y = yMin + (yMax - yMin) * u3;
+
+      pos[i * 3] = Math.cos(ang) * r;
+      pos[i * 3 + 1] = y;
+      pos[i * 3 + 2] = Math.sin(ang) * r;
+
+      phases[i] = u4 * Math.PI * 2;
+      kinds[i] = isSparkle ? 1.0 : 0.0;
+      sizes[i] = isSparkle ? 0.075 + u1 * 0.055 : 0.24 + u1 * 0.14;
+
+      drifts[i * 3] = Math.cos(ang + 0.8) * (isSparkle ? 0.022 : 0.028);
+      drifts[i * 3 + 1] = (isSparkle ? 0.018 : 0.032) * (0.6 + u2 * 0.6);
+      drifts[i * 3 + 2] = Math.sin(ang + 0.8) * (isSparkle ? 0.022 : 0.028);
+    }
+
+    const geo = trackGeo(new THREE.BufferGeometry());
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aKind', new THREE.BufferAttribute(kinds, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aDrift', new THREE.BufferAttribute(drifts, 3));
+
+    const pts = new THREE.Points(geo, armorPlus15AuraMat);
+    pts.visible = false;
+    pts.frustumCulled = false;
+    pts.renderOrder = 14;
+    parentBone.add(pts);
+    armorPlus15AuraNodes.push(pts);
+    return pts;
+  };
+
+  createBoneArmorAuraCloud(chest, 12, 18, 0.16, 0.25, -0.16, 0.26, 11);
+  createBoneArmorAuraCloud(leftArm.elbow, 6, 10, 0.065, 0.125, -0.32, 0.20, 23);
+  createBoneArmorAuraCloud(rightArm.elbow, 6, 10, 0.065, 0.125, -0.32, 0.20, 37);
+  createBoneArmorAuraCloud(leftLeg.knee, 7, 12, 0.085, 0.155, -0.34, 0.34, 53);
+  createBoneArmorAuraCloud(rightLeg.knee, 7, 12, 0.085, 0.155, -0.34, 0.34, 71);
+
   // Light dust trail particles beneath Assassin running boots
   const ASSASSIN_DUST_COUNT = 22;
   const assassinSprintDustPositions = new Float32Array(ASSASSIN_DUST_COUNT * 3);
@@ -1979,6 +2101,7 @@ export function buildCharacterRig(
       upgradeBowDefaultAura,
       upgradeOrbAuraGroup,
       leftUpgradeOrbAuraGroup,
+      orbUpgradeMotes,
       upgradeDaggerAuraGroup,
       leftUpgradeDaggerAuraGroup,
       handLightningRightGroup,
@@ -2001,6 +2124,7 @@ export function buildCharacterRig(
       butterflyWhiteAura,
       butterflyOrangeAura,
       butterflyMotes,
+      armorPlus15AuraNodes,
       assassinSprintDustPoints,
     },
     baseSwordMeshes,
@@ -2052,6 +2176,8 @@ export function buildCharacterRig(
     baseBowRingMat,
     baseOrbRingMat,
     orbSeraphRingMat,
+    upgradeOrbTipMistMat,
+    armorPlus15AuraMat,
     bowStringMat,
     weaponMaterials: {
       swordBladeMat,
@@ -2075,6 +2201,8 @@ export function buildCharacterRig(
     bowMoteSeeds,
     bowMistPositions,
     bowMistSeeds,
+    orbUpgradeMotePositions,
+    orbUpgradeMoteSeeds,
     butterflyMotePositions: bfMotePositions,
     assassinSprintDustPositions,
     slashCrescentGeo,

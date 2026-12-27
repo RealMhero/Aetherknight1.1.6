@@ -78,28 +78,30 @@ service cloud.firestore {
 
     function isValidUserAccountCreate(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'cash', 'createdAt', 'updatedAt']) &&
         data.uid == userId &&
         data.uid == request.auth.uid &&
         data.email is string && data.email.size() <= 320 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
         (!('activeSlotId' in data) || isValidSlotId(data.activeSlotId)) &&
         (!('legacyMigrated' in data) || data.legacyMigrated is bool) &&
+        (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
         (!('createdAt' in data) || data.createdAt == request.time) &&
         data.updatedAt == request.time;
     }
 
     function isValidUserAccountUpdate(data, prev, userId) {
-      return data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'cash', 'createdAt', 'updatedAt']) &&
         data.email is string && data.email.size() <= 320 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
         (!('uid' in data) || data.uid == userId) &&
         (!('activeSlotId' in data) || isValidSlotId(data.activeSlotId)) &&
         (!('legacyMigrated' in data) || data.legacyMigrated is bool) &&
+        (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
         (!('createdAt' in data) || data.createdAt is timestamp) &&
         (!('createdAt' in prev) || !(prev.createdAt is timestamp) || data.createdAt == prev.createdAt) &&
         data.updatedAt == request.time &&
-        data.diff(prev).affectedKeys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'createdAt', 'updatedAt']);
+        data.diff(prev).affectedKeys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'cash', 'createdAt', 'updatedAt']);
     }
 
     function isValidCharacterNameDoc(data) {
@@ -152,6 +154,15 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidCashPotions(m) {
+      return m is map && m.keys().hasOnly([
+        'cash_exp_x2_1h', 'cash_exp_x5_10m', 'cash_guild_exp_x2_1h',
+        'cash_speed_10_10m', 'cash_atk_spd_10_10m',
+        'cash_atk_def_lv1_10m', 'cash_atk_def_lv2_10m', 'cash_atk_def_lv3_10m',
+        'cash_crit_x2_10m'
+      ]);
+    }
+
     function isValidCharacterSlot(data, userId, slotId) {
       return data.keys().hasAll([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
@@ -162,7 +173,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
           'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
-          'gold', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
+          'gold', 'cash', 'cashPotions', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
           'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
           'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
           'miningGloves', 'miningGloveDurability',
@@ -184,9 +195,11 @@ service cloud.firestore {
         data.characterClass is string && data.characterClass in ['knight', 'elf', 'mage', 'assassin'] &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
         data.characterNameLocked is bool &&
-        data.level is number && data.level >= 1 && data.level <= 70 &&
+        data.level is number && data.level >= 1 && data.level <= 100 &&
         data.exp is number && data.exp >= 0 && data.exp <= 10000000 &&
-        data.gold is number && data.gold >= 0 && data.gold <= 10000000 &&
+        data.gold is number && data.gold >= 0 && data.gold <= 1000000000 &&
+        (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
+        (!('cashPotions' in data) || isValidCashPotions(data.cashPotions)) &&
         (!('dungeonTickets' in data) || (data.dungeonTickets is number && data.dungeonTickets >= 0 && data.dungeonTickets <= 999)) &&
         data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000 &&
         isValidArmorTier(data.equippedSet) &&
@@ -224,43 +237,6 @@ service cloud.firestore {
         (!('characterClass' in prev) || data.characterClass == prev.characterClass) &&
         (!('createdAt' in data) || data.createdAt is timestamp) &&
         (!('createdAt' in prev) || !(prev.createdAt is timestamp) || data.createdAt == prev.createdAt) &&
-        data.diff(prev).addedKeys().hasOnly([
-          'userId', 'slotId', 'characterClass',
-          'displayName', 'characterNameLocked',
-          'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
-          'gold', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
-          'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
-          'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
-          'miningGloves', 'miningGloveDurability',
-          'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
-          'pieceCounts', 'gearUpgradeLevels', 'gearSpecialOptions', 'gearItems', 'equippedGearIds', 'allocatedStats',
-          'equippedSet', 'equippedGear',
-          'armorEquipped', 'weaponMode', 'isTransformed', 'transformRemainingSec', 'transformCooldownSec',
-          'transformUnlocked', 'transformQuestStatus', 'transformQuestKills',
-          'claimedLevelRewards', 'learnedSkills', 'preferences',
-          'guildId', 'guildName', 'guildRole',
-          'lastMapId', 'lastPosX', 'lastPosY', 'lastPosZ', 'lastYaw', 'playerHp',
-          'saveRevision', 'lastTradeId',
-          'createdAt', 'updatedAt'
-        ]) &&
-        data.diff(prev).changedKeys().hasOnly([
-          'displayName', 'characterNameLocked',
-          'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
-          'gold', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
-          'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
-          'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
-          'miningGloves', 'miningGloveDurability',
-          'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
-          'pieceCounts', 'gearUpgradeLevels', 'gearSpecialOptions', 'gearItems', 'equippedGearIds', 'allocatedStats',
-          'equippedSet', 'equippedGear',
-          'armorEquipped', 'weaponMode', 'isTransformed', 'transformRemainingSec', 'transformCooldownSec',
-          'transformUnlocked', 'transformQuestStatus', 'transformQuestKills',
-          'claimedLevelRewards', 'learnedSkills', 'preferences',
-          'guildId', 'guildName', 'guildRole',
-          'lastMapId', 'lastPosX', 'lastPosY', 'lastPosZ', 'lastYaw', 'playerHp',
-          'saveRevision', 'lastTradeId',
-          'createdAt', 'updatedAt'
-        ]) &&
         !data.diff(prev).removedKeys().hasAny([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
           'level', 'exp', 'gold', 'equippedSet', 'equippedGear',
@@ -278,7 +254,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
           'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
-          'gold', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
+          'gold', 'cash', 'cashPotions', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
           'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
           'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
           'miningGloves', 'miningGloveDurability',
@@ -297,7 +273,7 @@ service cloud.firestore {
         data.userId == request.auth.uid &&
         data.characterClass is string && data.characterClass in ['knight', 'elf', 'mage', 'assassin'] &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
-        data.level is number && data.level >= 1 && data.level <= 70 &&
+        data.level is number && data.level >= 1 && data.level <= 100 &&
         (!('dungeonTickets' in data) || (data.dungeonTickets is number && data.dungeonTickets >= 0 && data.dungeonTickets <= 999)) &&
         (!('guildId' in data) || (data.guildId is string && data.guildId.size() <= 128)) &&
         (!('guildName' in data) || (data.guildName is string && data.guildName.size() <= 48)) &&
@@ -329,7 +305,7 @@ service cloud.firestore {
         data.mapId == mapId &&
         isValidMapId(data.mapId) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
-        data.biome is string && data.biome in ['village', 'heaven_forest', 'demon_cave', 'ghost_wasteland', 'pharaoh_temple', 'demon_dungeon'] &&
+        data.biome is string && data.biome in ['village', 'heaven_forest', 'ice_valley', 'demon_cave', 'ghost_wasteland', 'pharaoh_temple', 'demon_dungeon'] &&
         data.version is number && data.version >= 1 && data.version <= 10000 &&
         data.playableRadius is number && data.playableRadius >= 20 && data.playableRadius <= 500 &&
         data.terrainSize is number && data.terrainSize >= 60 && data.terrainSize <= 2000 &&
@@ -368,8 +344,8 @@ service cloud.firestore {
         (data.partyAUid == request.auth.uid || data.partyBUid == request.auth.uid) &&
         data.partyAName is string && data.partyAName.size() >= 1 && data.partyAName.size() <= 48 &&
         data.partyBName is string && data.partyBName.size() >= 1 && data.partyBName.size() <= 48 &&
-        data.partyAGold is number && data.partyAGold >= 0 && data.partyAGold <= 10000000 &&
-        data.partyBGold is number && data.partyBGold >= 0 && data.partyBGold <= 10000000 &&
+        data.partyAGold is number && data.partyAGold >= 0 && data.partyAGold <= 1000000000 &&
+        data.partyBGold is number && data.partyBGold >= 0 && data.partyBGold <= 1000000000 &&
         data.partyAItems is list && data.partyAItems.size() <= 12 &&
         data.partyBItems is list && data.partyBItems.size() <= 12 &&
         data.completedAt is number && data.completedAt >= 1 &&
@@ -379,7 +355,7 @@ service cloud.firestore {
     // 3. Account Root & Character Slots Subcollection
     match /users/{userId} {
       allow get: if isOwner(userId);
-      allow list: if false;
+      allow list: if isVerifiedAdmin();
       allow create: if isOwner(userId) &&
         isValidUserAccountCreate(incoming(), userId);
       allow update: if isOwner(userId) &&
@@ -387,8 +363,8 @@ service cloud.firestore {
       allow delete: if false;
 
       match /characters/{slotId} {
-        allow get: if isOwner(userId) && isValidSlotId(slotId);
-        allow list: if isOwner(userId);
+        allow get: if (isOwner(userId) || isVerifiedAdmin()) && isValidSlotId(slotId);
+        allow list: if isOwner(userId) || isVerifiedAdmin();
         allow create: if isOwner(userId) &&
           isValidSlotId(slotId) &&
           isValidCharacterSlotCreate(incoming(), userId, slotId);
@@ -396,6 +372,55 @@ service cloud.firestore {
           isValidSlotId(slotId) &&
           isValidCharacterSlotUpdate(incoming(), existing(), userId, slotId);
         allow delete: if isOwner(userId) && isValidSlotId(slotId);
+      }
+
+      match /rewards/{rewardId} {
+        allow get: if isOwner(userId) && isValidId(rewardId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          isValidId(rewardId) &&
+          rewardId in ['ATKTEST01', 'ATKTEST02'] &&
+          incoming().keys().hasAll([
+            'rewardId', 'userId', 'codeId', 'targetSlotId', 'titleTh', 'rewardSummaryTh',
+            'gold', 'cash', 'gearTier', 'gearUpgradeLevel', 'gearDurationDays', 'claimed', 'createdAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'rewardId', 'userId', 'codeId', 'targetSlotId', 'titleTh', 'rewardSummaryTh',
+            'gold', 'cash', 'gearTier', 'gearUpgradeLevel', 'gearDurationDays', 'claimed', 'createdAt'
+          ]) &&
+          incoming().rewardId == rewardId &&
+          incoming().userId == userId &&
+          incoming().codeId == rewardId &&
+          isValidSlotId(incoming().targetSlotId) &&
+          incoming().titleTh is string && incoming().titleTh.size() >= 1 && incoming().titleTh.size() <= 120 &&
+          incoming().rewardSummaryTh is string && incoming().rewardSummaryTh.size() >= 1 && incoming().rewardSummaryTh.size() <= 300 &&
+          (
+            (rewardId == 'ATKTEST01' &&
+              incoming().gold == 100000 &&
+              incoming().cash == 5000 &&
+              incoming().gearTier == '' &&
+              incoming().gearUpgradeLevel == 0 &&
+              incoming().gearDurationDays == 0) ||
+            (rewardId == 'ATKTEST02' &&
+              incoming().gold == 0 &&
+              incoming().cash == 0 &&
+              incoming().gearTier == 'lv10' &&
+              incoming().gearUpgradeLevel == 15 &&
+              incoming().gearDurationDays == 3)
+          ) &&
+          incoming().claimed == false &&
+          incoming().createdAt == request.time &&
+          !exists(/databases/$(database)/documents/redeemCodes/$(rewardId)/redemptions/$(userId)) &&
+          existsAfter(/databases/$(database)/documents/redeemCodes/$(rewardId)/redemptions/$(userId));
+        allow update: if isOwner(userId) &&
+          isValidId(rewardId) &&
+          existing().claimed == false &&
+          incoming().claimed == true &&
+          isValidSlotId(incoming().claimedSlotId) &&
+          incoming().claimedAt == request.time &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['claimed', 'claimedSlotId', 'claimedAt']);
+        allow delete: if false;
       }
     }
 
@@ -442,7 +467,7 @@ service cloud.firestore {
     // 4c. Persistent Shared Guild Documents
     match /guilds/{guildId} {
       allow get: if isSignedIn() && isValidId(guildId);
-      allow list: if false;
+      allow list: if isVerifiedAdmin();
       allow create: if isSignedIn() &&
         isValidId(guildId) &&
         isValidGuildDoc(incoming(), guildId) &&
@@ -477,6 +502,55 @@ service cloud.firestore {
         existing().leaderUid == request.auth.uid;
     }
 
+    // 4c-pub. Public Non-PII Guild Rankings & Member Roster Display
+    function isValidGuildRanking(data, guildId) {
+      return data.keys().hasAll([
+          'guildId', 'name', 'leaderName', 'level', 'points', 'totalPoints', 'memberCount', 'members', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'guildId', 'name', 'leaderName', 'level', 'points', 'totalPoints', 'memberCount', 'members', 'updatedAt'
+        ]) &&
+        data.guildId == guildId &&
+        isValidId(data.guildId) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 48 &&
+        data.leaderName is string && data.leaderName.size() >= 1 && data.leaderName.size() <= 48 &&
+        data.level is number && data.level >= 1 && data.level <= 20 &&
+        data.points is number && data.points >= 0 && data.points <= 10000000 &&
+        data.totalPoints is number && data.totalPoints >= 0 && data.totalPoints <= 100000000 &&
+        data.memberCount is number && data.memberCount >= 1 && data.memberCount <= 50 &&
+        data.members is list && data.members.size() >= 1 && data.members.size() <= 50 &&
+        data.updatedAt == request.time;
+    }
+
+    match /guildRankings/{guildId} {
+      allow get: if isValidId(guildId);
+      allow list: if true;
+      allow create, update: if isValidId(guildId) &&
+        isValidGuildRanking(incoming(), guildId) &&
+        (
+          isVerifiedAdmin() ||
+          (
+            isSignedIn() &&
+            existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
+            request.auth.uid in getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.memberUids &&
+            incoming().name == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.name &&
+            incoming().leaderName == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.leaderName &&
+            incoming().level == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.level &&
+            incoming().totalPoints == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.totalPoints
+          )
+        );
+      allow delete: if isValidId(guildId) &&
+        (
+          isVerifiedAdmin() ||
+          (
+            isSignedIn() &&
+            !existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
+            exists(/databases/$(database)/documents/guilds/$(guildId)) &&
+            get(/databases/$(database)/documents/guilds/$(guildId)).data.leaderUid == request.auth.uid
+          )
+        );
+    }
+
     // 4d. Immutable Player-to-Player Trade Receipts
     match /trades/{tradeId} {
       allow get: if isSignedIn() &&
@@ -491,8 +565,8 @@ service cloud.firestore {
 
     // 5. Legacy Player Saves
     match /playerSaves/{userId} {
-      allow get: if isOwner(userId);
-      allow list: if false;
+      allow get: if isOwner(userId) || isVerifiedAdmin();
+      allow list: if isVerifiedAdmin();
       allow create: if isOwner(userId) &&
         isValidLegacyPlayerSave(incoming(), userId);
       allow update: if isOwner(userId) &&
@@ -515,6 +589,250 @@ service cloud.firestore {
     match /test/connection {
       allow get: if true;
       allow list, write: if false;
+    }
+
+    // 8. Public Non-PII Portal Validators & Collections
+    function isValidServerStats(data, statId) {
+      return data.keys().hasAll([
+          'statId', 'serverStatus', 'onlinePlayers', 'totalAccounts', 'patchVersion', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'statId', 'serverStatus', 'onlinePlayers', 'totalAccounts', 'patchVersion', 'createdAt', 'updatedAt'
+        ]) &&
+        data.statId == statId &&
+        isValidId(data.statId) &&
+        data.serverStatus is string && data.serverStatus in ['ONLINE', 'MAINTENANCE'] &&
+        data.onlinePlayers is number && data.onlinePlayers >= 0 && data.onlinePlayers <= 1000000 &&
+        data.totalAccounts is number && data.totalAccounts >= 0 && data.totalAccounts <= 100000000 &&
+        data.patchVersion is string && data.patchVersion.size() >= 1 && data.patchVersion.size() <= 32 &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidLeaderboardEntry(data, entryId) {
+      return data.keys().hasAll([
+          'entryId', 'ownerUid', 'slotId', 'displayName', 'characterClass',
+          'level', 'combatPower', 'bossesSlain', 'monstersSlain', 'guildName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'entryId', 'ownerUid', 'slotId', 'displayName', 'characterClass',
+          'level', 'combatPower', 'bossesSlain', 'monstersSlain', 'guildName',
+          'isGm', 'isSeeded', 'createdAt', 'updatedAt'
+        ]) &&
+        data.entryId == entryId &&
+        isValidId(data.entryId) &&
+        isValidId(data.ownerUid) &&
+        isValidSlotId(data.slotId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
+        data.characterClass is string && data.characterClass in ['knight', 'elf', 'mage', 'assassin'] &&
+        data.level is number && data.level >= 1 && data.level <= 100 &&
+        data.combatPower is number && data.combatPower >= 0 && data.combatPower <= 10000000 &&
+        data.bossesSlain is number && data.bossesSlain >= 0 && data.bossesSlain <= 1000000 &&
+        data.monstersSlain is number && data.monstersSlain >= 0 && data.monstersSlain <= 100000000 &&
+        data.guildName is string && data.guildName.size() <= 48 &&
+        (!('isGm' in data) || data.isGm is bool) &&
+        (!('isSeeded' in data) || data.isSeeded is bool) &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidNewsArticle(data, newsId) {
+      return data.keys().hasAll([
+          'id', 'title', 'category', 'summary', 'content', 'thumbnailUrl',
+          'publishedAtLabel', 'featured', 'sortOrder', 'authorUid', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'category', 'summary', 'content', 'thumbnailUrl',
+          'publishedAtLabel', 'featured', 'sortOrder', 'authorUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == newsId &&
+        isValidId(data.id) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.category is string && data.category in ['patch', 'event', 'notice'] &&
+        data.summary is string && data.summary.size() <= 500 &&
+        data.content is string && data.content.size() <= 8000 &&
+        data.thumbnailUrl is string && data.thumbnailUrl.size() <= 500 &&
+        data.publishedAtLabel is string && data.publishedAtLabel.size() <= 64 &&
+        data.featured is bool &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        isValidId(data.authorUid) &&
+        data.authorUid == request.auth.uid &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidLibraryGuide(data, guideId) {
+      return data.keys().hasAll([
+          'id', 'title', 'subtitle', 'summary', 'sections', 'sortOrder', 'updatedBy', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'subtitle', 'summary', 'sections', 'sortOrder', 'updatedBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == guideId &&
+        guideId in ['beginner', 'classes', 'dungeons', 'items'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.subtitle is string && data.subtitle.size() <= 240 &&
+        data.summary is string && data.summary.size() <= 500 &&
+        data.sections is list && data.sections.size() <= 20 &&
+        data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
+        data.updatedAt == request.time;
+    }
+
+    match /serverStats/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if false;
+      allow create: if isVerifiedAdmin() &&
+        isValidId(statId) &&
+        isValidServerStats(incoming(), statId) &&
+        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidServerStats(incoming(), statId) &&
+        isValidId(statId) &&
+        incoming().statId == existing().statId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (
+          (isVerifiedAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['serverStatus', 'onlinePlayers', 'totalAccounts', 'patchVersion', 'updatedAt'])) ||
+          (isSignedIn() &&
+            isValidId(request.auth.uid) &&
+            statId == 'global' &&
+            !exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            incoming().totalAccounts == existing().totalAccounts + 1 &&
+            incoming().serverStatus == existing().serverStatus &&
+            incoming().onlinePlayers == existing().onlinePlayers &&
+            incoming().patchVersion == existing().patchVersion &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalAccounts', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /leaderboard/{entryId} {
+      allow get: if isValidId(entryId);
+      allow list: if true;
+      allow create: if isSignedIn() &&
+        isValidId(entryId) &&
+        isValidLeaderboardEntry(incoming(), entryId) &&
+        (incoming().ownerUid == request.auth.uid || isVerifiedAdmin()) &&
+        entryId == (incoming().ownerUid + '_' + incoming().slotId) &&
+        (!('isGm' in incoming()) || incoming().isGm == false) &&
+        (!('isSeeded' in incoming()) || incoming().isSeeded == false) &&
+        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidLeaderboardEntry(incoming(), entryId) &&
+        isSignedIn() &&
+        isValidId(entryId) &&
+        (existing().ownerUid == request.auth.uid || isVerifiedAdmin()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().entryId == existing().entryId &&
+        incoming().slotId == existing().slotId &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('isGm' in incoming()) || incoming().isGm == false) &&
+        (!('isSeeded' in incoming()) || incoming().isSeeded == false) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'characterClass', 'level', 'combatPower',
+          'bossesSlain', 'monstersSlain', 'guildName', 'isGm', 'updatedAt'
+        ]);
+      allow delete: if isValidId(entryId) &&
+        (isVerifiedAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
+    }
+
+    match /news/{newsId} {
+      allow get: if isValidId(newsId);
+      allow list: if true;
+      allow create: if isVerifiedAdmin() &&
+        isValidId(newsId) &&
+        isValidNewsArticle(incoming(), newsId) &&
+        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidNewsArticle(incoming(), newsId) &&
+        isVerifiedAdmin() &&
+        isValidId(newsId) &&
+        incoming().id == existing().id &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'category', 'summary', 'content', 'thumbnailUrl',
+          'publishedAtLabel', 'featured', 'sortOrder', 'authorUid', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedAdmin() && isValidId(newsId);
+    }
+
+    match /libraryGuides/{guideId} {
+      allow get: if isValidId(guideId);
+      allow list: if true;
+      allow create: if isVerifiedAdmin() &&
+        isValidId(guideId) &&
+        isValidLibraryGuide(incoming(), guideId) &&
+        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+      allow update: if isValidLibraryGuide(incoming(), guideId) &&
+        isVerifiedAdmin() &&
+        isValidId(guideId) &&
+        incoming().id == existing().id &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'subtitle', 'summary', 'sections', 'sortOrder', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedAdmin() && isValidId(guideId);
+    }
+
+    match /redeemCodes/{codeId} {
+      allow get: if isSignedIn() && isValidId(codeId);
+      allow list: if isVerifiedAdmin();
+      allow create: if isValidId(codeId) &&
+        incoming().keys().hasAll(['codeId', 'redeemedCount', 'maxUses', 'active', 'updatedAt']) &&
+        incoming().keys().hasOnly(['codeId', 'redeemedCount', 'maxUses', 'active', 'updatedAt']) &&
+        incoming().codeId == codeId &&
+        incoming().maxUses is number && incoming().maxUses >= 1 && incoming().maxUses <= 300 &&
+        incoming().active is bool &&
+        incoming().updatedAt == request.time &&
+        (
+          (isVerifiedAdmin() && incoming().redeemedCount is number && incoming().redeemedCount >= 0 && incoming().redeemedCount <= incoming().maxUses) ||
+          (
+            isSignedIn() &&
+            codeId in ['ATKTEST01', 'ATKTEST02'] &&
+            incoming().active == true &&
+            incoming().maxUses == 300 &&
+            incoming().redeemedCount == 1 &&
+            existsAfter(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
+          )
+        );
+      allow update: if isValidId(codeId) &&
+        incoming().codeId == existing().codeId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['redeemedCount', 'maxUses', 'active', 'updatedAt']) &&
+        (
+          isVerifiedAdmin() ||
+          (
+            isSignedIn() &&
+            codeId in ['ATKTEST01', 'ATKTEST02'] &&
+            existing().active == true &&
+            incoming().active == existing().active &&
+            incoming().maxUses == existing().maxUses &&
+            existing().redeemedCount < existing().maxUses &&
+            incoming().redeemedCount == existing().redeemedCount + 1 &&
+            !exists(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid)) &&
+            existsAfter(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
+          )
+        );
+      allow delete: if isVerifiedAdmin() && isValidId(codeId);
+
+      match /redemptions/{userId} {
+        allow get: if isOwner(userId) || isVerifiedAdmin();
+        allow list: if isVerifiedAdmin();
+        allow create: if isOwner(userId) &&
+          isValidId(codeId) &&
+          codeId in ['ATKTEST01', 'ATKTEST02'] &&
+          incoming().keys().hasAll(['userId', 'codeId', 'slotId', 'characterName', 'redeemedAt']) &&
+          incoming().keys().hasOnly(['userId', 'codeId', 'slotId', 'characterName', 'redeemedAt']) &&
+          incoming().userId == userId &&
+          incoming().codeId == codeId &&
+          isValidSlotId(incoming().slotId) &&
+          incoming().characterName is string && incoming().characterName.size() >= 1 && incoming().characterName.size() <= 48 &&
+          incoming().redeemedAt == request.time &&
+          getAfter(/databases/$(database)/documents/redeemCodes/$(codeId)).data.redeemedCount <=
+            getAfter(/databases/$(database)/documents/redeemCodes/$(codeId)).data.maxUses;
+        allow update, delete: if false;
+      }
     }
   }
 }

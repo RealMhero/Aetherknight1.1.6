@@ -1,23 +1,28 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, BookOpen, Clock, Crown, Hammer, LogOut, Pickaxe, ScrollText, ShoppingBag, Skull, Sparkles, Swords, TrendingUp, Trophy, X } from 'lucide-react';
-import type { AtmosphereMode, CameraPreset, HudSnapshot } from '../game/GameEngine';
-import type { BagItemId } from '../game/inventory';
+import { ArrowDown, ArrowUp, BookOpen, ChevronLeft, ChevronRight, Clock, Crown, Eye, EyeOff, Hammer, LayoutGrid, LogOut, Navigation, Pickaxe, ScrollText, ShoppingBag, Skull, Sparkles, Swords, TrendingUp, Trophy, X } from 'lucide-react';
+import type { PendingRewardRecord } from '../firebase/redeemService';
+import type { AtmosphereMode, CameraPreset, HudSnapshot, QuestAutoWalkTargetKind } from '../game/GameEngine';
+import type { BagItemId, CashPotionId } from '../game/inventory';
 import type { CharacterClass, MapBiome, PortalDef } from '../game/mapData';
 import type { GameSettings, SkillHotbarsConfig } from '../game/settings';
 import type { ArmorSetTier, GearPieceSlot, GearSlotTier, StatKey } from '../game/progression';
 import type { SkillSlot } from '../game/skills';
 import type { ChatChannel, ChatMessage, RemotePlayerSummary } from '../shared/multiplayer';
 import type { TradeOfferDraft } from '../shared/trade';
-import { FRIENDS_MENU_ICON_URL, resolveAssetUrl } from '../config/assetManifest';
+import { resolveAssetUrl } from '../config/assetManifest';
 import { AssetFailureBanner } from './AssetFailureBanner';
 import { MapLoadingOverlay } from './MapLoadingOverlay';
 import { CharacterInfoModal, type CharacterInfoTab } from './hud/CharacterInfoModal';
 import { ChatRoomBox } from './hud/ChatRoomBox';
+import { ComboBar } from './hud/ComboBar';
 import { CombatControls } from './hud/CombatControls';
 import { InventoryModal } from './hud/InventoryModal';
 import { KnightMenuModal, type KnightMenuTab } from './hud/KnightMenuModal';
+import { AutoHuntModal } from './hud/AutoHuntModal';
+import { MinimapWidget } from './hud/MinimapWidget';
 import { PartyPanel } from './hud/PartyPanel';
 import { PerfProfilerOverlay } from './hud/PerfProfilerOverlay';
+import { PingBadge } from './hud/PingBadge';
 import { RewardModal } from './hud/RewardModal';
 import { SettingsModal } from './hud/SettingsModal';
 import { SkillMasterModal } from './hud/SkillMasterModal';
@@ -37,9 +42,11 @@ import {
   RespawnModal,
 } from './hud/StatusBars';
 import { TargetPlayerStatus } from './hud/TargetPlayerStatus';
+import { TerrainWorldMapModal } from './hud/TerrainWorldMapModal';
 import { TradeModal } from './hud/TradeModal';
 import { VillageChiefModal } from './hud/VillageChiefModal';
 import { VirtualJoystick } from './hud/VirtualJoystick';
+import { WarpScrollModal, type WarpDestinationOption } from './hud/WarpScrollModal';
 
 export interface PortalTransitionState {
   active: boolean;
@@ -92,12 +99,20 @@ export interface GameHUDProps {
       | 'hp_potion'
       | 'divine_elixir'
       | 'warp_scroll'
+      | 'magic_scroll'
       | 'mining_gloves'
       | 'transform_scroll'
       | 'dungeon_ticket',
   ) => boolean;
   onBuyShopGear: (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => { ok: boolean; message: string };
-  onSellInventoryItem: (itemId: BagItemId, sellAll?: boolean, gearUid?: string) => boolean;
+  onSellInventoryItem: (itemId: BagItemId, sellAll?: boolean, gearUid?: string, quantity?: number) => boolean;
+  onBuyCashShopItem?: (potionId: CashPotionId, mode: 'single' | 'bundle') => { ok: boolean; message: string };
+  onBuyCashWarpScrolls?: () => { ok: boolean; message: string };
+  onWarpScrollSelect?: (dest: WarpDestinationOption) => void;
+  openWorldMapCounter?: number;
+  getMinimapObstacles?: () => Array<{ x: number; z: number; radius: number }>;
+  currentMapId?: string;
+  onAutoEquipBestGear?: () => { ok: boolean; equippedCount: number; message: string };
   onOpenBlacksmith: () => void;
   openShopCounter?: number;
   onOpenShop: () => void;
@@ -139,6 +154,7 @@ export interface GameHUDProps {
   onGmAddLevels?: (delta: number) => void;
   onGmSetLevel?: (level: number) => void;
   onGmAddGold?: (amount: number) => void;
+  onGmAddCash?: (amount: number) => void;
   onGmSpawnAllItems?: () => void;
   onGmSpawnItem?: (itemId: BagItemId, qty: number) => void;
   onGmMaxUpgrades?: () => void;
@@ -167,11 +183,33 @@ export interface GameHUDProps {
   onUpdateTradeOffer?: (offer: TradeOfferDraft) => void;
   onConfirmTrade?: (version: number, confirm: boolean) => void;
   onCancelTrade?: () => void;
+  pendingRewards?: PendingRewardRecord[];
+  claimingRewardId?: string | null;
+  onClaimReward?: (reward: PendingRewardRecord) => Promise<{ ok: boolean; message: string }>;
+  onToggleAutoHunt?: () => void;
+  onSetAutoHuntConfig?: (cfg: {
+    radius?: number;
+    skills?: string[];
+    buffs?: string[];
+    enabled?: boolean;
+    settingsOpen?: boolean;
+    autoPickup?: boolean;
+    autoHpPotion?: boolean;
+    autoHpThreshold?: number;
+    autoDivineElixir?: boolean;
+    autoDivineThreshold?: number;
+    autoTransform?: boolean;
+  }) => void;
+  onToggleCombo?: () => void;
+  onRegisterComboCursorProvider?: (provider: (() => number) | null) => void;
+  onComboEdgeExpired?: () => void;
+  onStartQuestAutoWalk?: (kind: QuestAutoWalkTargetKind) => void;
+  onStopQuestAutoWalk?: () => void;
 }
 
 type TopRightMenuItem = {
-  key: 'reward' | 'bag' | 'character' | 'skills' | 'quests' | 'shop' | 'rank' | 'settings';
-  targetId: 'reward' | 'bag' | 'character' | KnightMenuTab | 'settings';
+  key: 'reward' | 'bag' | 'friends' | 'skills' | 'quests' | 'shop' | 'rank' | 'settings';
+  targetId: 'reward' | 'bag' | 'friends' | KnightMenuTab | 'settings';
   label: string;
   iconSrc: string;
 };
@@ -179,7 +217,7 @@ type TopRightMenuItem = {
 const TOP_RIGHT_STRIP: ReadonlyArray<TopRightMenuItem> = [
   { key: 'reward', targetId: 'reward', label: 'รางวัล (Reward)', iconSrc: '/ui/hud_4390/menu_reward.png' },
   { key: 'bag', targetId: 'bag', label: 'กระเป๋าและอุปกรณ์', iconSrc: '/ui/hud_4390/menu_bag.png' },
-  { key: 'character', targetId: 'character', label: 'ข้อมูลตัวละคร', iconSrc: '/ui/hud_4390/menu_character.png' },
+  { key: 'friends', targetId: 'friends', label: 'รายชื่อเพื่อน', iconSrc: '/ui/hud_4390/menu_friends.png' },
   { key: 'skills', targetId: 'skills', label: 'สกิลประจำอาชีพ', iconSrc: '/ui/hud_4390/menu_skills.png' },
   { key: 'quests', targetId: 'quests', label: 'เควสต์และภารกิจ', iconSrc: '/ui/hud_4390/menu_quests.png' },
   { key: 'shop', targetId: 'shop', label: 'ร้านค้า', iconSrc: '/ui/hud_4390/menu_shop.png' },
@@ -223,6 +261,13 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onBuyShopItem,
   onBuyShopGear,
   onSellInventoryItem,
+  onBuyCashShopItem,
+  onBuyCashWarpScrolls,
+  onWarpScrollSelect,
+  openWorldMapCounter = 0,
+  getMinimapObstacles,
+  currentMapId,
+  onAutoEquipBestGear,
   onOpenBlacksmith,
   openShopCounter = 0,
   onOpenShop,
@@ -254,6 +299,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onGmAddLevels,
   onGmSetLevel,
   onGmAddGold,
+  onGmAddCash,
   onGmSpawnAllItems,
   onGmSpawnItem,
   onGmMaxUpgrades,
@@ -282,11 +328,31 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onUpdateTradeOffer,
   onConfirmTrade,
   onCancelTrade,
+  pendingRewards = [],
+  claimingRewardId = null,
+  onClaimReward,
+  onToggleAutoHunt,
+  onSetAutoHuntConfig,
+  onToggleCombo,
+  onRegisterComboCursorProvider,
+  onComboEdgeExpired,
+  onStartQuestAutoWalk,
+  onStopQuestAutoWalk,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rewardOpen, setRewardOpen] = useState(false);
   const [bagOpen, setBagOpen] = useState(false);
+  const [warpScrollOpen, setWarpScrollOpen] = useState(false);
+  const [terrainMapOpen, setTerrainMapOpen] = useState(false);
   const [characterOpen, setCharacterOpen] = useState(false);
+
+  useEffect(() => {
+    if (openWorldMapCounter > 0) {
+      setTerrainMapOpen(true);
+    }
+  }, [openWorldMapCounter]);
+  const [uiHidden, setUiHidden] = useState(false);
+  const [topMenuCollapsed, setTopMenuCollapsed] = useState(false);
   const [characterInitialTab, setCharacterInitialTab] = useState<CharacterInfoTab>('overview');
   const [statAlertDismissed, setStatAlertDismissed] = useState(false);
   const [justLeveledUpAlert, setJustLeveledUpAlert] = useState(false);
@@ -296,6 +362,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   const [villageChiefOpen, setVillageChiefOpen] = useState(false);
   const [guildModalOpen, setGuildModalOpen] = useState(false);
   const [friendsModalOpen, setFriendsModalOpen] = useState(false);
+  const [autoSettingsOpen, setAutoSettingsOpen] = useState(false);
   const [floatingChats, setFloatingChats] = useState<FloatingChatWindowState[]>([]);
   const [floorAnnouncement, setFloorAnnouncement] = useState<{
     key: number;
@@ -452,7 +519,14 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
+      if (e.code === 'Escape' && uiHidden) {
+        e.preventDefault();
+        setUiHidden(false);
+        return;
+      }
+
       if (e.code === 'KeyB' || e.code === 'KeyI') {
+        if (uiHidden) return;
         e.preventDefault();
         setSettingsOpen(false);
         setRewardOpen(false);
@@ -465,7 +539,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [uiHidden]);
 
   const openCharacterStatsTab = useCallback(() => {
     setSettingsOpen(false);
@@ -479,10 +553,19 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
     setCharacterOpen(true);
   }, []);
 
-  const handleStripPick = useCallback((id: 'reward' | 'bag' | 'character' | KnightMenuTab | 'settings') => {
+  const handleStripPick = useCallback((id: 'reward' | 'bag' | 'friends' | KnightMenuTab | 'settings') => {
     setSkillMasterOpen(false);
     setVillageChiefOpen(false);
     setGuildModalOpen(false);
+    if (id === 'friends') {
+      setSettingsOpen(false);
+      setRewardOpen(false);
+      setBagOpen(false);
+      setCharacterOpen(false);
+      setKnightModalTab(null);
+      setFriendsModalOpen((prev) => !prev);
+      return;
+    }
     setFriendsModalOpen(false);
     if (id === 'settings') {
       setRewardOpen(false);
@@ -507,13 +590,6 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       setBagOpen((prev) => !prev);
       return;
     }
-    if (id === 'character') {
-      setBagOpen(false);
-      setKnightModalTab(null);
-      setCharacterInitialTab('overview');
-      setCharacterOpen((prev) => !prev);
-      return;
-    }
     if (id === 'rank') {
       setRewardOpen(false);
       setBagOpen(false);
@@ -530,6 +606,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
 
   const isDivine = hud.isTransformed || hud.isTransforming;
   const totalConsumables = hud.inventory.hpPotions + hud.inventory.divineElixirs;
+  const unclaimedRewardsCount = pendingRewards.filter((r) => !r.claimed).length;
 
   return (
     <div
@@ -537,8 +614,11 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       onContextMenu={(e) => e.preventDefault()}
     >
       {/* Floating Combat Damage Numbers */}
-      <DamagePopupsLayer popups={hud.damagePopups} />
+      {!uiHidden && <DamagePopupsLayer popups={hud.damagePopups} />}
 
+      {/* All Gameplay HUD Chrome & Overlays (Hidden when Eye toggle is active) */}
+      {!uiHidden && (
+        <>
       {/* Level Up Banner Overlay (Fixed, never pushes HUD) */}
       <LevelUpBanner
         visible={hud.levelUpFlash}
@@ -552,6 +632,13 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
 
       {/* Rare Gear Piece Drop Notification */}
       <LootDropBanner popup={hud.recentLootPopup} characterClass={hud.characterClass} />
+
+      {/* Top-Center Ornate Combo Timing Bar (visible when Combo Mode is active) */}
+      <ComboBar
+        combo={hud.combo}
+        onRegisterCursorProvider={onRegisterComboCursorProvider ?? (() => {})}
+        onComboEdgeExpired={onComboEdgeExpired}
+      />
 
       {/* 3-Second PVP Preparation Countdown Overlay */}
       {hud.pvp.active && (hud.pvp.prepRemainingSec ?? 0) > 0 && (
@@ -575,27 +662,31 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         </div>
       )}
 
-      {/* Pharaoh Temple Floor Transition Announcement */}
+      {/* Pharaoh Temple Floor Transition Announcement (Frameless text below Combo bar) */}
       {floorAnnouncement && !portalTransition.active && (
         <div
           key={floorAnnouncement.key}
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 top-[clamp(74px,13dvh,118px)] z-30 -translate-x-1/2 transition-all duration-200"
+          style={{
+            textShadow:
+              '0 2px 8px rgba(0,0,0,0.98), 0 0 14px rgba(0,0,0,0.92), 0 1px 0 rgba(0,0,0,0.95)',
+          }}
+          className="pointer-events-none fixed left-1/2 top-[clamp(122px,23dvh,172px)] z-30 -translate-x-1/2 transition-all duration-200"
         >
-          <div className="flex items-center gap-3 rounded-2xl border border-amber-300/80 bg-gradient-to-b from-stone-900/95 via-stone-950/95 to-black/95 px-5 py-2.5 text-center shadow-[0_12px_32px_rgba(245,158,11,0.35)]">
+          <div className="flex items-center gap-2 text-center">
             {floorAnnouncement.direction === 'down' ? (
-              <ArrowDown className="h-5 w-5 shrink-0 text-amber-300" aria-hidden="true" />
+              <ArrowDown className="h-5 w-5 shrink-0 text-amber-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]" aria-hidden="true" />
             ) : floorAnnouncement.direction === 'up' ? (
-              <ArrowUp className="h-5 w-5 shrink-0 text-emerald-300" aria-hidden="true" />
+              <ArrowUp className="h-5 w-5 shrink-0 text-emerald-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]" aria-hidden="true" />
             ) : (
-              <Sparkles className="h-5 w-5 shrink-0 text-amber-300" aria-hidden="true" />
+              <Sparkles className="h-5 w-5 shrink-0 text-amber-300 drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]" aria-hidden="true" />
             )}
             <div className="flex flex-col items-center">
-              <span className="font-display text-lg font-black tracking-wide text-amber-200 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] sm:text-xl">
+              <span className="font-display text-lg font-black tracking-wide text-amber-200 sm:text-xl">
                 {floorAnnouncement.title}
               </span>
-              <span className="text-[11px] font-bold tracking-wide text-amber-100/85 sm:text-xs">
+              <span className="text-[11px] font-bold tracking-wide text-amber-100 sm:text-xs">
                 {floorAnnouncement.subtitle}
               </span>
             </div>
@@ -618,6 +709,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             boxShadow: 'inset 0 0 110px 32px rgba(153, 27, 27, 0.92)',
           }}
         />
+      )}
+        </>
       )}
 
       {/* Map Transition Overlay showing Map Scene, Map Name & Steady Bottom Loading Line */}
@@ -657,7 +750,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* Bag & Independent 8-Slot Equipment Window */}
-      {bagOpen && (
+      {!uiHidden && bagOpen && (
         <InventoryModal
           inventory={hud.inventory}
           characterClass={hud.characterClass}
@@ -676,16 +769,61 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onUseItem={onUseItem}
           onEquipArmorSet={onEquipArmorSet}
           onEquipGearPiece={onEquipGearPiece}
+          onAutoEquip={onAutoEquipBestGear}
           onToggleArmor={onToggleArmor}
           onOpenShop={() => {
             setBagOpen(false);
             setKnightModalTab('npc_shop');
           }}
+          onOpenWarpScroll={() => {
+            setBagOpen(false);
+            setWarpScrollOpen(true);
+          }}
+        />
+      )}
+
+      {/* Warp Scroll Destination Modal (คำภีวาป) */}
+      {!uiHidden && warpScrollOpen && (
+        <WarpScrollModal
+          scrollCount={hud.inventory.magicScrolls ?? 0}
+          dungeonTickets={hud.inventory.dungeonTickets ?? 0}
+          playerLevel={hud.playerLevel}
+          currentMapId={currentMapId ?? ''}
+          onSelectDestination={(dest) => {
+            setWarpScrollOpen(false);
+            onWarpScrollSelect?.(dest);
+          }}
+          onClose={() => setWarpScrollOpen(false)}
+          onOpenShop={() => {
+            setWarpScrollOpen(false);
+            setKnightModalTab('npc_shop');
+          }}
+        />
+      )}
+
+      {/* Transparent Interactive Terrain & World Map Modal (Click/Tap Minimap) */}
+      {!uiHidden && terrainMapOpen && (
+        <TerrainWorldMapModal
+          minimap={hud.minimap}
+          currentMapId={currentMapId ?? hud.currentMapId ?? ''}
+          scrollCount={hud.inventory.magicScrolls ?? 0}
+          dungeonTickets={hud.inventory.dungeonTickets ?? 0}
+          playerLevel={hud.playerLevel}
+          getObstacles={getMinimapObstacles}
+          onSelectWarpDestination={(dest) => {
+            setTerrainMapOpen(false);
+            onWarpScrollSelect?.(dest);
+          }}
+          onOpenShop={() => {
+            setTerrainMapOpen(false);
+            setKnightModalTab('npc_shop');
+          }}
+          onClose={() => setTerrainMapOpen(false)}
         />
       )}
 
       {/* Detailed Character Info / Capabilities / EXP Modal */}
-      {characterOpen && (
+      {!uiHidden && characterOpen && (
         <CharacterInfoModal
           playerName={playerName}
           characterClass={hud.characterClass}
@@ -724,13 +862,16 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         />
       )}
 
-      {/* Reward Modal (Poster + 1-Day Class Weapon + Level Milestones) */}
-      {rewardOpen && (
+      {/* Reward Modal (Mailbox + Poster + 1-Day Class Weapon + Level Milestones) */}
+      {!uiHidden && rewardOpen && (
         <RewardModal
           characterClass={hud.characterClass}
           playerLevel={hud.playerLevel}
           inventory={hud.inventory}
           claimedLevelRewards={hud.claimedLevelRewards}
+          pendingRewards={pendingRewards}
+          claimingRewardId={claimingRewardId}
+          onClaimReward={onClaimReward}
           onClose={closeReward}
           onOpenBag={() => {
             setRewardOpen(false);
@@ -740,7 +881,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* Knight Menu Codex / Quests / Merchant Shop / Honor Rank Modal */}
-      {knightModalTab && (
+      {!uiHidden && knightModalTab && (
         <KnightMenuModal
           initialTab={knightModalTab}
           characterClass={hud.characterClass}
@@ -767,14 +908,29 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             setKnightModalTab(null);
             setBagOpen(true);
           }}
+          onOpenCharacter={() => {
+            setKnightModalTab(null);
+            setCharacterInitialTab('overview');
+            setCharacterOpen(true);
+          }}
+          onCastSkillById={onSkillTriggerById}
+          activeBuffs={hud.activeBuffs}
           onBuyItem={onBuyShopItem}
+          onBuyCashItem={onBuyCashShopItem}
+          onBuyCashWarpScrolls={onBuyCashWarpScrolls}
           onBuyGear={onBuyShopGear}
           onSellItem={onSellInventoryItem}
+          transformUnlocked={hud.transformUnlocked}
+          transformQuestStatus={hud.transformQuestStatus}
+          transformQuestKills={hud.transformQuestKills}
+          questAutoWalk={hud.questAutoWalk}
+          onStartQuestAutoWalk={onStartQuestAutoWalk}
+          onStopQuestAutoWalk={onStopQuestAutoWalk}
         />
       )}
 
       {/* Skill Master NPC Modal */}
-      {skillMasterOpen && onLearnSkill && (
+      {!uiHidden && skillMasterOpen && onLearnSkill && (
         <SkillMasterModal
           characterClass={hud.characterClass}
           playerLevel={hud.playerLevel}
@@ -786,11 +942,45 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onResetSkillHotbars={onResetSkillHotbars}
           onClose={closeSkillMaster}
           onLearnSkill={onLearnSkill}
+          onCastSkillById={onSkillTriggerById}
+          activeBuffs={hud.activeBuffs}
+        />
+      )}
+
+      {/* Auto-Hunt Settings Modal (shows live 5-15m 3D ground radius ring strictly while open) */}
+      {!uiHidden && autoSettingsOpen && (
+        <AutoHuntModal
+          characterClass={hud.characterClass}
+          learnedSkills={hud.learnedSkills}
+          enabled={hud.autoHunt.enabled}
+          radius={hud.autoHunt.radius}
+          autoSkills={hud.autoHunt.skills}
+          autoBuffs={hud.autoHunt.buffs}
+          autoPickup={hud.autoHunt.autoPickup}
+          autoHpPotion={hud.autoHunt.autoHpPotion}
+          autoHpThreshold={hud.autoHunt.autoHpThreshold}
+          autoDivineElixir={hud.autoHunt.autoDivineElixir}
+          autoDivineThreshold={hud.autoHunt.autoDivineThreshold}
+          autoTransform={hud.autoHunt.autoTransform}
+          transformScrolls={hud.inventory.transformScrolls}
+          transformUnlocked={hud.transformUnlocked}
+          isTransformed={hud.isTransformed}
+          hpPotions={hud.inventory.hpPotions}
+          divineElixirs={hud.inventory.divineElixirs}
+          onToggleEnabled={() => onToggleAutoHunt?.()}
+          onChangeRadius={(r) => onSetAutoHuntConfig?.({ radius: r })}
+          onChangeSkills={(skills) => onSetAutoHuntConfig?.({ skills })}
+          onChangeBuffs={(buffs) => onSetAutoHuntConfig?.({ buffs })}
+          onChangeConfig={(patch) => onSetAutoHuntConfig?.(patch)}
+          onClose={() => {
+            setAutoSettingsOpen(false);
+            onSetAutoHuntConfig?.({ settingsOpen: false });
+          }}
         />
       )}
 
       {/* Village Chief NPC Modal (Guild Creation + Lv.30 Transform Unlock Quest) */}
-      {villageChiefOpen && onAcceptTransformQuest && onCompleteTransformQuest && (
+      {!uiHidden && villageChiefOpen && onAcceptTransformQuest && onCompleteTransformQuest && (
         <VillageChiefModal
           characterClass={hud.characterClass}
           playerLevel={hud.playerLevel}
@@ -802,6 +992,9 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onClose={closeVillageChief}
           onAcceptQuest={onAcceptTransformQuest}
           onCompleteQuest={onCompleteTransformQuest}
+          questAutoWalk={hud.questAutoWalk}
+          onStartQuestAutoWalk={onStartQuestAutoWalk}
+          onStopQuestAutoWalk={onStopQuestAutoWalk}
           onCreateGuild={(name) =>
             onCreateGuild ? onCreateGuild(name) : { ok: false, message: 'ไม่พร้อมใช้งานระบบกิลด์' }
           }
@@ -813,7 +1006,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* Guild Info Modal */}
-      {guildModalOpen && (
+      {!uiHidden && guildModalOpen && (
         <GuildInfoModal
           guild={hud.guild}
           selfName={playerName || 'Knight'}
@@ -833,7 +1026,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* Friends & Online Players Modal */}
-      {friendsModalOpen && (
+      {!uiHidden && friendsModalOpen && (
         <FriendsPlayersModal
           friends={hud.friends}
           onlinePlayers={hud.onlinePlayers}
@@ -868,7 +1061,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* Player-to-Player Two-Sided Trade Modal */}
-      {hud.activeTrade && (
+      {!uiHidden && hud.activeTrade && (
         <TradeModal
           trade={hud.activeTrade}
           inventory={hud.inventory}
@@ -879,19 +1072,21 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* Multi-Window Draggable Floating Friend Chats */}
-      <FloatingFriendChats
-        windows={floatingChats}
-        directChats={hud.directChats}
-        onlinePlayers={hud.onlinePlayers}
-        selfName={playerName || 'Knight'}
-        onMove={moveFloatingChat}
-        onToggleMinimize={toggleMinimizeFloatingChat}
-        onClose={closeFloatingChat}
-        onSend={(toId, toName, text) => onSendFriendChat?.(toId, toName, text)}
-      />
+      {!uiHidden && (
+        <FloatingFriendChats
+          windows={floatingChats}
+          directChats={hud.directChats}
+          onlinePlayers={hud.onlinePlayers}
+          selfName={playerName || 'Knight'}
+          onMove={moveFloatingChat}
+          onToggleMinimize={toggleMinimizeFloatingChat}
+          onClose={closeFloatingChat}
+          onSend={(toId, toName, text) => onSendFriendChat?.(toId, toName, text)}
+        />
+      )}
 
       {/* Settings Backdrop & Centered Ornate Modal */}
-      {settingsOpen && (
+      {!uiHidden && settingsOpen && (
         <SettingsModal
           zoomMultiplier={hud.zoomMultiplier}
           muted={muted}
@@ -908,9 +1103,11 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           isGmAccount={isGmAccount}
           playerLevel={hud.playerLevel}
           playerGold={hud.inventory.gold}
+          playerCash={hud.inventory.cash ?? 0}
           onGmAddLevels={onGmAddLevels}
           onGmSetLevel={onGmSetLevel}
           onGmAddGold={onGmAddGold}
+          onGmAddCash={onGmAddCash}
           onGmSpawnAllItems={onGmSpawnAllItems}
           onGmSpawnItem={onGmSpawnItem}
           onGmMaxUpgrades={onGmMaxUpgrades}
@@ -918,7 +1115,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* 3D Frame Debugger & Performance Profiler Overlay */}
-      {settings.showProfiler && (
+      {!uiHidden && settings.showProfiler && (
         <PerfProfilerOverlay
           perf={hud.perf}
           settings={settings}
@@ -931,7 +1128,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       )}
 
       {/* TOP BAR (Locked single-row proportional layout across all devices & browsers) */}
-      <div className="hud-safe-pad pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-nowrap items-start justify-between gap-[calc(4*var(--hud-u))] !pb-0">
+      <div className={`hud-safe-pad pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-nowrap items-start justify-between gap-[calc(4*var(--hud-u))] !pb-0 ${uiHidden ? 'hidden' : ''}`}>
         <div className="flex min-w-0 shrink flex-col items-start gap-[calc(2*var(--hud-u))]">
           <div
             className="pointer-events-auto flex max-w-full flex-nowrap items-center gap-[calc(5*var(--hud-u))] px-[calc(5*var(--hud-u))] text-[calc(9.5*var(--hud-u))] font-bold tracking-wide text-amber-200/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]"
@@ -979,6 +1176,19 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             highestDamage={hud.highestDamage}
             isDivine={isDivine}
             isGmAccount={isGmAccount}
+            activeBuffs={hud.activeBuffs}
+            availableStatPoints={hud.availableStatPoints}
+            onOpenCharacter={() => {
+              setSettingsOpen(false);
+              setRewardOpen(false);
+              setBagOpen(false);
+              setKnightModalTab(null);
+              setSkillMasterOpen(false);
+              setGuildModalOpen(false);
+              setFriendsModalOpen(false);
+              setCharacterInitialTab('overview');
+              setCharacterOpen((prev) => !prev);
+            }}
           />
           {hud.availableStatPoints > 0 && !statAlertDismissed && (
             <div
@@ -1015,6 +1225,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
               const kills = Math.min(50, hud.transformQuestKills);
               const isReadyToTurnIn = isActive && kills >= 50;
               const progressPct = Math.round((kills / 50) * 100);
+              const isAutoWalkingThis =
+                hud.questAutoWalk?.active && hud.questAutoWalk.targetKind === 'transform_quest';
               return (
                 <div
                   className={`mt-1 flex w-full flex-col gap-1 rounded-lg border px-2 py-1.5 shadow-[0_2px_10px_rgba(0,0,0,0.45)] portrait:max-w-[248px] landscape:max-w-[348px] ${
@@ -1064,9 +1276,73 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                       />
                     </div>
                   )}
+
+                  {onStartQuestAutoWalk && (
+                    <div
+                      className="pointer-events-auto flex items-center justify-between gap-1.5 pt-0.5"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isAutoWalkingThis) {
+                            onStopQuestAutoWalk?.();
+                          } else {
+                            onStartQuestAutoWalk('transform_quest');
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[9px] font-extrabold transition hover:brightness-110 active:scale-95 ${
+                          isAutoWalkingThis
+                            ? 'border-rose-300/65 bg-rose-950/75 text-rose-100'
+                            : 'border-amber-300/60 bg-amber-950/70 text-amber-100'
+                        }`}
+                      >
+                        <Navigation className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {isAutoWalkingThis
+                            ? `หยุดวิ่ง (${hud.questAutoWalk.distanceM}m)`
+                            : 'วิ่งไปหาเป้าหมาย'}
+                        </span>
+                      </button>
+                      {isAutoWalkingThis && (
+                        <span className="truncate text-[8.5px] font-bold text-emerald-200">
+                          กำลังวิ่งไปยังเป้าหมาย...
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })()}
+          {hud.questAutoWalk?.active &&
+            !(
+              (hud.playerLevel >= 30 || hud.transformQuestStatus === 'active') &&
+              !hud.transformUnlocked &&
+              hud.questAutoWalk.targetKind === 'transform_quest'
+            ) &&
+            !portalTransition.active && (
+              <div
+                className="pointer-events-auto mt-1 flex w-full items-center justify-between gap-2 rounded-lg border border-amber-300/55 bg-stone-950/85 px-2.5 py-1.5 text-[9.5px] text-amber-100 shadow-[0_2px_10px_rgba(0,0,0,0.6)] portrait:max-w-[248px] landscape:max-w-[348px]"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1 font-extrabold text-amber-200">
+                    <Navigation className="h-3 w-3 shrink-0 animate-pulse text-emerald-300" aria-hidden="true" />
+                    <span className="truncate">กำลังวิ่งไปยังเป้าหมาย...</span>
+                  </div>
+                  <div className="truncate text-[8.5px] font-semibold text-emerald-200/90 tabular-nums">
+                    {hud.questAutoWalk.targetLabel} ({hud.questAutoWalk.distanceM}m)
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onStopQuestAutoWalk?.()}
+                  className="shrink-0 rounded border border-rose-400/60 bg-rose-950/80 px-2 py-0.5 text-[9px] font-extrabold text-rose-100 transition hover:brightness-110"
+                >
+                  หยุดวิ่ง
+                </button>
+              </div>
+            )}
           <PartyPanel
             party={hud.party}
             selfId={hud.selfNetId}
@@ -1099,101 +1375,114 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           <BossStatusFrame lockedTarget={hud.lockedTarget} />
         )}
 
-        {/* Top-Right 2x4 Ornate Golden Medallion Grid + Friends Menu (locked proportions) */}
-        <div className="pointer-events-none relative order-3 flex shrink-0 items-start gap-[calc(4*var(--hud-u))]">
-          <div className="flex items-start gap-[calc(3*var(--hud-u))]">
+        {/* Top-Right 2x4 Ornate Golden Medallion Grid + Collapse Toggle + Circular Minimap */}
+        <div className="pointer-events-none relative order-3 flex shrink-0 items-start gap-[calc(6*var(--hud-u))]">
+          <div className="pointer-events-none flex shrink-0 items-center gap-[calc(4*var(--hud-u))]">
+            {!topMenuCollapsed && (
+              <div
+                className="pointer-events-none grid shrink-0 grid-cols-4 gap-x-[calc(4*var(--hud-u))] gap-y-[calc(3*var(--hud-u))]"
+                aria-label="เมนูหลักมุมขวาบน"
+              >
+                {TOP_RIGHT_STRIP.map((item) => {
+                  const isActive =
+                    (item.key === 'reward' && rewardOpen) ||
+                    (item.key === 'bag' && bagOpen) ||
+                    (item.key === 'friends' && friendsModalOpen) ||
+                    (item.key === 'rank' && guildModalOpen) ||
+                    (item.key === 'settings' && settingsOpen) ||
+                    (item.key !== 'rank' && item.key === item.targetId && knightModalTab === item.targetId);
+
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleStripPick(item.targetId);
+                      }}
+                      title={item.label}
+                      aria-label={item.label}
+                      aria-pressed={isActive}
+                      className={`tactile-hud-btn pointer-events-auto relative flex h-[calc(30*var(--hud-u))] w-[calc(32*var(--hud-u))] shrink-0 items-center justify-center rounded-[calc(8*var(--hud-u))] transition-all focus-visible:outline-2 focus-visible:outline-amber-300 ${
+                        isActive
+                          ? 'scale-105 brightness-120 drop-shadow-[0_0_12px_rgba(251,191,36,0.92)]'
+                          : 'hover:scale-105 hover:brightness-112 drop-shadow-[0_3px_8px_rgba(0,0,0,0.8)]'
+                      }`}
+                    >
+                      <img
+                        src={item.iconSrc}
+                        alt=""
+                        draggable={false}
+                        className={`h-full w-full select-none object-contain ${
+                          item.key === 'settings' && settingsOpen ? 'scale-105' : ''
+                        }`}
+                      />
+                      {item.key === 'reward' && unclaimedRewardsCount > 0 && (
+                        <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 rounded border border-emerald-300/90 bg-rose-600 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-black leading-tight tabular-nums text-white shadow-[0_0_8px_rgba(244,63,94,0.85)]">
+                          {unclaimedRewardsCount}
+                        </span>
+                      )}
+                      {item.key === 'bag' && totalConsumables > 0 && (
+                        <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-200">
+                          {totalConsumables}
+                        </span>
+                      )}
+                      {item.key === 'friends' && hud.friends.length > 0 && (
+                        <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-200">
+                          {hud.friends.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Collapse / Expand toggle for all top-right menus */}
             <button
               type="button"
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setSettingsOpen(false);
-                setRewardOpen(false);
-                setBagOpen(false);
-                setCharacterOpen(false);
-                setKnightModalTab(null);
-                setSkillMasterOpen(false);
-                setVillageChiefOpen(false);
-                setGuildModalOpen(false);
-                setFriendsModalOpen((prev) => !prev);
+                setTopMenuCollapsed((prev) => !prev);
               }}
-              title="รายชื่อเพื่อนและผู้เล่นออนไลน์"
-              aria-label="เพื่อน"
-              aria-pressed={friendsModalOpen}
-              className={`tactile-hud-btn pointer-events-auto relative flex h-[calc(30*var(--hud-u))] w-[calc(32*var(--hud-u))] shrink-0 items-center justify-center rounded-[calc(8*var(--hud-u))] pt-[15%] pb-[3%] px-[13%] transition-all focus-visible:outline-2 focus-visible:outline-amber-300 ${
-                friendsModalOpen
-                  ? 'scale-105 brightness-120 drop-shadow-[0_0_12px_rgba(251,191,36,0.92)]'
-                  : 'hover:scale-105 hover:brightness-112 drop-shadow-[0_3px_8px_rgba(0,0,0,0.8)]'
+              title={topMenuCollapsed ? 'ขยายเมนูทั้งหมด' : 'ย่อเมนูทั้งหมด'}
+              aria-label={topMenuCollapsed ? 'ขยายเมนูทั้งหมด' : 'ย่อเมนูทั้งหมด'}
+              aria-expanded={!topMenuCollapsed}
+              className={`tactile-hud-btn pointer-events-auto relative flex shrink-0 items-center justify-center rounded-[calc(8*var(--hud-u))] border border-[#cfa15a]/75 bg-gradient-to-b from-[#2b1f15]/90 to-[#140e09]/92 text-amber-200 shadow-[0_3px_10px_rgba(0,0,0,0.72),inset_0_1px_0_rgba(254,243,199,0.22)] backdrop-blur-sm transition hover:border-amber-300 hover:brightness-115 focus-visible:outline-2 focus-visible:outline-amber-300 ${
+                topMenuCollapsed
+                  ? 'h-[calc(30*var(--hud-u))] gap-[calc(2.5*var(--hud-u))] px-[calc(7*var(--hud-u))]'
+                  : 'h-[calc(44*var(--hud-u))] w-[calc(18*var(--hud-u))]'
               }`}
             >
-              <img
-                src={FRIENDS_MENU_ICON_URL}
-                alt=""
-                referrerPolicy="no-referrer"
-                draggable={false}
-                className="h-full w-full select-none object-contain"
-              />
-              {hud.friends.length > 0 && (
-                <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-200">
-                  {hud.friends.length}
-                </span>
+              {topMenuCollapsed ? (
+                <>
+                  <ChevronLeft className="h-[calc(12*var(--hud-u))] w-[calc(12*var(--hud-u))] text-amber-300" aria-hidden="true" />
+                  <LayoutGrid className="h-[calc(12*var(--hud-u))] w-[calc(12*var(--hud-u))] text-amber-200" aria-hidden="true" />
+                  <span className="font-display text-[calc(9*var(--hud-u))] font-extrabold tracking-wide text-amber-100">
+                    เมนู
+                  </span>
+                  {unclaimedRewardsCount > 0 && (
+                    <span className="font-display pointer-events-none absolute -right-[calc(3*var(--hud-u))] -top-[calc(3*var(--hud-u))] rounded border border-emerald-300/90 bg-rose-600 px-[calc(3*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-black leading-tight tabular-nums text-white shadow-[0_0_8px_rgba(244,63,94,0.85)]">
+                      {unclaimedRewardsCount}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <ChevronRight className="h-[calc(13*var(--hud-u))] w-[calc(13*var(--hud-u))] text-amber-300" aria-hidden="true" />
               )}
             </button>
           </div>
 
-          <div
-            className="pointer-events-none grid shrink-0 grid-cols-4 gap-x-[calc(4*var(--hud-u))] gap-y-[calc(3*var(--hud-u))]"
-            aria-label="เมนูหลักมุมขวาบน"
-          >
-            {TOP_RIGHT_STRIP.map((item) => {
-              const isActive =
-                (item.key === 'reward' && rewardOpen) ||
-                (item.key === 'bag' && bagOpen) ||
-                (item.key === 'character' && characterOpen) ||
-                (item.key === 'rank' && guildModalOpen) ||
-                (item.key === 'settings' && settingsOpen) ||
-                (item.key !== 'rank' && item.key === item.targetId && knightModalTab === item.targetId);
-
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    handleStripPick(item.targetId);
-                  }}
-                  title={item.label}
-                  aria-label={item.label}
-                  aria-pressed={isActive}
-                  className={`tactile-hud-btn pointer-events-auto relative flex h-[calc(30*var(--hud-u))] w-[calc(32*var(--hud-u))] shrink-0 items-center justify-center rounded-[calc(8*var(--hud-u))] transition-all focus-visible:outline-2 focus-visible:outline-amber-300 ${
-                    isActive
-                      ? 'scale-105 brightness-120 drop-shadow-[0_0_12px_rgba(251,191,36,0.92)]'
-                      : 'hover:scale-105 hover:brightness-112 drop-shadow-[0_3px_8px_rgba(0,0,0,0.8)]'
-                  }`}
-                >
-                  <img
-                    src={item.iconSrc}
-                    alt=""
-                    draggable={false}
-                    className={`h-full w-full select-none object-contain ${
-                      item.key === 'settings' && settingsOpen ? 'scale-105' : ''
-                    }`}
-                  />
-                  {item.key === 'bag' && totalConsumables > 0 && (
-                    <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 rounded border border-amber-300/85 bg-stone-950/95 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-extrabold leading-tight tabular-nums text-amber-200">
-                      {totalConsumables}
-                    </span>
-                  )}
-                  {item.key === 'character' && hud.availableStatPoints > 0 && (
-                    <span className="font-display pointer-events-none absolute right-[calc(2*var(--hud-u))] top-0 animate-pulse rounded border border-amber-200 bg-amber-500 px-[calc(3.5*var(--hud-u))] text-[calc(7.5*var(--hud-u))] font-black leading-tight tabular-nums text-stone-950 shadow-[0_0_8px_rgba(251,191,36,0.9)]">
-                      +{hud.availableStatPoints}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {/* Ornate Circular Minimap beside top-right 2x4 icon strip (tap to open terrain world map) */}
+          <MinimapWidget
+            minimap={hud.minimap}
+            onOpenWorldMap={() => {
+              setWarpScrollOpen(false);
+              setTerrainMapOpen(true);
+            }}
+          />
 
           {/* DEMON DUNGEON ORNATE TIMER (Anchored directly under top-right menu) */}
           {hud.demonDungeonHud?.active && !portalTransition.active && (() => {
@@ -1297,44 +1586,38 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         </div>
       </div>
 
-      {/* DEMON DUNGEON BRIEF WAVE / PHASE BANNER */}
-      {hud.demonDungeonHud?.active && hud.dungeonWaveBanner && !portalTransition.active && (() => {
+      {/* DEMON DUNGEON BRIEF WAVE / PHASE BANNER (Frameless text cleanly below Combo bar) */}
+      {!uiHidden && hud.demonDungeonHud?.active && hud.dungeonWaveBanner && !portalTransition.active && (() => {
         const wb = hud.dungeonWaveBanner;
-        const toneClasses =
-          wb.tone === 'clear'
-            ? 'border-emerald-300/75 text-emerald-100 from-emerald-950/92 via-stone-950/94 to-emerald-950/92'
-            : wb.tone === 'boss' || wb.tone === 'phase'
-              ? 'border-red-400/80 text-amber-100 from-red-950/94 via-stone-950/95 to-red-950/94'
-              : 'border-amber-400/75 text-amber-100 from-amber-950/92 via-stone-950/94 to-amber-950/92';
         const titleColor =
           wb.tone === 'clear'
             ? 'text-emerald-200'
             : wb.tone === 'boss' || wb.tone === 'phase'
-              ? 'text-red-200'
+              ? 'text-red-300'
               : 'text-amber-200';
         return (
           <div
             key={wb.id}
-            className="pointer-events-none fixed left-1/2 top-[13%] z-30 flex -translate-x-1/2 flex-col items-center"
+            style={{
+              textShadow:
+                '0 2px 8px rgba(0,0,0,0.98), 0 0 14px rgba(0,0,0,0.92), 0 1px 0 rgba(0,0,0,0.95)',
+            }}
+            className="pointer-events-none fixed left-1/2 top-[clamp(122px,23dvh,172px)] z-30 flex max-w-[90vw] -translate-x-1/2 flex-col items-center text-center"
           >
-            <div
-              className={`min-w-[230px] max-w-[88vw] rounded-xl border bg-gradient-to-r px-5 py-2 text-center shadow-[0_10px_28px_rgba(0,0,0,0.8)] ${toneClasses}`}
-            >
-              <div className={`text-sm font-black tracking-wide drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)] sm:text-base ${titleColor}`}>
-                {wb.title}
-              </div>
-              {wb.subtitle && (
-                <div className="mt-0.5 text-[11px] font-semibold text-stone-100/95 sm:text-xs">
-                  {wb.subtitle}
-                </div>
-              )}
+            <div className={`text-[clamp(15px,2.1vw,21px)] font-black tracking-wide ${titleColor}`}>
+              {wb.title}
             </div>
+            {wb.subtitle && (
+              <div className="mt-0.5 text-[clamp(11px,1.25vw,13px)] font-extrabold text-amber-50">
+                {wb.subtitle}
+              </div>
+            )}
           </div>
         );
       })()}
 
       {/* CENTER OVERLAY PROMPTS (Fixed center, never shifts top/bottom HUD) */}
-      <div className="pointer-events-none fixed left-1/2 top-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2">
+      <div className={`pointer-events-none fixed left-1/2 top-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-2 ${uiHidden ? 'hidden' : ''}`}>
         {/* Demon Dungeon Victory / Timeout Auto-Return Banner */}
         {hud.demonDungeonHud?.active && (hud.demonDungeonHud.status === 'victory' || hud.demonDungeonHud.status === 'timeout') && !portalTransition.active && (() => {
           const dd = hud.demonDungeonHud;
@@ -1563,14 +1846,48 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
 
       {/* BOTTOM HUD (Locked at bottom, uniform --hud-u proportions across all devices & browsers) */}
       <div className="hud-safe-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex max-w-full flex-nowrap items-end justify-between gap-[calc(4*var(--hud-u))] !pt-0">
-        <VirtualJoystick isDivine={isDivine} onJoystickMove={onJoystickMove} />
+        <div className="pointer-events-none flex flex-col items-start gap-[calc(4*var(--hud-u))]">
+          {!uiHidden && <VirtualJoystick isDivine={isDivine} onJoystickMove={onJoystickMove} />}
+          <div className="pointer-events-none flex items-center gap-[calc(4*var(--hud-u))]">
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setUiHidden((prev) => !prev);
+              }}
+              title={uiHidden ? 'แสดง UI' : 'ซ่อน UI'}
+              aria-label={uiHidden ? 'แสดง UI' : 'ซ่อน UI'}
+              aria-pressed={uiHidden}
+              className={`pointer-events-auto flex h-[calc(26*var(--hud-u))] w-[calc(26*var(--hud-u))] items-center justify-center rounded-full border shadow-[0_2px_10px_rgba(0,0,0,0.7)] transition-all active:scale-95 ${
+                uiHidden
+                  ? 'border-amber-300/70 bg-stone-950/65 text-amber-200 opacity-85 hover:opacity-100'
+                  : 'border-amber-400/55 bg-stone-950/75 text-amber-200/90 hover:border-amber-300 hover:text-white'
+              }`}
+            >
+              {uiHidden ? (
+                <EyeOff className="h-[calc(13*var(--hud-u))] w-[calc(13*var(--hud-u))]" aria-hidden="true" />
+              ) : (
+                <Eye className="h-[calc(13*var(--hud-u))] w-[calc(13*var(--hud-u))]" aria-hidden="true" />
+              )}
+            </button>
+            <PingBadge
+              wsConnected={hud.wsConnected}
+              wsPingMs={hud.pingMs}
+              compact={uiHidden}
+            />
+          </div>
+        </div>
 
+        {!uiHidden && (
         <CombatControls
           chatSlot={
             <ChatRoomBox
               messages={chatMessages}
               wsConnected={hud.wsConnected}
               onlineCount={hud.onlineCount}
+              hasParty={Boolean(hud.party)}
+              hasGuild={Boolean(hud.guild)}
               onSendChat={onSendChat}
               onSelectSender={(name, senderId) => onSelectPlayerByName?.(name, senderId)}
             />
@@ -1579,6 +1896,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           learnedSkills={hud.learnedSkills}
           skillHotbars={skillHotbars ?? hud.skillHotbars}
           skillCooldownsById={hud.skillCooldownsById}
+          inventory={hud.inventory}
           vfxQuality={hud.vfxQuality}
           weaponMode={hud.weaponMode}
           isTransformed={hud.isTransformed}
@@ -1589,12 +1907,18 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           transformCooldownSec={hud.transformCooldownSec}
           transformMaxCooldownSec={hud.transformMaxCooldownSec}
           isSliding={hud.isSliding}
+          slideCooldownSec={hud.slideCooldownSec}
+          slideMaxCooldownSec={hud.slideMaxCooldownSec}
           isAirborne={hud.isAirborne}
           isPlunging={hud.isPlunging}
           armorEquipped={armorEquipped}
           comboStep={hud.comboStep}
           hasLockedTarget={hud.hasLockedTarget}
           autoAttackActive={hud.autoAttackActive}
+          autoHuntEnabled={hud.autoHunt.enabled}
+          autoHpPotionEnabled={hud.autoHunt.autoHpPotion}
+          autoDivineElixirEnabled={hud.autoHunt.autoDivineElixir}
+          activeBuffs={hud.activeBuffs}
           hpPotions={hud.inventory.hpPotions}
           divineElixirs={hud.inventory.divineElixirs}
           hpPotionCooldown={hud.hpPotionCooldown}
@@ -1615,6 +1939,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onSkillBarSlotTrigger={onSkillBarSlotTrigger}
           onAssignHotbarSlot={onAssignHotbarSlot}
           onSwapHotbarSlots={onSwapHotbarSlots}
+          onOpenWarpScroll={() => setTerrainMapOpen(true)}
           onDebugSkillTrigger={onDebugSkillTrigger}
           onDebugAllSkillsCombo={onDebugAllSkillsCombo}
           onVfxQualityChange={(q) => onSettingsChange({ ...settings, quality: q })}
@@ -1623,7 +1948,36 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onSlide={onSlide}
           onJump={onJump}
           onPunch={onPunch}
+          onToggleAutoHunt={onToggleAutoHunt}
+          onOpenAutoSettings={() => {
+            setSettingsOpen(false);
+            setRewardOpen(false);
+            setBagOpen(false);
+            setCharacterOpen(false);
+            setKnightModalTab(null);
+            setSkillMasterOpen(false);
+            setVillageChiefOpen(false);
+            setGuildModalOpen(false);
+            setFriendsModalOpen(false);
+            setAutoSettingsOpen(true);
+            onSetAutoHuntConfig?.({ settingsOpen: true });
+          }}
+          comboActive={hud.combo.active}
+          comboCount={hud.combo.count}
+          comboCooldownSec={hud.combo.cooldownSec}
+          comboMaxCooldownSec={hud.combo.maxCooldownSec}
+          onToggleCombo={onToggleCombo}
         />
+        )}
+
+        {uiHidden && (
+          <img
+            src={resolveAssetUrl('/ui/home-logo.webp')}
+            alt="Aetherknight"
+            draggable={false}
+            className="pointer-events-none h-auto w-[min(28vw,190px)] select-none object-contain drop-shadow-[0_4px_18px_rgba(0,0,0,0.88)]"
+          />
+        )}
       </div>
     </div>
   );

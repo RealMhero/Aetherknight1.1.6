@@ -249,12 +249,12 @@ function createShockwaveMaterial(colorHex: number, coreHex: number): THREE.Shade
         float r = length(p);
         float ringCenter = mix(0.28, 0.80, uProgress);
         float ringWidth = mix(0.32, 0.18, uProgress);
-        float ring = exp(-pow((r - ringCenter) / ringWidth, 2.0)) * 0.72;
-        float softGlow = exp(-pow((r - ringCenter) / (ringWidth * 2.9), 2.0)) * 0.34;
-        float edgeMask = smoothstep(1.0, 0.76, r);
-        vec3 col = mix(uColor, uCore, clamp(ring * 0.85, 0.0, 0.82));
+        float ring = exp(-pow((r - ringCenter) / ringWidth, 2.0)) * 0.68;
+        float softGlow = exp(-pow((r - ringCenter) / (ringWidth * 3.4), 2.0)) * 0.38;
+        float edgeMask = smoothstep(1.0, 0.64, r);
+        vec3 col = mix(uColor, uCore, clamp(ring * 0.80, 0.0, 0.78));
         float alpha = (ring + softGlow) * edgeMask * uOpacity;
-        if (alpha < 0.008) discard;
+        if (alpha < 0.006) discard;
         gl_FragColor = vec4(col, alpha);
       }
     `,

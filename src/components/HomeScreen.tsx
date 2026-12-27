@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
+import { getGoldTextColorClass } from '../shared/gold';
 import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   CloudCheck,
   CloudUpload,
@@ -87,6 +89,7 @@ interface HomeScreenProps {
   publishingMap?: boolean;
   publishResult?: string | null;
   onStartGame: () => void;
+  onBackToWebsite?: () => void;
 }
 
 const HERO_BG_LOGICAL = '/src/assets/images/aetherknight_hero_bg_1796748597484.jpg';
@@ -127,12 +130,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   publishingMap = false,
   publishResult = null,
   onStartGame,
+  onBackToWebsite,
 }) => {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [logoImgFailed, setLogoImgFailed] = useState(false);
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
+  const [loginIdentifierInput, setLoginIdentifierInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [displayNameInput, setDisplayNameInput] = useState('');
   const [localAuthError, setLocalAuthError] = useState<string | null>(null);
 
@@ -143,7 +149,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const sourceLabel =
     mapSource === 'firebase'
-      ? 'ซิงค์เรียลไทม์จาก Firebase'
+      ? 'ซิงค์เรียลไทม์จากเซิร์ฟเวอร์'
       : mapSource === 'cache'
         ? 'แคชแผนที่พร้อมใช้งาน'
         : 'แผนที่มาตรฐานในเครื่อง';
@@ -174,8 +180,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         ? 'อัพเดทแพทช์เสร็จสมบูรณ์ 100% · พร้อมเข้าสู่ระบบเพื่อเล่นเกม'
         : !cloudSettled
           ? saveStatus === 'error'
-            ? saveErrorMessage || 'โหลดข้อมูลสมาชิกจาก Firebase ไม่สำเร็จ'
-            : 'แพทช์พร้อม 100% · กำลังโหลดข้อมูลสล็อตตัวละครของสมาชิกจาก Firebase...'
+            ? saveErrorMessage || 'โหลดข้อมูลสมาชิกจากฐานข้อมูลไม่สำเร็จ'
+            : 'แพทช์พร้อม 100% · กำลังโหลดข้อมูลสล็อตตัวละครของสมาชิก...'
           : mapPreparing
             ? preloadLabel
             : 'ข้อมูลสมาชิกและแพทช์พร้อมสมบูรณ์ 100% · เข้าสู่หน้าเลือกตัวละคร';
@@ -195,15 +201,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const handleSubmitEmailForm = (e: React.FormEvent) => {
     e.preventDefault();
-    if (authBusy || !emailInput.trim() || !passwordInput) return;
+    if (authBusy || !passwordInput) return;
     setLocalAuthError(null);
     if (authTab === 'login') {
-      onSignInEmail(emailInput, passwordInput);
+      const cleanId = loginIdentifierInput.trim();
+      if (!cleanId || !cleanId.includes('@')) {
+        setLocalAuthError('กรุณากรอกอีเมลที่ถูกต้อง');
+        return;
+      }
+      onSignInEmail(cleanId, passwordInput);
     } else {
-      if (displayNameInput.trim()) {
-        const check = validateCharacterName(displayNameInput, {
+      const cleanName = displayNameInput.trim();
+      if (cleanName) {
+        if (cleanName.length < 2) {
+          setLocalAuthError('ชื่อบัญชีต้องมีความยาวอย่างน้อย 2 ตัวอักษร');
+          return;
+        }
+        const check = validateCharacterName(cleanName, {
           minLength: 2,
-          maxLength: 24,
+          maxLength: 32,
           allowGm: isRegisterGmEmail,
         });
         if (!check.ok) {
@@ -211,7 +227,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           return;
         }
       }
-      onRegisterEmail(emailInput, passwordInput, displayNameInput);
+      if (!emailInput.trim() || !emailInput.includes('@')) {
+        setLocalAuthError('กรุณากรอกอีเมลที่ถูกต้อง');
+        return;
+      }
+      if (passwordInput.length < 6) {
+        setLocalAuthError('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+        return;
+      }
+      if (passwordInput !== confirmPasswordInput) {
+        setLocalAuthError('รหัสผ่านและยืนยันรหัสผ่านไม่ตรงกัน');
+        return;
+      }
+      onRegisterEmail(emailInput.trim(), passwordInput, cleanName);
     }
   };
 
@@ -246,7 +274,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       {/* Top Bar */}
       <header className="relative z-10 flex w-full flex-wrap items-center justify-between gap-3 px-4 pt-3 sm:px-8 sm:pt-4">
-        <div className="flex min-w-0 items-center gap-2 text-xs text-amber-100/85 sm:text-sm">
+        <div className="flex min-w-0 items-center gap-2.5 text-xs text-amber-100/85 sm:text-sm">
+          {onBackToWebsite && (
+            <button
+              type="button"
+              onClick={onBackToWebsite}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-400/35 bg-black/55 px-2.5 py-1 text-[11px] font-bold text-amber-200 transition hover:border-amber-300 hover:bg-stone-900"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>หน้าเว็บไซต์</span>
+            </button>
+          )}
           <CloudCheck className="h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
           <span className="truncate font-medium">
             {activeMap.name} · {sourceLabel}
@@ -404,8 +442,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-400/45 bg-amber-950/60 p-2.5 text-[11px] text-amber-100">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
                   <span>
-                    โดเมน <strong>{authDomainStatus.hostname}</strong> ยังไม่อยู่ใน Authorized domains ของโปรเจกต์{' '}
-                    <strong>{authDomainStatus.projectId}</strong> (อาจเข้าสู่ระบบ Google ไม่สำเร็จจนกว่าจะเพิ่มโดเมนใน Firebase Console)
+                    โดเมน <strong>{authDomainStatus.hostname}</strong> ยังไม่ได้รับอนุญาตให้เข้าสู่ระบบด้วย Google ในขณะนี้ (สามารถเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่านได้ตามปกติ)
                   </span>
                 </div>
               )}
@@ -426,7 +463,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
               <div className="my-3 flex items-center gap-2 text-[11px] text-amber-200/60">
                 <div className="h-px flex-1 bg-amber-300/20" />
-                <span>หรือเข้าสู่ระบบด้วยอีเมลสมาชิก</span>
+                <span>{authTab === 'login' ? 'หรือเข้าสู่ระบบด้วยอีเมล' : 'หรือสมัครด้วยอีเมลและรหัสผ่าน'}</span>
                 <div className="h-px flex-1 bg-amber-300/20" />
               </div>
 
@@ -434,7 +471,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <div className="mb-3 grid grid-cols-2 gap-1.5 rounded-xl bg-black/40 p-1">
                 <button
                   type="button"
-                  onClick={() => setAuthTab('login')}
+                  onClick={() => {
+                    setAuthTab('login');
+                    setLocalAuthError(null);
+                  }}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-bold transition ${
                     authTab === 'login'
                       ? 'border border-amber-300/40 bg-amber-400/20 text-amber-200'
@@ -446,7 +486,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAuthTab('register')}
+                  onClick={() => {
+                    setAuthTab('register');
+                    setLocalAuthError(null);
+                  }}
                   className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-bold transition ${
                     authTab === 'register'
                       ? 'border border-sky-300/40 bg-sky-400/20 text-sky-200'
@@ -459,29 +502,43 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
 
               <form onSubmit={handleSubmitEmailForm} className="space-y-2">
-                {authTab === 'register' && (
+                {authTab === 'register' ? (
+                  <>
+                    <input
+                      type="email"
+                      required
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      placeholder="อีเมล"
+                      autoComplete="email"
+                      className="w-full rounded-lg border border-amber-300/25 bg-black/45 px-3 py-2 text-xs text-amber-50 placeholder-amber-200/40 outline-none focus:border-amber-300/70"
+                    />
+                    <input
+                      type="text"
+                      minLength={2}
+                      value={displayNameInput}
+                      onChange={(e) => setDisplayNameInput(e.target.value)}
+                      autoComplete="nickname"
+                      placeholder={isRegisterGmEmail ? 'ชื่อบัญชี GM (ไม่บังคับ)' : 'ชื่อบัญชี (ไม่บังคับ)'}
+                      maxLength={32}
+                      className={`w-full rounded-lg border px-3 py-2 text-xs outline-none ${
+                        isRegisterGmEmail
+                          ? 'border-red-400/70 bg-red-950/50 font-bold text-red-300 placeholder-red-200/50 focus:border-red-300'
+                          : 'border-amber-300/25 bg-black/45 text-amber-50 placeholder-amber-200/40 focus:border-amber-300/70'
+                      }`}
+                    />
+                  </>
+                ) : (
                   <input
-                    type="text"
-                    value={displayNameInput}
-                    onChange={(e) => setDisplayNameInput(e.target.value)}
-                    placeholder={isRegisterGmEmail ? 'ชื่อตัวละคร GM (แสดงสีแดงพิเศษ)' : 'ชื่อตัวละคร (เช่น อัศวินแสง)'}
-                    maxLength={32}
-                    className={`w-full rounded-lg border px-3 py-2 text-xs outline-none ${
-                      isRegisterGmEmail
-                        ? 'border-red-400/70 bg-red-950/50 font-bold text-red-300 placeholder-red-200/50 focus:border-red-300'
-                        : 'border-amber-300/25 bg-black/45 text-amber-50 placeholder-amber-200/40 focus:border-amber-300/70'
-                    }`}
+                    type="email"
+                    required
+                    value={loginIdentifierInput}
+                    onChange={(e) => setLoginIdentifierInput(e.target.value)}
+                    placeholder="อีเมล"
+                    autoComplete="email"
+                    className="w-full rounded-lg border border-amber-300/25 bg-black/45 px-3 py-2 text-xs text-amber-50 placeholder-amber-200/40 outline-none focus:border-amber-300/70"
                   />
                 )}
-                <input
-                  type="email"
-                  required
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="อีเมล"
-                  autoComplete="email"
-                  className="w-full rounded-lg border border-amber-300/25 bg-black/45 px-3 py-2 text-xs text-amber-50 placeholder-amber-200/40 outline-none focus:border-amber-300/70"
-                />
                 <input
                   type="password"
                   required
@@ -492,6 +549,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   autoComplete={authTab === 'login' ? 'current-password' : 'new-password'}
                   className="w-full rounded-lg border border-amber-300/25 bg-black/45 px-3 py-2 text-xs text-amber-50 placeholder-amber-200/40 outline-none focus:border-amber-300/70"
                 />
+                {authTab === 'register' && (
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmPasswordInput}
+                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                    placeholder="ยืนยันรหัสผ่านอีกครั้ง"
+                    autoComplete="new-password"
+                    className="w-full rounded-lg border border-amber-300/25 bg-black/45 px-3 py-2 text-xs text-amber-50 placeholder-amber-200/40 outline-none focus:border-amber-300/70"
+                  />
+                )}
 
                 {(localAuthError || authError) && (
                   <p className="rounded-lg border border-rose-400/40 bg-rose-950/60 px-2.5 py-1.5 text-[11px] font-medium text-rose-200">
@@ -535,7 +604,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     ไม่สามารถดึงข้อมูลตัวละครของสมาชิกได้
                   </h2>
                   <p className="mt-1 text-xs text-rose-100/85">
-                    {saveErrorMessage || 'การเชื่อมต่อฐานข้อมูล Firebase ขัดข้อง'}
+                    {saveErrorMessage || 'การเชื่อมต่อฐานข้อมูลขัดข้อง'}
                   </p>
                   <p className="mt-1 text-[11px] text-amber-200/75">{user.email}</p>
                 </div>
@@ -547,7 +616,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       className="knight-btn inline-flex items-center gap-2 rounded-xl border border-rose-300/80 bg-gradient-to-b from-rose-500 to-rose-700 px-5 py-2 text-xs font-extrabold text-white shadow hover:brightness-110"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>ดึงข้อมูลจาก Firebase อีกครั้ง</span>
+                      <span>ดึงข้อมูลอีกครั้ง</span>
                     </button>
                   )}
                   <button
@@ -569,7 +638,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     กำลังโหลดข้อมูลสมาชิกโดยอัตโนมัติ...
                   </h2>
                   <p className="mt-1 text-xs text-amber-100/80">
-                    {user.email || 'บัญชีสมาชิก Firebase'}
+                    {user.email || 'บัญชีสมาชิก'}
                   </p>
                   <p className="mt-1 text-[11px] text-sky-200/85">
                     กำลังดึงเลเวล, ค่าพลัง, ไอเทมในกระเป๋า, อุปกรณ์ตีบวก และพิกัดล่าสุด 100%
@@ -646,7 +715,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       </span>
                     </p>
                     <p className="truncate text-[11px] text-amber-200/75">
-                      {user.email || 'บัญชี Firebase'} · {playerSave ? `ดินแดน: ${savedLastMapName}` : 'พร้อมสร้างตัวละครใหม่'}
+                      {user.email || 'บัญชีสมาชิก'} · {playerSave ? `ดินแดน: ${savedLastMapName}` : 'พร้อมสร้างตัวละครใหม่'}
                     </p>
                   </div>
                 </div>
@@ -697,7 +766,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </div>
                     <div>
                       <div className="text-[10.5px] text-amber-200/65">เหรียญทอง</div>
-                      <div className="font-display mt-0.5 text-sm font-bold text-amber-300 tabular-nums sm:text-base">
+                      <div className={`font-display mt-0.5 text-sm font-bold tabular-nums sm:text-base ${getGoldTextColorClass(playerSave.gold, 'text-amber-300')}`}>
                         {playerSave.gold.toLocaleString()}
                       </div>
                     </div>
@@ -730,7 +799,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   {saveStatus === 'error'
                     ? saveErrorMessage || 'ซิงค์เซฟไม่สำเร็จ'
                     : saveStatus === 'saving'
-                      ? 'กำลังซิงค์เซฟขึ้น Firebase...'
+                      ? 'กำลังซิงค์เซฟขึ้นเซิร์ฟเวอร์...'
                       : lastSavedAt
                         ? `โหลดข้อมูลสมาชิกครบ 100% · ${new Date(lastSavedAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}`
                         : 'โหลดข้อมูลสมาชิกครบ 100%'}
@@ -772,7 +841,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     ) : (
                       <CloudUpload className="h-3 w-3 shrink-0" aria-hidden="true" />
                     )}
-                    <span>ซิงค์ 5 แมพขึ้น Firebase</span>
+                    <span>ซิงค์ 5 แมพขึ้นเซิร์ฟเวอร์</span>
                   </button>
                   {publishResult && (
                     <span className="min-w-0 truncate text-right text-emerald-300">{publishResult}</span>

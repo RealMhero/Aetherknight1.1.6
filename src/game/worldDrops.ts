@@ -199,7 +199,7 @@ function getDropVisualSpec(drop: NetworkWorldDrop): {
     return { color: 0x38bdf8, text: `ผลึกอัญมณีเวทมนตร์ x${drop.amount}`, spriteKey: 'mana_shard' };
   }
   if (drop.kind === 'magic_scroll') {
-    return { color: 0xf59e0b, text: `ม้วนคัมภีร์เวทมนตร์ x${drop.amount}`, spriteKey: 'magic_scroll' };
+    return { color: 0xf59e0b, text: `คำภีวาป x${drop.amount}`, spriteKey: 'magic_scroll' };
   }
   if (drop.kind === 'beast_trophy') {
     return { color: 0xfb923c, text: `เขี้ยวอสูร x${drop.amount}`, spriteKey: 'beast_trophy' };
@@ -496,6 +496,43 @@ export class WorldDropManager {
       }
     }
     return bestId;
+  }
+
+  public findNearestDropWithinRadius(
+    anchorX: number,
+    anchorZ: number,
+    radius: number,
+    playerX: number,
+    playerY: number,
+    playerZ: number,
+    ignoredDropUntilMs?: Map<string, number>,
+  ): { id: string; x: number; y: number; z: number; dist: number } | null {
+    const now = performance.now();
+    const maxRadiusSq = radius * radius;
+    let best: { id: string; x: number; y: number; z: number; dist: number } | null = null;
+    let bestPlayerDistSq = Infinity;
+
+    for (const node of this.nodes.values()) {
+      const d = node.drop;
+      if (Math.abs(d.y - playerY) > 3.2) continue;
+      if (now - node.lastPickupAttemptMs < 950) continue;
+      if (ignoredDropUntilMs) {
+        const until = ignoredDropUntilMs.get(d.id);
+        if (until && until > now) continue;
+      }
+      const adx = d.x - anchorX;
+      const adz = d.z - anchorZ;
+      if (adx * adx + adz * adz > maxRadiusSq) continue;
+
+      const pdx = d.x - playerX;
+      const pdz = d.z - playerZ;
+      const pDistSq = pdx * pdx + pdz * pdz;
+      if (pDistSq < bestPlayerDistSq) {
+        bestPlayerDistSq = pDistSq;
+        best = { id: d.id, x: d.x, y: d.y, z: d.z, dist: Math.sqrt(pDistSq) };
+      }
+    }
+    return best;
   }
 
   public update(

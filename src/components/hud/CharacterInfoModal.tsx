@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { getGoldTextColorClass } from '../../shared/gold';
 import {
   Award,
   Compass,
@@ -28,7 +29,7 @@ import {
   formatSpecialOptionTh,
   GEAR_PIECE_ORDER,
   getActiveWeaponUpgradeTier,
-  getArmorSetButterflyTier,
+  getArmorSetUpgradeLevel,
   getEquippedGearInstance,
   getXpRequiredForLevel,
   makeSpecialOptionKey,
@@ -148,7 +149,7 @@ const LEVEL_MILESTONES: ReadonlyArray<{
   { level: 30, title: 'ปลดล็อกชุด Set Lv.30', detail: 'ชุดขุนพลปีกแสง +440 HP · ATK x1.38 · +42 DEF' },
   { level: 40, title: 'ปลดล็อกชุด Set Lv.40', detail: 'ชุดมหาอัศวินสวรรค์ +660 HP · ATK x1.54 · +62 DEF' },
   { level: 50, title: 'ปลดล็อกชุด Set Lv.50', detail: 'ชุดเทพเซราฟิมนิรันดร์ +950 HP · ATK x1.74 · +88 DEF' },
-  { level: 70, title: 'จุดสูงสุดแห่งอัศวิน (Lv.70 MAX)', detail: 'ปลดล็อกขีดจำกัดระดับสูงสุดของโลกเอเธอร์' },
+  { level: 100, title: 'จุดสูงสุดแห่งอัศวิน (Lv.100 MAX)', detail: 'ปลดล็อกขีดจำกัดระดับสูงสุดของโลกเอเธอร์' },
 ];
 
 export interface CharacterInfoModalProps {
@@ -312,6 +313,8 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
         bonusHp: Math.max(0, current.maxHp - baseNormal.maxHp),
         bonusAtk: Math.max(0, current.atk - baseNormal.atk),
         bonusDef: Math.max(0, current.def - baseNormal.def),
+        bonusAccuracy: Math.max(0, current.accuracy - baseNormal.accuracy),
+        bonusDodge: Math.max(0, current.dodge - baseNormal.dodge),
         bonusCritPct: Math.max(0, (current.critChance - baseNormal.critChance) * 100),
       };
     }, [
@@ -383,8 +386,20 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
       () => classGearOrder.filter((slot) => equippedGear[slot] !== 'none').length,
       [classGearOrder, equippedGear],
     );
-    const weaponAuraTier = getActiveWeaponUpgradeTier(weaponMode, equippedGear, inventory.gearUpgradeLevels);
-    const butterflyTier = getArmorSetButterflyTier(armorEquipped, equippedGear, inventory.gearUpgradeLevels);
+    const weaponAuraTier = getActiveWeaponUpgradeTier(
+      weaponMode,
+      equippedGear,
+      inventory.gearUpgradeLevels,
+      inventory.gearItems,
+      inventory.equippedGearIds,
+    );
+    const armorSetUpgradeLevel = getArmorSetUpgradeLevel(
+      armorEquipped,
+      equippedGear,
+      inventory.gearUpgradeLevels,
+      inventory.gearItems,
+      inventory.equippedGearIds,
+    );
 
     const hpPct = playerMaxHp > 0 ? Math.min(100, Math.max(0, (playerHp / playerMaxHp) * 100)) : 0;
 
@@ -627,7 +642,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                         </div>
                         <div className="flex justify-between gap-2 border-b border-amber-500/10 pb-1">
                           <span className="text-amber-200/70">ทองคำในกระเป๋า</span>
-                          <span className="font-extrabold text-amber-300">
+                          <span className={`font-extrabold tabular-nums ${getGoldTextColorClass(inventory.gold, 'text-amber-300')}`}>
                             {inventory.gold.toLocaleString()} Gold
                           </span>
                         </div>
@@ -726,17 +741,17 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                         </strong>
                       </span>
                       <span className="text-amber-200">
-                        ผีเสื้อชุดเกราะ:{' '}
+                        เอฟเฟคชุดเกราะ:{' '}
                         <strong>
-                          {butterflyTier >= 15
-                            ? '+15 ผีเสื้อใหญ่ ออร่าขาวผสมส้ม'
-                            : butterflyTier >= 13
-                              ? '+13 ผีเสื้อแสงสีส้ม'
-                              : butterflyTier >= 8
-                                ? '+8 ผีเสื้อกลาง แสงกระพริบขาว'
-                                : butterflyTier >= 6
-                                  ? '+6 ผีเสื้อเล็กบนไหล่'
-                                  : 'ใส่เกราะครบ 4 ชิ้น +6 ขึ้นไป'}
+                          {armorSetUpgradeLevel >= 15
+                            ? '+15 ผิวเงาระยิบระยับ + ออร่าไอแสงตามสีชุด'
+                            : armorSetUpgradeLevel >= 7
+                              ? `+${armorSetUpgradeLevel} ผิวเงาเปล่งประกายระยิบระยับ`
+                              : armorSetUpgradeLevel >= 6
+                                ? '+6 ผิวเกราะเงางามตามโมเดล'
+                                : armorSetUpgradeLevel >= 1
+                                  ? `+${armorSetUpgradeLevel} ผิวเกราะด้านเรียบ`
+                                  : 'ใส่เกราะครบ 4 ชิ้น +1 ขึ้นไป'}
                         </strong>
                       </span>
                     </div>
@@ -758,7 +773,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                     </div>
                     <div className="rounded-lg border border-amber-500/25 bg-stone-950/75 px-2.5 py-2 text-center">
                       <div className="text-[10px] font-bold text-amber-200/75">เหรียญทองในกระเป๋า</div>
-                      <div className="font-display mt-0.5 text-base font-extrabold text-sky-300 tabular-nums">
+                      <div className={`font-display mt-0.5 text-sm font-extrabold tabular-nums sm:text-base ${getGoldTextColorClass(inventory.gold, 'text-sky-300')}`}>
                         {inventory.gold.toLocaleString()}
                       </div>
                     </div>
@@ -818,7 +833,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                           {
                             key: 'agi' as StatKey,
                             label: 'AGI (ความคล่องตัว)',
-                            effect: 'เพิ่ม CRIT, ATK & DEF สมดุล',
+                            effect: 'เพิ่ม CRIT, แม่นยำ, หลบหลีก & ATK',
                             color: 'text-emerald-300',
                             effTotal: statBreakdown.current.effectiveAgi,
                           },
@@ -1007,6 +1022,36 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                       </div>
 
                       <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-lime-200">ความแม่นยำ (ACC)</span>
+                        <span className="col-span-3 text-right font-extrabold text-lime-200">
+                          {statBreakdown.current.accuracy.toLocaleString()}
+                        </span>
+                        <span className="col-span-3 text-right text-[10px] text-lime-300/90">
+                          {statBreakdown.baseNormal.accuracy.toLocaleString()} + {statBreakdown.bonusAccuracy.toLocaleString()}
+                        </span>
+                        <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
+                          {isMaxLevel
+                            ? 'MAX'
+                            : `+${Math.max(0, statBreakdown.nextLv.accuracy - statBreakdown.current.accuracy)}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-teal-200">หลบหลีก (DODGE)</span>
+                        <span className="col-span-3 text-right font-extrabold text-teal-200">
+                          {statBreakdown.current.dodge.toLocaleString()}
+                        </span>
+                        <span className="col-span-3 text-right text-[10px] text-teal-300/90">
+                          {statBreakdown.baseNormal.dodge.toLocaleString()} + {statBreakdown.bonusDodge.toLocaleString()}
+                        </span>
+                        <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
+                          {isMaxLevel
+                            ? 'MAX'
+                            : `+${Math.max(0, statBreakdown.nextLv.dodge - statBreakdown.current.dodge)}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
                         <span className="col-span-4 font-bold text-amber-200">อัตราคริติคอล</span>
                         <span className="col-span-3 text-right font-extrabold text-amber-200">
                           {(statBreakdown.current.critChance * 100).toFixed(1)}%
@@ -1154,43 +1199,100 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                       </span>
                     </div>
 
-                    {/* Main Skills (Normal Form — 9 skills) */}
-                    <div>
-                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
-                        <Swords className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-                        <span>สกิลหลัก (Main Skills — 9 สกิล)</span>
-                      </div>
-                      <div className="grid gap-1.5 sm:grid-cols-2">
-                        {getSkillsForClassAndForm(characterClass, 'normal').map((sk) => {
-                          const learned = learnedSkills.includes(sk.id);
-                          return (
-                            <div
-                              key={sk.id}
-                              className={`flex items-start gap-2 rounded-md border p-1.5 ${
-                                learned
-                                  ? 'border-amber-500/25 bg-stone-900/80'
-                                  : 'border-stone-700/60 bg-stone-950/60 opacity-65'
-                              }`}
-                            >
-                              <div className="h-10 w-10 shrink-0 overflow-hidden rounded border border-amber-400/45 bg-stone-950">
-                                <SkillIconBadge icon={sk.icon} alt={sk.nameTh} className="h-full w-full" />
+                    {/* Main Skills (Normal Form — Combat + Class Support Buffs) */}
+                    {(() => {
+                      const normalSkills = getSkillsForClassAndForm(characterClass, 'normal');
+                      const combatSkills = normalSkills.filter((sk) => !sk.isBuff);
+                      const buffSkills = normalSkills.filter((sk) => sk.isBuff);
+                      return (
+                        <>
+                          <div>
+                            <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
+                              <Swords className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                              <span>สกิลหลัก (Main Skills — {combatSkills.length} สกิล)</span>
+                            </div>
+                            <div className="grid gap-1.5 sm:grid-cols-2">
+                              {combatSkills.map((sk) => {
+                                const learned = learnedSkills.includes(sk.id);
+                                return (
+                                  <div
+                                    key={sk.id}
+                                    className={`flex items-start gap-2 rounded-md border p-1.5 ${
+                                      learned
+                                        ? 'border-amber-500/25 bg-stone-900/80'
+                                        : 'border-stone-700/60 bg-stone-950/60 opacity-65'
+                                    }`}
+                                  >
+                                    <div className="h-10 w-10 shrink-0 overflow-hidden rounded border border-amber-400/45 bg-stone-950">
+                                      <SkillIconBadge icon={sk.icon} alt={sk.nameTh} className="h-full w-full" />
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="truncate text-[11px] font-extrabold text-amber-200">
+                                          [{sk.slotIndex + 1}] {sk.nameTh}
+                                        </span>
+                                        <span className="shrink-0 text-[9px] font-bold text-sky-300">
+                                          {learned ? 'พร้อมใช้' : `Lv.${sk.level}`}
+                                        </span>
+                                      </div>
+                                      <div className="mt-0.5 text-[10px] leading-snug text-amber-100/75">{sk.descTh}</div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {buffSkills.length > 0 && (
+                            <div>
+                              <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-emerald-200">
+                                <Sparkles className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                                <span>สกิลบัพประจำอาชีพ (Lv.5 & Lv.45 — {buffSkills.length} สกิล)</span>
                               </div>
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="truncate text-[11px] font-extrabold text-amber-200">
-                                    [{sk.slotIndex + 1}] {sk.nameTh}
-                                  </span>
-                                  <span className="shrink-0 text-[9px] font-bold text-sky-300">
-                                    {learned ? 'พร้อมใช้' : `Lv.${sk.level}`}
-                                  </span>
-                                </div>
-                                <div className="mt-0.5 text-[10px] leading-snug text-amber-100/75">{sk.descTh}</div>
+                              <div className="grid gap-1.5 sm:grid-cols-2">
+                                {buffSkills.map((sk) => {
+                                  const learned = learnedSkills.includes(sk.id);
+                                  const accentCls =
+                                    sk.classId === 'elf'
+                                      ? 'border-emerald-400/45 bg-emerald-950/25'
+                                      : sk.classId === 'mage'
+                                        ? 'border-purple-400/45 bg-purple-950/25'
+                                        : sk.classId === 'assassin'
+                                          ? 'border-rose-400/45 bg-rose-950/25'
+                                          : 'border-amber-400/45 bg-amber-950/25';
+                                  return (
+                                    <div
+                                      key={sk.id}
+                                      className={`flex items-start gap-2 rounded-md border p-1.5 ${
+                                        learned ? accentCls : 'border-stone-700/60 bg-stone-950/60 opacity-65'
+                                      }`}
+                                    >
+                                      <div className="h-10 w-10 shrink-0 overflow-hidden rounded border border-amber-400/50 bg-stone-950">
+                                        <SkillIconBadge icon={sk.icon} alt={sk.nameTh} className="h-full w-full" />
+                                      </div>
+                                      <div className="min-w-0 flex-1">
+                                        <div className="flex items-center justify-between gap-1">
+                                          <span className="truncate text-[11px] font-extrabold text-amber-200">
+                                            [Lv.{sk.level}] {sk.nameTh}
+                                          </span>
+                                          <span className="shrink-0 text-[9px] font-bold text-emerald-300">
+                                            {learned ? 'พร้อมใช้' : `Lv.${sk.level}`}
+                                          </span>
+                                        </div>
+                                        <div className="mt-0.5 text-[9.5px] font-semibold text-amber-300/80">
+                                          BUFF · นาน {Math.round((sk.buffDurationSec ?? 0) / 60)} นาที · CD {sk.cooldown}s
+                                        </div>
+                                        <div className="mt-0.5 text-[10px] leading-snug text-amber-100/75">{sk.descTh}</div>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
                               </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                          )}
+                        </>
+                      );
+                    })()}
 
                     {/* Transformation Skills (Seraph Form — 4 skills) */}
                     <div>

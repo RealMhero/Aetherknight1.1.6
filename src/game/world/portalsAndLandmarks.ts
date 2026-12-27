@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { LandmarkDef, PortalDef, WorldMapData } from '../mapData';
 import { createBannerNameplateTexture } from '../nameplateRenderer';
-import { groundHeightAt, VILLAGE_PATH_SEGMENTS } from '../terrain';
+import { groundHeightAt, loadTerrainTileTexture, VILLAGE_PATH_SEGMENTS } from '../terrain';
 import type { ProceduralTexturePack } from '../textures';
 import {
   getCachedMapfaloGlbAsset,
@@ -9,6 +9,7 @@ import {
   onMapfaloGlbReady,
   preloadMapfaloGlbModel,
 } from './pharaohModels';
+import { buildStaminaVillageLayout, type StaminaVillageController } from './staminaVillageLayout';
 import { createTorchClusterController, type TorchClusterController } from './torchEffect';
 import type {
   MiningOreRuntime,
@@ -276,29 +277,85 @@ export function buildPortalsAndLandmarks(
     }),
   );
 
+  const cliffRockTile = loadTerrainTileTexture('cave_rock.jpg', 1, 1);
+  const attachTriplanarRockShader = (
+    mat: THREE.MeshStandardMaterial,
+    cacheKey: string,
+    tintMult: number,
+  ) => {
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRockCliffTex = { value: cliffRockTile };
+      shader.uniforms.uRockTintMult = { value: tintMult };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vRockWorldPos;
+          varying vec3 vRockWorldNormal;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vRockWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          vRockWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`,
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform sampler2D uRockCliffTex;
+          uniform float uRockTintMult;
+          varying vec3 vRockWorldPos;
+          varying vec3 vRockWorldNormal;
+          vec3 sampleCaveRockTriplanar(sampler2D tex, vec3 wp, vec3 nrm, float scale) {
+            vec3 w = abs(normalize(nrm));
+            w = pow(w, vec3(4.0));
+            w /= max(w.x + w.y + w.z, 0.0001);
+            vec3 cx = texture2D(tex, wp.zy * scale).rgb;
+            vec3 cy = texture2D(tex, wp.xz * scale).rgb;
+            vec3 cz = texture2D(tex, wp.xy * scale).rgb;
+            return cx * w.x + cy * w.y + cz * w.z;
+          }`,
+        )
+        .replace(
+          '#include <map_fragment>',
+          `vec3 rNrm = normalize(vRockWorldNormal);
+          vec3 rotWp = vec3(vRockWorldPos.x * 0.866 - vRockWorldPos.z * 0.5, vRockWorldPos.y, vRockWorldPos.x * 0.5 + vRockWorldPos.z * 0.866);
+          vec3 rockA = sampleCaveRockTriplanar(uRockCliffTex, vRockWorldPos, rNrm, 0.042);
+          vec3 rockB = sampleCaveRockTriplanar(uRockCliffTex, rotWp, rNrm, 0.095);
+          vec3 rockCol = mix(rockA, rockB, 0.44);
+          float strata = 0.84 + 0.16 * sin(vRockWorldPos.y * 0.34 + vRockWorldPos.x * 0.06);
+          diffuseColor.rgb *= rockCol * strata * uRockTintMult;`,
+        );
+    };
+  };
+
   const darkRockMat = track(
     new THREE.MeshStandardMaterial({
-      map: textures.stoneRockColor,
+      map: cliffRockTile,
       bumpMap: textures.stoneRockBump,
       bumpScale: 0.64,
       roughnessMap: textures.stoneRockRoughness,
-      color: 0x4a3d42,
+      color: 0x6b5d62,
       roughness: 0.92,
       metalness: 0.06,
     }),
   );
+  attachTriplanarRockShader(darkRockMat, 'cave-dark-rock-triplanar-v1', 1.35);
 
   const mountainCliffMat = track(
     new THREE.MeshStandardMaterial({
-      map: textures.stoneRockColor,
+      map: cliffRockTile,
       bumpMap: textures.stoneRockBump,
       bumpScale: 0.68,
       roughnessMap: textures.stoneRockRoughness,
-      color: 0x5d565b,
+      color: 0x908986,
       roughness: 0.93,
       metalness: 0.04,
     }),
   );
+  attachTriplanarRockShader(mountainCliffMat, 'cave-mtn-cliff-triplanar-v1', 1.25);
 
   const ironMat = track(
     new THREE.MeshStandardMaterial({
@@ -332,8 +389,35 @@ export function buildPortalsAndLandmarks(
   const miningOres: MiningOreRuntime[] = [];
   const sightEntries: SightCullEntry[] = [];
   const torchCluster = createTorchClusterController();
+  let staminaVillage: StaminaVillageController | null = null;
+  if (biome === 'village') {
+    staminaVillage = buildStaminaVillageLayout(
+      scene,
+      textures,
+      colliders,
+      platforms,
+      miningOres,
+      torchCluster,
+      {
+        stoneMat,
+        woodMat,
+        timberMat,
+        plasterMat,
+        roofMat,
+        slateMat,
+        windowGlowMat,
+        darkRockMat,
+        mountainCliffMat,
+        ironMat,
+        lanternGlowMat,
+        coalEmberMat,
+      },
+      track,
+    );
+  }
 
   for (const lm of mapData.landmarks) {
+    if (biome === 'village' && lm.kind === 'village_crystal_mine') continue;
     buildSingleLandmark(
       scene,
       textures,
@@ -363,65 +447,46 @@ export function buildPortalsAndLandmarks(
     );
   }
 
-  // Grounded Biome Standing Torches (Medieval Village, Heaven Forest, Demon Cave, Ghost Wasteland)
+  // Grounded Biome Standing Torches (Slim medieval iron-and-oak lanterns in Village; stone braziers elsewhere)
   const biomeTorchCoords: Array<[number, number, number]> =
     biome === 'village'
       ? [
-          [-6.4, -6.4, 0.95],
-          [6.4, -6.4, 0.95],
-          [-6.4, 6.4, 0.95],
-          [6.4, 6.4, 0.95],
-          [-4.4, -14.0, 0.92],
-          [4.4, -14.0, 0.92],
-          [-4.4, -24.5, 0.95],
-          [4.4, -24.5, 0.95],
-          [-4.6, 20.0, 0.92],
-          [4.6, 20.0, 0.92],
-          [-4.4, 38.0, 0.92],
-          [4.4, 38.0, 0.92],
+          [-4.2, 63.5, 0.76],
+          [4.2, 63.5, 0.76],
+          [-14.5, -10.8, 0.72],
+          [16.2, -8.5, 0.72],
         ]
       : biome === 'heaven_forest'
         ? [
-            [-4.8, -28.0, 0.98],
-            [4.8, -28.0, 0.98],
-            [-6.4, -34.0, 1.0],
-            [6.4, -34.0, 1.0],
-            [-4.4, 38.0, 0.95],
-            [4.4, 38.0, 0.95],
-            [-24.0, -32.0, 0.92],
-            [24.0, -32.0, 0.92],
+            [-7.4, 162.5, 1.05],
+            [7.4, 162.5, 1.05],
+            [-8.4, 52.0, 1.0],
+            [8.4, 52.0, 1.0],
+            [-8.2, -139.0, 1.08],
+            [8.2, -139.0, 1.08],
           ]
         : biome === 'demon_cave'
           ? [
-              [-4.4, 32.0, 1.0],
-              [4.4, 32.0, 1.0],
-              [-6.5, 16.0, 1.02],
-              [6.5, 16.0, 1.02],
-              [-6.5, -6.0, 1.02],
-              [6.5, -6.0, 1.02],
-              [-6.8, -26.0, 1.1],
-              [6.8, -26.0, 1.1],
-              [-6.8, -38.0, 1.1],
-              [6.8, -38.0, 1.1],
+              [-4.4, 56.0, 1.0],
+              [4.4, 56.0, 1.0],
+              [-6.8, -55.0, 1.1],
+              [6.8, -55.0, 1.1],
             ]
           : biome === 'ghost_wasteland'
             ? [
-                [-4.4, 32.0, 0.96],
-                [4.4, 32.0, 0.96],
-                [-5.8, 18.0, 0.96],
-                [5.8, 18.0, 0.96],
-                [-5.8, -10.0, 0.96],
-                [5.8, -10.0, 0.96],
+                [-4.4, 78.0, 0.96],
+                [4.4, 78.0, 0.96],
                 [-6.4, -28.0, 1.02],
                 [6.4, -28.0, 1.02],
               ]
             : [];
 
   if (biomeTorchCoords.length > 0) {
-    const plinthGeo = track(new THREE.CylinderGeometry(0.46, 0.58, 0.9, 6));
-    const standPostGeo = track(new THREE.CylinderGeometry(0.2, 0.32, 2.35, 6));
-    const standBowlGeo = track(new THREE.CylinderGeometry(0.46, 0.22, 0.36, 8));
-    const standCoalGeo = track(new THREE.CylinderGeometry(0.35, 0.28, 0.12, 8));
+    const isVillageSlim = biome === 'village';
+    const plinthGeo = track(new THREE.CylinderGeometry(isVillageSlim ? 0.28 : 0.46, isVillageSlim ? 0.36 : 0.58, isVillageSlim ? 0.52 : 0.9, 6));
+    const standPostGeo = track(new THREE.CylinderGeometry(isVillageSlim ? 0.08 : 0.2, isVillageSlim ? 0.13 : 0.32, isVillageSlim ? 2.5 : 2.35, 6));
+    const standBowlGeo = track(new THREE.CylinderGeometry(isVillageSlim ? 0.28 : 0.46, isVillageSlim ? 0.14 : 0.22, 0.32, 8));
+    const standCoalGeo = track(new THREE.CylinderGeometry(isVillageSlim ? 0.2 : 0.35, isVillageSlim ? 0.16 : 0.28, 0.12, 8));
     const torchRoot = new THREE.Group();
     scene.add(torchRoot);
     track({
@@ -438,12 +503,12 @@ export function buildPortalsAndLandmarks(
       tg.scale.setScalar(sc);
 
       const plinth = new THREE.Mesh(plinthGeo, biome === 'demon_cave' ? darkRockMat : stoneMat);
-      plinth.position.y = 0.05;
+      plinth.position.y = isVillageSlim ? 0.22 : 0.05;
       plinth.receiveShadow = true;
 
       const post = new THREE.Mesh(
         standPostGeo,
-        biome === 'village' ? timberMat : biome === 'demon_cave' ? darkRockMat : stoneMat,
+        biome === 'village' ? ironMat : biome === 'demon_cave' ? darkRockMat : stoneMat,
       );
       post.position.y = 1.32;
       post.castShadow = true;
@@ -457,15 +522,15 @@ export function buildPortalsAndLandmarks(
 
       tg.add(plinth, post, bowl, coal);
       torchRoot.add(tg);
-      colliders.push({ x: tx, z: tz, radius: 0.48 * sc });
+      colliders.push({ x: tx, z: tz, radius: (isVillageSlim ? 0.34 : 0.48) * sc });
 
       torchCluster.addSite({
         x: tx,
         y: ty + 2.74 * sc,
         z: tz,
-        scale: 1.02 * sc,
-        range: biome === 'demon_cave' ? 20 : 17,
-        baseIntensity: biome === 'demon_cave' ? 14 : 11,
+        scale: (isVillageSlim ? 0.78 : 1.02) * sc,
+        range: biome === 'demon_cave' ? 28 : 16,
+        baseIntensity: biome === 'demon_cave' ? 20 : 10,
       });
     }
   }
@@ -477,9 +542,11 @@ export function buildPortalsAndLandmarks(
   if (biome === 'demon_cave') {
     const caveCeilingMat = track(
       new THREE.MeshStandardMaterial({
-        map: textures.stoneRockColor,
-        color: 0x1e1318,
-        roughness: 0.95,
+        map: loadTerrainTileTexture('cave_rock.jpg', 10, 6),
+        bumpMap: textures.stoneRockBump,
+        bumpScale: 0.45,
+        color: 0x523741,
+        roughness: 0.92,
         side: THREE.BackSide,
       }),
     );
@@ -512,7 +579,7 @@ export function buildPortalsAndLandmarks(
   });
   torchCluster.finalize(torchVfxGroup, textures, track, {
     enablePointLights: true,
-    maxPointLights: biome === 'demon_cave' || biome === 'ghost_wasteland' ? 7 : 5,
+    maxPointLights: biome === 'demon_cave' || biome === 'ghost_wasteland' ? 3 : 2,
   });
 
   return {
@@ -520,6 +587,9 @@ export function buildPortalsAndLandmarks(
     miningOres,
     update: (dt: number, sceneryClock: number, playerPos?: THREE.Vector3, freezeScenery = false) => {
       torchCluster.update(sceneryClock, freezeScenery, playerPos);
+      if (staminaVillage) {
+        staminaVillage.update(dt, sceneryClock, freezeScenery);
+      }
       const hasPlayer = Boolean(playerPos);
       const px = playerPos?.x ?? 0;
       const pz = playerPos?.z ?? 0;
@@ -713,11 +783,13 @@ function buildSingleLandmark(
   const cullRadius =
     lm.kind === 'pharaoh_entrance'
       ? 125
-      : lm.kind === 'corner_cave'
-        ? 96
-        : lm.kind === 'village_house' || lm.kind === 'village_fountain' || lm.kind === 'corner_graveyard'
-          ? 68
-          : 58;
+      : lm.kind === 'corner_cave' || lm.kind === 'ice_valley_entrance'
+        ? biome === 'heaven_forest' ? 280 : 96
+        : lm.kind === 'corner_graveyard'
+          ? biome === 'heaven_forest' ? 250 : 68
+          : lm.kind === 'village_house' || lm.kind === 'village_fountain'
+            ? 68
+            : 58;
   const sightEntry: SightCullEntry = {
     group: g,
     x: lm.x,
@@ -991,12 +1063,12 @@ function buildSingleLandmark(
     basinWall.position.y = 0.42;
     basinWall.receiveShadow = true;
 
-    const rimTorus = new THREE.Mesh(track(new THREE.TorusGeometry(4.56, 0.2, 10, 24)), mats.stoneMat);
+    const rimTorus = new THREE.Mesh(track(new THREE.TorusGeometry(4.56, 0.2, 8, 18)), mats.stoneMat);
     rimTorus.rotation.x = Math.PI / 2;
     rimTorus.position.y = 0.74;
     rimTorus.receiveShadow = true;
 
-    const goldBaseTrim = new THREE.Mesh(track(new THREE.TorusGeometry(4.82, 0.07, 8, 24)), goldMat);
+    const goldBaseTrim = new THREE.Mesh(track(new THREE.TorusGeometry(4.82, 0.07, 6, 18)), goldMat);
     goldBaseTrim.rotation.x = Math.PI / 2;
     goldBaseTrim.position.y = 0.36;
 
@@ -1011,15 +1083,15 @@ function buildSingleLandmark(
       g.add(post);
 
       if (i % 2 === 0) {
-        const cap = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.2, 0)), crystalMat);
-        cap.scale.set(0.85, 1.35, 0.85);
-        cap.position.set(px, 1.52, pz);
+        const cap = new THREE.Mesh(track(new THREE.SphereGeometry(0.16, 8, 6)), crystalMat);
+        cap.scale.set(0.95, 1.25, 0.95);
+        cap.position.set(px, 1.46, pz);
         g.add(cap);
       }
     }
 
     // 2. Animated Shimmering Mana Pool & Concentric Expanding Ripple
-    const waterMesh = new THREE.Mesh(track(new THREE.CylinderGeometry(4.36, 4.36, 0.14, 24)), waterMat);
+    const waterMesh = new THREE.Mesh(track(new THREE.CylinderGeometry(4.36, 4.36, 0.14, 16)), waterMat);
     waterMesh.position.y = 0.64;
 
     const rippleMat = track(
@@ -1032,7 +1104,7 @@ function buildSingleLandmark(
         depthWrite: false,
       }),
     );
-    const rippleRing = new THREE.Mesh(track(new THREE.RingGeometry(0.92, 1.24, 32)), rippleMat);
+    const rippleRing = new THREE.Mesh(track(new THREE.RingGeometry(0.92, 1.24, 20)), rippleMat);
     rippleRing.rotation.x = -Math.PI / 2;
     rippleRing.position.y = 0.72;
 
@@ -1049,45 +1121,35 @@ function buildSingleLandmark(
       [1.36, 1.06],
       [2.56, 0.84],
     ] as const) {
-      const collar = new THREE.Mesh(track(new THREE.TorusGeometry(cr, 0.065, 8, 24)), goldMat);
+      const collar = new THREE.Mesh(track(new THREE.TorusGeometry(cr, 0.065, 6, 16)), goldMat);
       collar.rotation.x = Math.PI / 2;
       collar.position.y = cy;
       g.add(collar);
-    }
-
-    // 4 Buttress crystal fins flanking the pedestal
-    for (let i = 0; i < 4; i++) {
-      const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const fin = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.36, 0)), crystalMat);
-      fin.scale.set(0.55, 1.95, 0.55);
-      fin.position.set(Math.cos(ang) * 1.12, 1.62, Math.sin(ang) * 1.12);
-      fin.rotation.set(Math.sin(ang) * 0.25, 0, -Math.cos(ang) * 0.25);
-      g.add(fin);
     }
 
     const upperChalice = new THREE.Mesh(track(new THREE.CylinderGeometry(1.92, 0.82, 0.56, 8)), mats.stoneMat);
     upperChalice.position.y = 3.04;
     upperChalice.castShadow = true;
 
-    const upperPool = new THREE.Mesh(track(new THREE.CircleGeometry(1.68, 24)), waterMat);
+    const upperPool = new THREE.Mesh(track(new THREE.CircleGeometry(1.68, 16)), waterMat);
     upperPool.rotation.x = -Math.PI / 2;
     upperPool.position.y = 3.33;
 
-    const upperRim = new THREE.Mesh(track(new THREE.TorusGeometry(1.88, 0.06, 8, 24)), goldMat);
+    const upperRim = new THREE.Mesh(track(new THREE.TorusGeometry(1.88, 0.06, 6, 16)), goldMat);
     upperRim.rotation.x = Math.PI / 2;
     upperRim.position.y = 3.32;
 
-    // 4. Hovering Royal Aether Crystal Spire + Inner Glow Core + Dual Celestial Halo Rings
-    const mainCrystal = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.88, 0)), crystalMat);
-    mainCrystal.scale.set(0.84, 1.72, 0.84);
+    // 4. Hovering Royal Aether Sanctuary Orb + Inner Glow Core + Dual Celestial Halo Rings
+    const mainCrystal = new THREE.Mesh(track(new THREE.SphereGeometry(0.75, 10, 8)), crystalMat);
+    mainCrystal.scale.set(0.85, 1.5, 0.85);
     mainCrystal.position.y = 5.45;
     mainCrystal.castShadow = true;
 
-    const innerCore = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.42, 0)), coreMat);
-    innerCore.scale.set(0.75, 1.45, 0.75);
+    const innerCore = new THREE.Mesh(track(new THREE.SphereGeometry(0.36, 8, 6)), coreMat);
+    innerCore.scale.set(0.85, 1.35, 0.85);
     innerCore.position.y = 5.45;
 
-    const goldHalo = new THREE.Mesh(track(new THREE.TorusGeometry(1.48, 0.055, 8, 36)), goldMat);
+    const goldHalo = new THREE.Mesh(track(new THREE.TorusGeometry(1.48, 0.055, 6, 22)), goldMat);
     goldHalo.position.y = 5.45;
 
     const cyanHaloMat = track(
@@ -1099,19 +1161,10 @@ function buildSingleLandmark(
         depthWrite: false,
       }),
     );
-    const cyanHalo = new THREE.Mesh(track(new THREE.TorusGeometry(2.02, 0.045, 8, 40)), cyanHaloMat);
+    const cyanHalo = new THREE.Mesh(track(new THREE.TorusGeometry(2.02, 0.045, 6, 24)), cyanHaloMat);
     cyanHalo.position.y = 5.45;
 
-    // 5. 4 Orbiting Miniature Mana Crystals
     const satellites: THREE.Mesh[] = [];
-    for (let s = 0; s < 4; s++) {
-      const sat = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.3, 0)), crystalMat);
-      sat.scale.set(0.68, 1.45, 0.68);
-      const ang = (s / 4) * Math.PI * 2;
-      sat.position.set(Math.cos(ang) * 2.35, 3.72, Math.sin(ang) * 2.35);
-      g.add(sat);
-      satellites.push(sat);
-    }
 
     // 6. Rising Luminous Aether Particles
     const particleCount = 20;
@@ -1215,87 +1268,225 @@ function buildSingleLandmark(
       { x: 8.8, y: 1.6, z: 2.2, sx: 4.2, sy: 4.8, sz: 4.6, ry: -1.1, colRad: 3.2 },
     ];
 
-    const cragGeo = track(new THREE.DodecahedronGeometry(1.0, 1));
-    for (let i = 0; i < cliffCrags.length; i++) {
-      const c = cliffCrags[i];
-      const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, c.x, c.z);
-      const localTerrainOffset = groundHeightAt(wx, wz, biome) - gy;
-      const mesh = new THREE.Mesh(cragGeo, i < 5 ? mats.mountainCliffMat : mats.darkRockMat);
-      mesh.position.set(c.x, c.y + localTerrainOffset * 0.35, c.z);
-      mesh.scale.set(c.sx, c.sy, c.sz);
-      mesh.rotation.set(0.08, c.ry, 0.05);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      g.add(mesh);
-      if (c.colRad > 0) {
-        colliders.push({ x: wx, z: wz, radius: c.colRad });
+    const cragGeo = track(new THREE.IcosahedronGeometry(1.0, 1));
+    const cragPos = cragGeo.attributes.position;
+    for (let i = 0; i < cragPos.count; i++) {
+      const vx = cragPos.getX(i);
+      const vy = cragPos.getY(i);
+      const vz = cragPos.getZ(i);
+      const w = 0.88 + Math.sin(vx * 3.4 + vz * 2.9) * 0.16 + Math.cos(vy * 3.7) * 0.1;
+      cragPos.setXYZ(i, vx * w, vy * (0.9 + w * 0.12), vz * w);
+    }
+    cragGeo.computeVertexNormals();
+    // Helper: fractured stratified cliff boulder geometry (angular, asymmetrical granite facets)
+    const buildFracturedCragGeo = (seedOffset: number, strataStep: number) => {
+      const geo = track(new THREE.IcosahedronGeometry(1.0, 2));
+      const pos = geo.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        let vx = pos.getX(i);
+        let vy = pos.getY(i);
+        let vz = pos.getZ(i);
+        const angle = Math.atan2(vz, vx);
+        const facet =
+          0.84 +
+          Math.sin(vx * 3.2 + vz * 2.7 + seedOffset) * 0.19 +
+          Math.cos(vy * 3.9 - seedOffset * 0.7) * 0.14 +
+          Math.sin(angle * 5.0 + seedOffset * 1.3) * 0.08;
+        // Subtle rocky cleavage steps & natural granite flattening
+        const strataQuant = Math.round(vy * strataStep) / strataStep;
+        vy = THREE.MathUtils.lerp(vy, strataQuant, 0.24);
+        vx *= facet;
+        vz *= facet;
+        // Shear top slightly backward for jagged overhang look
+        vz -= vy * 0.11;
+        pos.setXYZ(i, vx, vy * (0.9 + facet * 0.12), vz);
       }
+      geo.computeVertexNormals();
+      return geo;
+    };
+
+    const cragGeoA = buildFracturedCragGeo(0.4, 4.0);
+    const cragGeoB = buildFracturedCragGeo(2.1, 3.5);
+    const cragGeoC = buildFracturedCragGeo(4.3, 5.0);
+
+    if (biome === 'heaven_forest') {
+      // Organic fractured mountain rock cliff crags flanking & arching jaggedly over the cave mouth
+      const rockFormations: ReadonlyArray<{
+        x: number;
+        y: number;
+        z: number;
+        sx: number;
+        sy: number;
+        sz: number;
+        rx: number;
+        ry: number;
+        rz: number;
+        geoIdx: number;
+        dark: boolean;
+      }> = [
+        // Towering rear mountain crest & shoulder buttresses merging cleanly into terrain behind
+        { x: 0.0, y: 8.8, z: -9.8, sx: 14.5, sy: 10.6, sz: 8.2, rx: 0.12, ry: 0.18, rz: -0.05, geoIdx: 0, dark: false },
+        { x: -9.4, y: 5.8, z: -6.8, sx: 8.8, sy: 8.6, sz: 7.4, rx: 0.16, ry: 0.75, rz: -0.14, geoIdx: 1, dark: false },
+        { x: 9.6, y: 6.1, z: -6.5, sx: 9.1, sy: 8.9, sz: 7.6, rx: -0.1, ry: -0.68, rz: 0.16, geoIdx: 2, dark: false },
+        { x: -4.2, y: 12.6, z: -11.4, sx: 7.6, sy: 7.8, sz: 6.5, rx: 0.08, ry: 0.42, rz: -0.12, geoIdx: 2, dark: false },
+        { x: 4.8, y: 12.2, z: -11.0, sx: 7.2, sy: 7.4, sz: 6.4, rx: 0.1, ry: -0.45, rz: 0.11, geoIdx: 1, dark: false },
+        // Inner jagged rock jamb piers framing the rough mouth opening
+        { x: -4.8, y: 2.3, z: -0.2, sx: 2.7, sy: 4.4, sz: 3.8, rx: 0.08, ry: 0.35, rz: -0.16, geoIdx: 1, dark: true },
+        { x: 4.9, y: 2.4, z: -0.1, sx: 2.8, sy: 4.5, sz: 3.7, rx: -0.06, ry: -0.4, rz: 0.15, geoIdx: 2, dark: true },
+        { x: -6.9, y: 3.4, z: -1.6, sx: 4.4, sy: 6.0, sz: 4.8, rx: 0.14, ry: 1.05, rz: -0.18, geoIdx: 0, dark: false },
+        { x: 7.1, y: 3.6, z: -1.5, sx: 4.5, sy: 6.2, sz: 4.7, rx: -0.12, ry: -0.95, rz: 0.19, geoIdx: 1, dark: false },
+        // Low talus boulders stepping out to the cave apron sides
+        { x: -10.8, y: 1.4, z: 0.6, sx: 3.8, sy: 3.2, sz: 3.9, rx: 0.18, ry: 1.3, rz: -0.2, geoIdx: 2, dark: false },
+        { x: 11.2, y: 1.5, z: 0.5, sx: 4.0, sy: 3.3, sz: 4.1, rx: -0.15, ry: -1.25, rz: 0.22, geoIdx: 0, dark: false },
+        { x: -7.5, y: 0.9, z: 2.3, sx: 2.4, sy: 1.8, sz: 2.3, rx: 0.1, ry: 0.5, rz: -0.1, geoIdx: 1, dark: true },
+        { x: 7.8, y: 0.85, z: 2.2, sx: 2.5, sy: 1.75, sz: 2.4, rx: -0.12, ry: -0.6, rz: 0.08, geoIdx: 2, dark: true },
+        // Asymmetric jagged overhanging stone arch voussoirs & broken cliff brow (zero rectangular corners!)
+        { x: -4.4, y: 5.5, z: -0.6, sx: 2.8, sy: 2.1, sz: 3.4, rx: 0.22, ry: 0.28, rz: -0.42, geoIdx: 2, dark: true },
+        { x: 4.5, y: 5.6, z: -0.5, sx: 2.9, sy: 2.1, sz: 3.5, rx: 0.18, ry: -0.32, rz: 0.4, geoIdx: 1, dark: true },
+        { x: -2.2, y: 6.7, z: -0.3, sx: 2.6, sy: 1.75, sz: 3.2, rx: 0.26, ry: 0.15, rz: -0.22, geoIdx: 0, dark: true },
+        { x: 2.3, y: 6.6, z: -0.4, sx: 2.7, sy: 1.8, sz: 3.3, rx: 0.24, ry: -0.2, rz: 0.24, geoIdx: 2, dark: true },
+        { x: 0.1, y: 7.1, z: -0.1, sx: 2.9, sy: 1.85, sz: 3.4, rx: 0.3, ry: 0.08, rz: 0.06, geoIdx: 1, dark: true },
+        { x: -1.3, y: 8.6, z: -3.2, sx: 4.8, sy: 2.9, sz: 4.6, rx: 0.16, ry: 0.65, rz: -0.12, geoIdx: 0, dark: false },
+        { x: 2.1, y: 8.4, z: -3.4, sx: 4.6, sy: 2.8, sz: 4.5, rx: 0.14, ry: -0.55, rz: 0.14, geoIdx: 2, dark: false },
+      ];
+
+      const cragGeos = [cragGeoA, cragGeoB, cragGeoC];
+      for (const rf of rockFormations) {
+        const rockMesh = new THREE.Mesh(
+          cragGeos[rf.geoIdx],
+          rf.dark ? mats.darkRockMat : mats.mountainCliffMat,
+        );
+        rockMesh.position.set(rf.x, rf.y, rf.z);
+        rockMesh.scale.set(rf.sx, rf.sy, rf.sz);
+        rockMesh.rotation.set(rf.rx, rf.ry, rf.rz);
+        rockMesh.castShadow = true;
+        rockMesh.receiveShadow = true;
+        g.add(rockMesh);
+      }
+
+      // Flanking cliff colliders & rear cliff seal (keeps portal pad at local z=+8 clear while sealing mountain slope)
+      for (const side of [-1, 1]) {
+        for (const [lx, lz, rad] of [
+          [side * 4.5, 0.4, 1.85],
+          [side * 7.4, 0.5, 2.35],
+          [side * 10.6, 0.2, 2.6],
+          [side * 13.0, -1.2, 2.8],
+          [side * 8.4, -3.6, 4.6],
+          [side * 12.6, -4.8, 4.2],
+          [side * 16.2, -5.6, 4.4],
+        ] as ReadonlyArray<[number, number, number]>) {
+          const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, lx, lz);
+          colliders.push({ x: wx, z: wz, radius: rad });
+        }
+      }
+      for (let lx = -14; lx <= 14; lx += 2.3) {
+        const [bx, bz] = localToWorldXZ(lm.x, lm.z, lm.rotY, lx, -3.4);
+        colliders.push({ x: bx, z: bz, radius: 2.15 });
+      }
+      for (let lx = -18; lx <= 18; lx += 3.6) {
+        const [bx1, bz1] = localToWorldXZ(lm.x, lm.z, lm.rotY, lx, -7.2);
+        colliders.push({ x: bx1, z: bz1, radius: 3.5 });
+        const [bx2, bz2] = localToWorldXZ(lm.x, lm.z, lm.rotY, lx, -11.4);
+        colliders.push({ x: bx2, z: bz2, radius: 3.8 });
+      }
+
+      // Weathered mine timber shoring posts tucked inside the fractured rock mouth
+      const postGeo = track(new THREE.CylinderGeometry(0.16, 0.2, 5.4, 6));
+      for (const side of [-1, 1]) {
+        const minePost = new THREE.Mesh(postGeo, mats.timberMat);
+        minePost.position.set(side * 3.25, 2.4, -0.5);
+        minePost.rotation.z = side * 0.08;
+        minePost.castShadow = true;
+        g.add(minePost);
+      }
+      const mineBeam = new THREE.Mesh(track(new THREE.BoxGeometry(7.2, 0.28, 0.34)), mats.timberMat);
+      mineBeam.position.set(0, 5.1, -0.55);
+      mineBeam.rotation.z = 0.025;
+      mineBeam.castShadow = true;
+      g.add(mineBeam);
+
+      // Rough flat stone threshold apron stones tucked neatly under entrance mouth
+      for (const [ax, az, aw, ad, ary] of [
+        [0, 1.4, 7.6, 3.6, 0.02],
+        [-3.4, 2.1, 3.1, 2.6, 0.3],
+        [3.5, 2.0, 3.2, 2.5, -0.25],
+      ] as ReadonlyArray<[number, number, number, number, number]>) {
+        const slab = new THREE.Mesh(track(new THREE.BoxGeometry(aw, 1.3, ad)), mats.darkRockMat);
+        slab.position.set(ax, -0.62, az);
+        slab.rotation.y = ary;
+        slab.receiveShadow = true;
+        g.add(slab);
+      }
+    } else {
+      for (let i = 0; i < cliffCrags.length; i++) {
+        const c = cliffCrags[i];
+        const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, c.x, c.z);
+        const localTerrainOffset = groundHeightAt(wx, wz, biome) - gy;
+        const mesh = new THREE.Mesh(cragGeoA, i < 5 ? mats.mountainCliffMat : mats.darkRockMat);
+        mesh.position.set(c.x, c.y + localTerrainOffset * 0.35, c.z);
+        mesh.scale.set(c.sx, c.sy, c.sz);
+        mesh.rotation.set(0.08, c.ry, 0.05);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        g.add(mesh);
+        if (c.colRad > 0) {
+          colliders.push({ x: wx, z: wz, radius: c.colRad });
+        }
+      }
+
+      for (const side of [-1, 1]) {
+        const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, side * 3.7, 0.6);
+        const localGround = groundHeightAt(wx, wz, biome) - gy;
+        const jamb = new THREE.Mesh(
+          track(new THREE.CylinderGeometry(1.25, 1.95, 6.2, 7)),
+          mats.darkRockMat,
+        );
+        jamb.position.set(side * 3.7, localGround + 2.3, 0.6);
+        jamb.rotation.z = side * 0.14;
+        jamb.castShadow = true;
+        jamb.receiveShadow = true;
+        g.add(jamb);
+        const [colWx, colWz] = localToWorldXZ(lm.x, lm.z, lm.rotY, side * 3.85, 0.6);
+        colliders.push({ x: colWx, z: colWz, radius: 1.45 });
+      }
+
+      const browRock = new THREE.Mesh(cragGeoB, mats.darkRockMat);
+      browRock.position.set(0, 6.2, 0.1);
+      browRock.scale.set(5.4, 2.2, 3.8);
+      browRock.castShadow = true;
+      g.add(browRock);
     }
 
-    // 2. Sculpted Rocky Cave Mouth Arch, Side Ribs, & Hanging Stalactites
-    for (const side of [-1, 1]) {
-      const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, side * 3.7, 0.6);
-      const localGround = groundHeightAt(wx, wz, biome) - gy;
-      const jamb = new THREE.Mesh(track(new THREE.CylinderGeometry(1.25, 1.95, 6.2, 7)), mats.darkRockMat);
-      jamb.position.set(side * 3.7, localGround + 2.3, 0.6);
-      jamb.rotation.z = side * 0.14;
-      jamb.castShadow = true;
-      jamb.receiveShadow = true;
-      g.add(jamb);
-      const [colWx, colWz] = localToWorldXZ(lm.x, lm.z, lm.rotY, side * 3.85, 0.6);
-      colliders.push({ x: colWx, z: colWz, radius: 1.45 });
-    }
-
-    const browRock = new THREE.Mesh(track(new THREE.DodecahedronGeometry(2.6, 1)), mats.darkRockMat);
-    browRock.position.set(0, 6.2, 0.1);
-    browRock.scale.set(2.4, 0.95, 1.75);
-    browRock.castShadow = true;
-    g.add(browRock);
-
-    const stalactiteGeo = track(new THREE.ConeGeometry(0.32, 1.35, 6));
-    for (const sx of [-2.2, -1.1, 0.0, 1.2, 2.3]) {
+    // 2. Hanging Jagged Stalactites inside Cave Brow
+    const stalactiteGeo = track(new THREE.ConeGeometry(0.32, 1.45, 5));
+    for (const [sx, sy, sz, sc] of [
+      [-2.4, 5.1, 0.35, 0.92],
+      [-1.15, 5.55, 0.55, 1.1],
+      [0.05, 5.75, 0.65, 1.22],
+      [1.3, 5.45, 0.5, 1.0],
+      [2.45, 5.05, 0.3, 0.88],
+    ] as ReadonlyArray<[number, number, number, number]>) {
       const fang = new THREE.Mesh(stalactiteGeo, mats.darkRockMat);
       fang.rotation.x = Math.PI;
-      fang.position.set(sx, 4.95 - Math.abs(sx) * 0.14, 1.25);
-      fang.scale.setScalar(0.8 + (Math.abs(sx) < 0.5 ? 0.3 : 0));
+      fang.rotation.z = sx * 0.04;
+      fang.position.set(sx, sy, sz);
+      fang.scale.set(sc * 0.95, sc * 1.18, sc * 0.95);
       g.add(fang);
     }
 
     // 3. Recessed Deep Dark Cavern Interior Tunnel
-    const darkAbyssMat = track(new THREE.MeshBasicMaterial({ color: 0x060205, side: THREE.DoubleSide }));
-    const tunnelBack = new THREE.Mesh(track(new THREE.BoxGeometry(7.2, 6.2, 1.4)), darkAbyssMat);
-    tunnelBack.position.set(0, 2.6, -3.4);
-    const tunnelRoof = new THREE.Mesh(track(new THREE.BoxGeometry(7.2, 0.8, 4.8)), darkAbyssMat);
-    tunnelRoof.position.set(0, 5.35, -1.5);
-    const tunnelLeft = new THREE.Mesh(track(new THREE.BoxGeometry(0.9, 6.0, 4.8)), darkAbyssMat);
-    tunnelLeft.position.set(-3.35, 2.6, -1.5);
+    const darkAbyssMat = track(new THREE.MeshBasicMaterial({ color: 0x050204, side: THREE.DoubleSide }));
+    const tunnelBack = new THREE.Mesh(track(new THREE.BoxGeometry(6.8, 5.8, 1.4)), darkAbyssMat);
+    tunnelBack.position.set(0, 2.5, -3.5);
+    const tunnelRoof = new THREE.Mesh(track(new THREE.BoxGeometry(6.8, 0.8, 4.4)), darkAbyssMat);
+    tunnelRoof.position.set(0, 5.1, -1.7);
+    const tunnelLeft = new THREE.Mesh(track(new THREE.BoxGeometry(0.9, 5.8, 4.4)), darkAbyssMat);
+    tunnelLeft.position.set(-3.2, 2.5, -1.7);
     const tunnelRight = tunnelLeft.clone();
-    tunnelRight.position.x = 3.35;
+    tunnelRight.position.x = 3.2;
     g.add(tunnelBack, tunnelRoof, tunnelLeft, tunnelRight);
 
-    // 4. Glowing Crimson Magma Crystals
-    const emberMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xf87171,
-        emissive: 0xef4444,
-        emissiveIntensity: 2.1,
-        roughness: 0.25,
-      }),
-    );
-
-    const crystalOffsets: Array<[number, number, number, number]> = [
-      [-3.1, 4.1, 1.5, 0.9],
-      [3.1, 4.1, 1.5, 0.9],
-      [-4.2, 1.8, 2.1, 1.15],
-      [4.2, 1.8, 2.1, 1.15],
-    ];
-    for (const [cx, cy, cz, sc] of crystalOffsets) {
-      const crys = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.58, 0)), emberMat);
-      crys.scale.set(0.6 * sc, 1.65 * sc, 0.6 * sc);
-      crys.position.set(cx, cy, cz);
-      crys.rotation.z = cx < 0 ? 0.25 : -0.25;
-      g.add(crys);
-    }
+    // Smooth stone cavern entrance framing without floating polyhedral crystals
 
     // 5. Continuous Grounded Stone Causeway Ramp & Retaining Masonry Curbs (zero floating!)
     // Spans from z = -2.0 inside cave mouth cleanly out to z = 18.0 with terrain-sampled elevation & deep foundations
@@ -1350,9 +1541,9 @@ function buildSingleLandmark(
       }
     }
 
-    // 6. 3 Pairs of Terrain-Grounded Torch Braziers flanking the Cave Road (volumetric animated flame)
+    // 6. 1 Pair of Terrain-Grounded Torch Braziers flanking the Cave Entrance
     const caveCoalGeo = track(new THREE.CylinderGeometry(0.4, 0.3, 0.12, 8));
-    for (const zOff of [4.2, 9.6, 15.0]) {
+    for (const zOff of [9.6]) {
       for (const side of [-1, 1]) {
         const bx = side * 3.85;
         const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, bx, zOff);
@@ -1408,21 +1599,25 @@ function buildSingleLandmark(
     const sinRot = Math.sin(lm.rotY);
 
     // Deep Forest Graveyard stone gatehouse with sunken foundations, continuous causeway & spectral lanterns
+    const gateSideOffset = biome === 'heaven_forest' ? 4.4 : 3.6;
     for (const side of [-1, 1]) {
-      const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, side * 3.6, -0.4);
+      const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, side * gateSideOffset, -0.4);
       const localBaseY = groundHeightAt(wx, wz, biome) - gy;
       const pillar = new THREE.Mesh(track(new THREE.BoxGeometry(1.15, 6.2, 1.15)), mats.stoneMat);
-      pillar.position.set(side * 3.6, localBaseY + 2.2, -0.4);
+      pillar.position.set(side * gateSideOffset, localBaseY + 2.2, -0.4);
       pillar.castShadow = true;
       const cap = new THREE.Mesh(track(new THREE.ConeGeometry(0.95, 1.25, 4)), mats.ironMat);
-      cap.position.set(side * 3.6, localBaseY + 5.9, -0.4);
+      cap.position.set(side * gateSideOffset, localBaseY + 5.9, -0.4);
       cap.rotation.y = Math.PI / 4;
-      const lantern = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.38, 0)), mats.lanternGlowMat);
-      lantern.position.set(side * 3.6, localBaseY + 3.8, 0.45);
+      const lantern = new THREE.Mesh(track(new THREE.SphereGeometry(0.32, 6, 5)), mats.lanternGlowMat);
+      lantern.position.set(side * gateSideOffset, localBaseY + 3.8, 0.45);
       g.add(pillar, cap, lantern);
       colliders.push({ x: wx, z: wz, radius: 0.9 });
     }
-    const lintel = new THREE.Mesh(track(new THREE.BoxGeometry(8.6, 0.65, 0.7)), mats.ironMat);
+    const lintel = new THREE.Mesh(
+      track(new THREE.BoxGeometry(biome === 'heaven_forest' ? 10.2 : 8.6, 0.65, 0.7)),
+      mats.ironMat,
+    );
     lintel.position.set(0, 5.1, -0.4);
     g.add(lintel);
 
@@ -1456,13 +1651,13 @@ function buildSingleLandmark(
       });
     }
 
-    for (const zOff of [4.8, 10.2]) {
+    for (const zOff of [7.5]) {
       for (const side of [-1, 1]) {
         const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, side * 3.2, zOff);
         const localBaseY = groundHeightAt(wx, wz, biome) - gy;
         const post = new THREE.Mesh(track(new THREE.CylinderGeometry(0.16, 0.28, 3.6, 6)), mats.ironMat);
         post.position.set(side * 3.2, localBaseY + 1.0, zOff);
-        const orb = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.32, 0)), mats.lanternGlowMat);
+        const orb = new THREE.Mesh(track(new THREE.SphereGeometry(0.28, 6, 5)), mats.lanternGlowMat);
         orb.position.set(side * 3.2, localBaseY + 3.05, zOff);
         g.add(post, orb);
         colliders.push({ x: wx, z: wz, radius: 0.45 });
@@ -1506,20 +1701,10 @@ function buildSingleLandmark(
   }
 
   if (lm.kind === 'cave_pillar') {
-    const pillar = new THREE.Mesh(track(new THREE.CylinderGeometry(1.1, 2.2, 17, 8)), mats.darkRockMat);
+    const pillar = new THREE.Mesh(track(new THREE.CylinderGeometry(1.1, 2.2, 17, 7)), mats.darkRockMat);
     pillar.position.y = 7.0;
     pillar.castShadow = true;
-    const veinMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xf87171,
-        emissive: 0xdc2626,
-        emissiveIntensity: 1.5,
-      }),
-    );
-    const vein = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.65, 0)), veinMat);
-    vein.scale.set(0.6, 1.9, 0.6);
-    vein.position.set(1.2, 2.2, 0);
-    g.add(pillar, vein);
+    g.add(pillar);
     colliders.push({ x: lm.x, z: lm.z, radius: 2.0 });
     return;
   }
@@ -1602,7 +1787,7 @@ function buildSingleLandmark(
     const gp = new THREE.Mesh(gatePostGeo, mats.timberMat);
     gp.position.set(gx, ly + 1.55, -halfD);
     gp.castShadow = true;
-    const lantern = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.24, 0)), mats.lanternGlowMat);
+    const lantern = new THREE.Mesh(track(new THREE.SphereGeometry(0.22, 6, 5)), mats.lanternGlowMat);
     lantern.position.set(gx, ly + 3.28, -halfD);
     g.add(gp, lantern);
   }
@@ -1646,9 +1831,18 @@ function buildSingleLandmark(
     [-5.4, 4.4],
     [5.4, 4.4],
   ];
-  const baseRockGeo = track(new THREE.DodecahedronGeometry(0.92, 0));
+  const baseRockGeo = track(new THREE.IcosahedronGeometry(0.92, 1));
+  const brPos = baseRockGeo.attributes.position;
+  for (let i = 0; i < brPos.count; i++) {
+    const vx = brPos.getX(i);
+    const vy = brPos.getY(i);
+    const vz = brPos.getZ(i);
+    const w = 0.88 + Math.sin(vx * 3.8 + vz * 3.2) * 0.14;
+    brPos.setXYZ(i, vx * w, vy * 0.85, vz * w);
+  }
+  baseRockGeo.computeVertexNormals();
   const crystalSpireGeo = track(new THREE.ConeGeometry(0.22, 1.15, 5));
-  const goldNuggetGeo = track(new THREE.OctahedronGeometry(0.16, 0));
+  const goldNuggetGeo = track(new THREE.SphereGeometry(0.15, 6, 5));
   const haloRingGeo = track(new THREE.RingGeometry(1.15, 1.38, 28));
 
   oreOffsets.forEach(([ox, oz], idx) => {
@@ -1832,10 +2026,8 @@ function buildSingleLandmark(
     const torchCoalGeo = track(new THREE.CylinderGeometry(0.42, 0.32, 0.12, 8));
 
     const torchFrontCoords: Array<[number, number, number]> = [
-      [-3.4, 6.2, 1.0],
-      [3.4, 6.2, 1.0],
-      [-3.4, 10.8, 1.0],
-      [3.4, 10.8, 1.0],
+      [-3.4, 8.5, 1.0],
+      [3.4, 8.5, 1.0],
     ];
 
     for (let t = 0; t < torchFrontCoords.length; t++) {
@@ -1894,16 +2086,127 @@ function buildSingleLandmark(
     return;
   }
 
+  if (lm.kind === 'ice_valley_entrance') {
+    const frostStoneMat = track(
+      new THREE.MeshStandardMaterial({
+        map: textures.castleStoneColor,
+        bumpMap: textures.castleStoneBump,
+        bumpScale: 0.28,
+        color: 0xc2d4e6,
+        roughness: 0.82,
+        metalness: 0.08,
+      }),
+    );
+    const snowCapMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0xf2f8ff,
+        roughness: 0.82,
+        metalness: 0.02,
+      }),
+    );
+    const iceCrystalMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc,
+        emissive: new THREE.Color(0x0ea5e9),
+        emissiveIntensity: 1.05,
+        roughness: 0.14,
+        metalness: 0.18,
+        transparent: true,
+        opacity: 0.88,
+      }),
+    );
+    const pineMat = track(
+      new THREE.MeshStandardMaterial({
+        color: 0x2d4f49,
+        roughness: 0.88,
+      }),
+    );
+    const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(12.2, 1.8, 9.6)), frostStoneMat);
+    plinth.position.set(0, -0.82, -0.4);
+    plinth.receiveShadow = true;
+    g.add(plinth);
+    const snowCarpet = new THREE.Mesh(track(new THREE.CylinderGeometry(6.8, 7.6, 0.22, 16)), snowCapMat);
+    snowCarpet.position.set(0, 0.02, 0.4);
+    snowCarpet.receiveShadow = true;
+    g.add(snowCarpet);
+    for (const sx of [-4.1, 4.1]) {
+      const pillar = new THREE.Mesh(track(new THREE.BoxGeometry(2.15, 7.8, 2.25)), frostStoneMat);
+      pillar.position.set(sx, 3.85, -1.2);
+      pillar.castShadow = true;
+      pillar.receiveShadow = true;
+      g.add(pillar);
+      const cap = new THREE.Mesh(track(new THREE.BoxGeometry(2.7, 0.65, 2.7)), snowCapMat);
+      cap.position.set(sx, 7.9, -1.2);
+      g.add(cap);
+      const crystal = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.95, 0)), iceCrystalMat);
+      crystal.scale.set(0.85, 2.8, 0.85);
+      crystal.position.set(sx * 1.48, 2.2, 1.6);
+      crystal.rotation.z = sx < 0 ? 0.18 : -0.18;
+      g.add(crystal);
+      const [wx, wz] = localToWorldXZ(lm.x, lm.z, lm.rotY, sx, -1.2);
+      colliders.push({ x: wx, z: wz, radius: 1.4 });
+    }
+    const lintel = new THREE.Mesh(track(new THREE.BoxGeometry(11.4, 1.7, 2.4)), frostStoneMat);
+    lintel.position.set(0, 7.15, -1.2);
+    lintel.castShadow = true;
+    g.add(lintel);
+    const lintelSnow = new THREE.Mesh(track(new THREE.BoxGeometry(11.8, 0.56, 2.75)), snowCapMat);
+    lintelSnow.position.set(0, 8.2, -1.2);
+    g.add(lintelSnow);
+    const icicleGeo = track(new THREE.ConeGeometry(0.24, 1.45, 5));
+    icicleGeo.rotateX(Math.PI);
+    for (let i = -3; i <= 3; i++) {
+      const ic = new THREE.Mesh(icicleGeo, iceCrystalMat);
+      const lenS = 0.72 + (Math.abs(i) % 3) * 0.25;
+      ic.scale.set(0.9, lenS, 0.9);
+      ic.position.set(i * 1.05, 6.3 - lenS * 0.5, -0.35);
+      g.add(ic);
+    }
+    for (const sx of [-7.6, 7.6]) {
+      const trunk = new THREE.Mesh(track(new THREE.CylinderGeometry(0.24, 0.34, 2.1, 6)), mats.woodMat);
+      trunk.position.set(sx, 1.0, -2.4);
+      g.add(trunk);
+      const c1 = new THREE.Mesh(track(new THREE.ConeGeometry(2.1, 3.0, 7)), pineMat);
+      c1.position.set(sx, 2.6, -2.4);
+      g.add(c1);
+      const c2 = new THREE.Mesh(track(new THREE.ConeGeometry(1.5, 2.5, 7)), pineMat);
+      c2.position.set(sx, 4.1, -2.4);
+      g.add(c2);
+      const tip = new THREE.Mesh(track(new THREE.ConeGeometry(1.05, 1.85, 7)), snowCapMat);
+      tip.position.set(sx, 5.2, -2.4);
+      g.add(tip);
+    }
+    const signBanner = track(
+      createFloatingLabelTexture(
+        lm.label || 'ทางเข้าหุบเขาน้ำแข็ง',
+        '#38bdf8',
+        'มอนสเตอร์ Lv.72 – บอส Lv.100',
+        'portal',
+      ),
+    );
+    const signSprite = new THREE.Sprite(
+      track(
+        new THREE.SpriteMaterial({
+          map: signBanner.texture,
+          transparent: true,
+          depthWrite: false,
+        }),
+      ),
+    );
+    signSprite.position.set(0, 10.2, 1.2);
+    signSprite.scale.set(1.65 * signBanner.aspectRatio, 1.65, 1);
+    g.add(signSprite);
+    return;
+  }
+
   // ghost_crypt
-  const obelisk = new THREE.Mesh(track(new THREE.CylinderGeometry(0.5, 1.05, 5.4, 4)), mats.stoneMat);
+  const obelisk = new THREE.Mesh(track(new THREE.CylinderGeometry(0.5, 1.05, 5.4, 6)), mats.stoneMat);
   obelisk.position.y = 1.9;
   obelisk.castShadow = true;
-  const wisp = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.4, 0)), mats.lanternGlowMat);
-  wisp.position.set(0, 5.1, 0);
   const tomb = new THREE.Mesh(track(new THREE.BoxGeometry(1.1, 2.0, 0.36)), mats.stoneMat);
   tomb.position.set(1.9, 0.65, 0.9);
   tomb.rotation.z = -0.12;
-  g.add(obelisk, wisp, tomb);
+  g.add(obelisk, tomb);
   colliders.push({ x: lm.x, z: lm.z, radius: 1.1 });
 }
 
@@ -1926,156 +2229,80 @@ function buildPortalGate(
 
   const colorNum = Number.parseInt(pDef.colorHex.replace('#', ''), 16) || 0x38bdf8;
 
-  const goldTrimMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      emissive: 0x92400e,
-      emissiveIntensity: 0.4,
-      metalness: 0.88,
-      roughness: 0.25,
-    }),
-  );
-
-  // 1. Stepped Stone Dais & Inlaid Runic Trim
-  const dais = new THREE.Mesh(track(new THREE.CylinderGeometry(2.85, 3.35, 1.05, 16)), stoneMat);
-  dais.position.y = -0.26;
-  dais.receiveShadow = true;
-  group.add(dais);
-
-  const daisTrim = new THREE.Mesh(track(new THREE.TorusGeometry(2.75, 0.08, 8, 32)), goldTrimMat);
-  daisTrim.rotation.x = Math.PI / 2;
-  daisTrim.position.y = 0.26;
-  group.add(daisTrim);
-
-  // Ground Glowing Magic Rune Halo
+  // 1. Ground Glowing Magic Rune Halo (seated directly on ground with zero surrounding stone structures)
   const groundHaloMat = track(
     new THREE.MeshBasicMaterial({
       map: textures.magicRuneRing,
       color: colorNum,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const groundHalo = new THREE.Mesh(track(new THREE.CircleGeometry(2.65, 32)), groundHaloMat);
+  const groundHalo = new THREE.Mesh(track(new THREE.CircleGeometry(2.55, 20)), groundHaloMat);
   groundHalo.rotation.x = -Math.PI / 2;
-  groundHalo.position.y = 0.29;
+  groundHalo.position.y = 0.08;
   group.add(groundHalo);
 
-  // 2. Carved Twin Gate Pillars, Capitals & Glowing Finial Crystals
-  const crystalFinialMat = track(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: colorNum,
-      emissiveIntensity: 2.1,
-      roughness: 0.15,
-    }),
-  );
   const finials: THREE.Mesh[] = [];
-  for (const side of [-1, 1]) {
-    const pillar = new THREE.Mesh(track(new THREE.BoxGeometry(0.72, 4.5, 0.72)), stoneMat);
-    pillar.position.set(side * 2.18, 1.92, 0);
-    pillar.castShadow = true;
-    pillar.receiveShadow = true;
 
-    const plinth = new THREE.Mesh(track(new THREE.BoxGeometry(1.02, 0.52, 1.02)), stoneMat);
-    plinth.position.set(side * 2.18, 0.45, 0);
-    plinth.castShadow = true;
-
-    const cap = new THREE.Mesh(track(new THREE.BoxGeometry(0.96, 0.34, 0.96)), goldTrimMat);
-    cap.position.set(side * 2.18, 4.22, 0);
-
-    const finial = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.32, 0)), crystalFinialMat);
-    finial.scale.set(0.78, 1.48, 0.78);
-    finial.position.set(side * 2.18, 4.58, 0);
-    finials.push(finial);
-
-    group.add(pillar, plinth, cap, finial);
-    const [wx, wz] = localToWorldXZ(pDef.x, pDef.z, rotY, side * 2.18, 0);
-    colliders.push(
-      biome === 'pharaoh_temple'
-        ? { x: wx, z: wz, radius: 0.54, minY: gy - 2, maxY: gy + 10 }
-        : { x: wx, z: wz, radius: 0.54 },
-    );
-  }
-
-  // Carved Stone Arch & Keystone Crown bridging the pillars
-  const archSpan = 5;
-  for (let a = 0; a < archSpan; a++) {
-    const frac = (a + 0.5) / archSpan;
-    const ang = Math.PI * (0.12 + frac * 0.76);
-    const ax = Math.cos(ang) * 2.16;
-    const ay = 3.65 + Math.sin(ang) * 1.15;
-    const voussoir = new THREE.Mesh(
-      track(new THREE.BoxGeometry(a === 2 ? 0.92 : 0.78, a === 2 ? 0.68 : 0.48, 0.76)),
-      a === 2 ? goldTrimMat : stoneMat,
-    );
-    voussoir.position.set(ax, ay, 0);
-    voussoir.rotation.z = ang - Math.PI / 2;
-    voussoir.castShadow = true;
-    group.add(voussoir);
-  }
-  const keystoneGem = new THREE.Mesh(track(new THREE.OctahedronGeometry(0.28, 0)), crystalFinialMat);
-  keystoneGem.position.set(0, 4.82, 0.38);
-  group.add(keystoneGem);
-
-  // 3. Dual Counter-Rotating Dimensional Torus Rings
+  // 2. Dual Counter-Rotating Dimensional Glowing Rings
   const outerRingMat = track(
     new THREE.MeshStandardMaterial({
       color: 0xfef3c7,
       emissive: colorNum,
-      emissiveIntensity: 1.45,
+      emissiveIntensity: 1.55,
       metalness: 0.72,
       roughness: 0.2,
     }),
   );
-  const outerRing = new THREE.Mesh(track(new THREE.TorusGeometry(1.84, 0.11, 10, 36)), outerRingMat);
-  outerRing.position.y = 2.28;
+  const outerRing = new THREE.Mesh(track(new THREE.TorusGeometry(1.84, 0.11, 8, 22)), outerRingMat);
+  outerRing.position.y = 2.08;
 
   const innerRingMat = track(
     new THREE.MeshBasicMaterial({
       color: colorNum,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       blending: THREE.AdditiveBlending,
     }),
   );
-  const innerRing = new THREE.Mesh(track(new THREE.TorusGeometry(1.64, 0.065, 8, 36)), innerRingMat);
-  innerRing.position.y = 2.28;
+  const innerRing = new THREE.Mesh(track(new THREE.TorusGeometry(1.64, 0.065, 6, 22)), innerRingMat);
+  innerRing.position.y = 2.08;
 
-  // 4. Layered Spiral Arcane Vortex Discs
+  // 3. Layered Spiral Arcane Vortex Discs
   const vortexTex = track(createPortalVortexTexture(pDef.colorHex));
   const vortexMat = track(
     new THREE.MeshBasicMaterial({
       map: vortexTex,
       color: 0xffffff,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.85,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const vortexDisc = new THREE.Mesh(track(new THREE.CircleGeometry(1.66, 36)), vortexMat);
-  vortexDisc.position.set(0, 2.28, 0.02);
+  const vortexDisc = new THREE.Mesh(track(new THREE.CircleGeometry(1.66, 22)), vortexMat);
+  vortexDisc.position.set(0, 2.08, 0.02);
 
   const innerDiscMat = track(
     new THREE.MeshBasicMaterial({
       map: vortexTex,
       color: colorNum,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.68,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
-  const innerDisc = new THREE.Mesh(track(new THREE.CircleGeometry(1.18, 32)), innerDiscMat);
-  innerDisc.position.set(0, 2.28, -0.02);
+  const innerDisc = new THREE.Mesh(track(new THREE.CircleGeometry(1.18, 20)), innerDiscMat);
+  innerDisc.position.set(0, 2.08, -0.02);
 
-  // 5. Rising Swirling Portal Energy Particles
+  // 4. Rising Swirling Portal Energy Particles
   const pCount = 14;
   const pPosArr = new Float32Array(pCount * 3);
   const particleBase = new Float32Array(pCount * 3);
@@ -2087,7 +2314,7 @@ function buildPortalGate(
     particleBase[p * 3 + 1] = rad;
     particleBase[p * 3 + 2] = spd;
     pPosArr[p * 3] = Math.cos(a) * rad;
-    pPosArr[p * 3 + 1] = 0.4 + (p / pCount) * 3.8;
+    pPosArr[p * 3 + 1] = 0.28 + (p / pCount) * 3.8;
     pPosArr[p * 3 + 2] = Math.sin(a) * 0.4;
   }
   const pGeo = track(new THREE.BufferGeometry());
@@ -2114,7 +2341,7 @@ function buildPortalGate(
     }),
   );
   const labelSprite = new THREE.Sprite(labelMat);
-  labelSprite.position.set(0, 5.85, 0);
+  labelSprite.position.set(0, 4.95, 0);
   labelSprite.scale.set(1.06 * labelBanner.aspectRatio, 1.06, 1);
 
   group.add(outerRing, innerRing, vortexDisc, innerDisc, particles, labelSprite);
@@ -2165,37 +2392,7 @@ function buildVillageStoneAndDirtPaths(
     return seed / 4294967296;
   };
 
-  // 1. Concentric cobblestone apron around Central Fountain Plaza (subtle raised stone pavers)
-  const plazaRingGeo = track(new THREE.RingGeometry(4.8, 11.4, 48, 2));
-  plazaRingGeo.rotateX(-Math.PI / 2);
-  const plazaCobbleTex = textures.cobbleColor.clone();
-  plazaCobbleTex.repeat.set(9, 9);
-  plazaCobbleTex.needsUpdate = true;
-  track(plazaCobbleTex);
-  const plazaCobbleBump = textures.cobbleBump.clone();
-  plazaCobbleBump.repeat.set(9, 9);
-  plazaCobbleBump.needsUpdate = true;
-  track(plazaCobbleBump);
-
-  const plazaMat = track(
-    new THREE.MeshStandardMaterial({
-      map: plazaCobbleTex,
-      bumpMap: plazaCobbleBump,
-      bumpScale: 0.24,
-      color: 0xd9d0be,
-      roughness: 0.9,
-      metalness: 0.04,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    }),
-  );
-  const plazaDisc = new THREE.Mesh(plazaRingGeo, plazaMat);
-  plazaDisc.position.set(0, groundHeightAt(0, 0, 'village') + 0.018, 0);
-  plazaDisc.receiveShadow = true;
-  pathGroup.add(plazaDisc);
-
-  // 2. Instanced dressed flagstones & stepping stones along all village avenues and cottage lanes
+  // Irregular stepping stones & cobblestones along the village roads (plaza apron is built in staminaVillageLayout.ts so zero duplicate z-fighting!)
   const slabEntries: Array<{
     x: number;
     z: number;
@@ -2215,29 +2412,6 @@ function buildVillageStoneAndDirtPaths(
     sz: number;
     tint: number;
   }> = [];
-
-  // Ring of decorative dressed curb stones framing the central plaza outer edge
-  const plazaCurbCount = 44;
-  for (let i = 0; i < plazaCurbCount; i++) {
-    const a = (i / plazaCurbCount) * Math.PI * 2;
-    const cx = Math.cos(a) * 11.55;
-    const cz = Math.sin(a) * 11.55;
-    // Leave clean openings for North, South, and cottage branch paths
-    const nearNorthSouth = Math.abs(cx) < 2.85;
-    const nearWestBranch = cx < -5.5 && (Math.abs(cz - 7.5) < 2.1 || Math.abs(cz + 9.0) < 2.1);
-    const nearEastBranch = cx > 5.5 && (Math.abs(cz - 6.5) < 2.1 || Math.abs(cz + 9.0) < 2.1);
-    if (nearNorthSouth || nearWestBranch || nearEastBranch) continue;
-
-    curbEntries.push({
-      x: cx,
-      z: cz,
-      rotY: -a + Math.PI * 0.5,
-      sx: 0.95 + rand() * 0.28,
-      sy: 0.08 + rand() * 0.03,
-      sz: 0.42 + rand() * 0.12,
-      tint: 0xbcb3a4,
-    });
-  }
 
   const slabTints = [0xc9c0ae, 0xbab19f, 0xd1c7b6, 0xaba292, 0xc3b59f];
   const curbTints = [0x9e978b, 0x8f887d, 0xaba396, 0x847e74];
@@ -2276,9 +2450,9 @@ function buildVillageStoneAndDirtPaths(
             x: sx,
             z: sz,
             rotY: segAngle + (rand() - 0.5) * 0.18,
-            sx: 0.92 + rand() * 0.36,
-            sy: 0.048 + rand() * 0.016,
-            sz: 0.78 + rand() * 0.28,
+            sx: 0.62 + rand() * 0.24,
+            sy: 0.042 + rand() * 0.012,
+            sz: 0.56 + rand() * 0.22,
             tint: slabTints[Math.floor(rand() * slabTints.length)],
           });
         }
@@ -2286,35 +2460,35 @@ function buildVillageStoneAndDirtPaths(
         // Low rustic curb stones bordering both sides of the avenue dirt shoulder
         if (r % 2 === 0) {
           for (const side of [-1, 1]) {
-            if (rand() < 0.26) continue;
-            const edgeOffset = seg.cobbleHalfWidth + 0.12 + rand() * 0.26;
+            if (rand() < 0.34) continue;
+            const edgeOffset = seg.cobbleHalfWidth + 0.14 + rand() * 0.28;
             const cx = baseX + perpX * side * edgeOffset;
             const cz = baseZ + perpZ * side * edgeOffset;
-            // Don't block branch junctions
-            if (Math.hypot(cx, cz) < 12.2) continue;
+            if (Math.hypot(cx, cz + 7.5) < 9.2) continue;
             curbEntries.push({
               x: cx,
               z: cz,
               rotY: segAngle + (rand() - 0.5) * 0.35,
-              sx: 0.34 + rand() * 0.22,
-              sy: 0.075 + rand() * 0.035,
-              sz: 0.52 + rand() * 0.32,
+              sx: 0.28 + rand() * 0.18,
+              sy: 0.068 + rand() * 0.028,
+              sz: 0.44 + rand() * 0.26,
               tint: curbTints[Math.floor(rand() * curbTints.length)],
             });
           }
         }
       } else {
-        // Charming alternating garden stepping stones on packed-dirt cottage lanes
+        // Subtle natural stepping stones on dirt cottage lanes (never overlapping plaza or river)
         const zig = (r % 2 === 0 ? -1 : 1) * (0.28 + rand() * 0.22);
         const sx = baseX + perpX * zig;
         const sz = baseZ + perpZ * zig;
+        if (Math.hypot(sx, sz + 7.5) < 8.8) continue;
         slabEntries.push({
           x: sx,
           z: sz,
           rotY: segAngle + (rand() - 0.5) * 0.42,
-          sx: 0.86 + rand() * 0.34,
-          sy: 0.044 + rand() * 0.014,
-          sz: 0.72 + rand() * 0.26,
+          sx: 0.56 + rand() * 0.22,
+          sy: 0.038 + rand() * 0.012,
+          sz: 0.48 + rand() * 0.2,
           tint: slabTints[Math.floor(rand() * slabTints.length)],
         });
 
@@ -2340,11 +2514,11 @@ function buildVillageStoneAndDirtPaths(
   const color = new THREE.Color();
 
   if (slabEntries.length > 0) {
-    // Low-profile chamfered octagonal flagstone slab
-    const slabGeo = track(new THREE.CylinderGeometry(0.56, 0.62, 1.0, 7));
+    const slabGeo = track(new THREE.CylinderGeometry(0.56, 0.62, 1.0, 8));
+    const cobbleTile = loadTerrainTileTexture('cobble_moss.jpg', 1, 1);
     const slabMat = track(
       new THREE.MeshStandardMaterial({
-        map: textures.cobbleColor,
+        map: cobbleTile,
         bumpMap: textures.cobbleBump,
         bumpScale: 0.2,
         color: 0xffffff,
@@ -2373,12 +2547,13 @@ function buildVillageStoneAndDirtPaths(
   }
 
   if (curbEntries.length > 0) {
-    const curbGeo = track(new THREE.DodecahedronGeometry(0.58, 0));
+    const curbGeo = track(new THREE.SphereGeometry(0.54, 6, 5));
+    const pebbleTile = loadTerrainTileTexture('river_pebble.jpg', 1, 1);
     const curbMat = track(
       new THREE.MeshStandardMaterial({
-        map: textures.stoneRockColor,
+        map: pebbleTile,
         bumpMap: textures.stoneRockBump,
-        bumpScale: 0.36,
+        bumpScale: 0.3,
         color: 0xffffff,
         roughness: 0.92,
         metalness: 0.04,

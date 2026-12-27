@@ -14,7 +14,9 @@ import {
   type GearSpecialOption,
   type GearSpecialOptionsMap,
   type GearUpgradeLevels,
+  computeGearPiecePowerScore,
   isGearItemExpired,
+  makeSpecialOptionKey,
   scoreSpecialOptions,
 } from './progression';
 import type { WeaponMode } from './character/types';
@@ -31,6 +33,222 @@ export type FullSetBagItemId =
   | 'set_lv30'
   | 'set_lv40'
   | 'set_lv50';
+
+export type CashPotionId =
+  | 'cash_exp_x2_1h'
+  | 'cash_exp_x5_10m'
+  | 'cash_guild_exp_x2_1h'
+  | 'cash_speed_10_10m'
+  | 'cash_atk_spd_10_10m'
+  | 'cash_atk_def_lv1_10m'
+  | 'cash_atk_def_lv2_10m'
+  | 'cash_atk_def_lv3_10m'
+  | 'cash_crit_x2_10m';
+
+export const CASH_POTION_IDS: readonly CashPotionId[] = [
+  'cash_exp_x2_1h',
+  'cash_exp_x5_10m',
+  'cash_guild_exp_x2_1h',
+  'cash_speed_10_10m',
+  'cash_atk_spd_10_10m',
+  'cash_atk_def_lv1_10m',
+  'cash_atk_def_lv2_10m',
+  'cash_atk_def_lv3_10m',
+  'cash_crit_x2_10m',
+];
+
+export interface CashPotionDef {
+  id: CashPotionId;
+  nameTh: string;
+  shortNameTh: string;
+  effectTh: string;
+  icon: string;
+  durationSec: number;
+  durationLabelTh: string;
+  group: 'exp_x2' | 'exp_x5' | 'guild_exp' | 'move_speed' | 'atk_speed' | 'atk_def' | 'crit';
+  unitCash: number;
+  bundleQty: number;
+  bundleCash: number;
+  rarity: 'rare' | 'epic' | 'legendary';
+  expMult?: number;
+  guildExpMult?: number;
+  moveSpeedPct?: number;
+  atkSpeedPct?: number;
+  atkFlat?: number;
+  defFlat?: number;
+  critMult?: number;
+}
+
+export const CASH_POTION_DEFS: Record<CashPotionId, CashPotionDef> = {
+  cash_exp_x2_1h: {
+    id: 'cash_exp_x2_1h',
+    nameTh: 'ขวดยาคูณประสบการณ์ ×2',
+    shortNameTh: 'EXP ×2',
+    effectTh: 'รับค่าประสบการณ์ ×2 (1 ชม.) ใช้คู่กับ EXP ×5 ได้',
+    icon: '/assets/potions/cash_exp_x2_1h.png',
+    durationSec: 3600,
+    durationLabelTh: '1 ชม.',
+    group: 'exp_x2',
+    unitCash: 25,
+    bundleQty: 1,
+    bundleCash: 25,
+    rarity: 'rare',
+    expMult: 2,
+  },
+  cash_exp_x5_10m: {
+    id: 'cash_exp_x5_10m',
+    nameTh: 'ขวดยาคูณประสบการณ์ ×5',
+    shortNameTh: 'EXP ×5',
+    effectTh: 'รับค่าประสบการณ์ ×5 (10 นาที) ใช้คู่กับ EXP ×2 ได้',
+    icon: '/assets/potions/cash_exp_x5_10m.png',
+    durationSec: 600,
+    durationLabelTh: '10 นาที',
+    group: 'exp_x5',
+    unitCash: 30,
+    bundleQty: 1,
+    bundleCash: 30,
+    rarity: 'epic',
+    expMult: 5,
+  },
+  cash_guild_exp_x2_1h: {
+    id: 'cash_guild_exp_x2_1h',
+    nameTh: 'ขวดยาเพิ่มค่าประสบการณ์กิลด์ ×2',
+    shortNameTh: 'กิลด์ ×2',
+    effectTh: 'เพิ่มแต้มประสบการณ์กิลด์ ×2 เมื่อสังหารมอนสเตอร์ (1 ชม.)',
+    icon: '/assets/potions/cash_guild_exp_x2_1h.png',
+    durationSec: 3600,
+    durationLabelTh: '1 ชม.',
+    group: 'guild_exp',
+    unitCash: 35,
+    bundleQty: 1,
+    bundleCash: 35,
+    rarity: 'rare',
+    guildExpMult: 2,
+  },
+  cash_speed_10_10m: {
+    id: 'cash_speed_10_10m',
+    nameTh: 'ยาเพิ่มความเร็วในการวิ่ง 10%',
+    shortNameTh: 'วิ่ง +10%',
+    effectTh: 'เพิ่มความเร็วในการเคลื่อนที่ +10% (10 นาที)',
+    icon: '/assets/potions/cash_speed_10_10m.png',
+    durationSec: 600,
+    durationLabelTh: '10 นาที',
+    group: 'move_speed',
+    unitCash: 5,
+    bundleQty: 6,
+    bundleCash: 25,
+    rarity: 'rare',
+    moveSpeedPct: 0.1,
+  },
+  cash_atk_spd_10_10m: {
+    id: 'cash_atk_spd_10_10m',
+    nameTh: 'ยาเพิ่มความเร็วในการโจมตี 10%',
+    shortNameTh: 'โจมตี +10%',
+    effectTh: 'เพิ่มความเร็วในการโจมตี +10% (10 นาที)',
+    icon: '/assets/potions/cash_atk_spd_10_10m.png',
+    durationSec: 600,
+    durationLabelTh: '10 นาที',
+    group: 'atk_speed',
+    unitCash: 5,
+    bundleQty: 6,
+    bundleCash: 25,
+    rarity: 'rare',
+    atkSpeedPct: 0.1,
+  },
+  cash_atk_def_lv1_10m: {
+    id: 'cash_atk_def_lv1_10m',
+    nameTh: 'ยาเพิ่มพลังโจมตีและป้องกัน Lv.1',
+    shortNameTh: 'ATK/DEF +75',
+    effectTh: 'เพิ่มพลังโจมตี +75 และพลังป้องกัน +75 (10 นาที)',
+    icon: '/assets/potions/cash_atk_def_lv1_10m.png',
+    durationSec: 600,
+    durationLabelTh: '10 นาที',
+    group: 'atk_def',
+    unitCash: 5,
+    bundleQty: 6,
+    bundleCash: 25,
+    rarity: 'rare',
+    atkFlat: 75,
+    defFlat: 75,
+  },
+  cash_atk_def_lv2_10m: {
+    id: 'cash_atk_def_lv2_10m',
+    nameTh: 'ยาเพิ่มพลังโจมตีและป้องกัน Lv.2',
+    shortNameTh: 'ATK/DEF +150',
+    effectTh: 'เพิ่มพลังโจมตี +150 และพลังป้องกัน +150 (10 นาที)',
+    icon: '/assets/potions/cash_atk_def_lv2_10m.png',
+    durationSec: 600,
+    durationLabelTh: '10 นาที',
+    group: 'atk_def',
+    unitCash: 5,
+    bundleQty: 6,
+    bundleCash: 25,
+    rarity: 'epic',
+    atkFlat: 150,
+    defFlat: 150,
+  },
+  cash_atk_def_lv3_10m: {
+    id: 'cash_atk_def_lv3_10m',
+    nameTh: 'ยาเพิ่มพลังโจมตีและป้องกัน Lv.3',
+    shortNameTh: 'ATK/DEF +225',
+    effectTh: 'เพิ่มพลังโจมตี +225 และพลังป้องกัน +225 (10 นาที)',
+    icon: '/assets/potions/cash_atk_def_lv3_10m.png',
+    durationSec: 600,
+    durationLabelTh: '10 นาที',
+    group: 'atk_def',
+    unitCash: 5,
+    bundleQty: 6,
+    bundleCash: 25,
+    rarity: 'legendary',
+    atkFlat: 225,
+    defFlat: 225,
+  },
+  cash_crit_x2_10m: {
+    id: 'cash_crit_x2_10m',
+    nameTh: 'ยาคริติคอล (โอกาสติดคริ ×2)',
+    shortNameTh: 'CRIT ×2',
+    effectTh: 'เพิ่มโอกาสในการติดคริติคอล 2 เท่า (10 นาที)',
+    icon: '/assets/potions/cash_crit_x2_10m.png',
+    durationSec: 600,
+    durationLabelTh: '10 นาที',
+    group: 'crit',
+    unitCash: 5,
+    bundleQty: 6,
+    bundleCash: 25,
+    rarity: 'legendary',
+    critMult: 2,
+  },
+};
+
+export function isCashPotionId(id: string): id is CashPotionId {
+  return (CASH_POTION_IDS as readonly string[]).includes(id);
+}
+
+export function createEmptyCashPotionsRecord(): Record<CashPotionId, number> {
+  return {
+    cash_exp_x2_1h: 0,
+    cash_exp_x5_10m: 0,
+    cash_guild_exp_x2_1h: 0,
+    cash_speed_10_10m: 0,
+    cash_atk_spd_10_10m: 0,
+    cash_atk_def_lv1_10m: 0,
+    cash_atk_def_lv2_10m: 0,
+    cash_atk_def_lv3_10m: 0,
+    cash_crit_x2_10m: 0,
+  };
+}
+
+export function sanitizeCashPotionsRecord(raw: unknown): Record<CashPotionId, number> {
+  const out = createEmptyCashPotionsRecord();
+  if (!raw || typeof raw !== 'object') return out;
+  const obj = raw as Record<string, unknown>;
+  for (const id of CASH_POTION_IDS) {
+    const val = obj[id];
+    const n = typeof val === 'number' && Number.isFinite(val) ? Math.floor(val) : 0;
+    out[id] = Math.max(0, Math.min(999, n));
+  }
+  return out;
+}
 
 export type BagItemId =
   | 'hp_potion'
@@ -58,6 +276,7 @@ export type BagItemId =
   | 'knight_sword_set'
   | 'celestial_bow'
   | 'mystic_orb'
+  | CashPotionId
   | FullSetBagItemId
   | GearPieceItemId;
 
@@ -70,6 +289,7 @@ export interface BagItemDef {
   shortEffect: string;
   rarity: 'common' | 'rare' | 'epic' | 'legendary';
   buyGold?: number;
+  buyCash?: number;
   sellGold?: number;
   expValue?: number;
   setTier?: ArmorSetTier;
@@ -78,6 +298,8 @@ export interface BagItemDef {
 
 export interface InventoryState {
   gold: number;
+  cash: number;
+  cashPotions: Record<CashPotionId, number>;
   hpPotions: number;
   expPotions: number;
   divineElixirs: number;
@@ -107,6 +329,8 @@ const INITIAL_GEAR = createInitialGearItems('knight');
 
 export const DEFAULT_INVENTORY: InventoryState = {
   gold: 420,
+  cash: 0,
+  cashPotions: createEmptyCashPotionsRecord(),
   hpPotions: 5,
   expPotions: 1,
   divineElixirs: 2,
@@ -288,16 +512,16 @@ const SELL_PIECE_GOLD_BY_TIER: Record<ArmorSetTier, number> = {
 };
 
 const PIECE_EFFECT_TH: Record<GearPieceSlot, string> = {
-  helm: 'เพิ่มพลังป้องกัน, HP สูงสุด และคริติคอลส่วนหัว',
-  armor: 'เกราะหลัก เพิ่มพลังชีวิต HP และป้องกันสูงมาก',
-  arms: 'เสริมพลังโจมตี แม่นยำคริติคอล และป้องกันแขน',
-  boots: 'เสริม HP พลังป้องกัน และความคล่องแคล่วช่วงล่าง',
-  ring: 'เสริมอัตราคริติคอลและพลังโจมตีอย่างโดดเด่น',
-  neck: 'เสริม HP พลังโจมตี และโบนัสป้องกันสมดุล',
-  sword: 'เพิ่มพลังโจมตีสายดาบคู่ (อาวุธประจำอาชีพ Royal Knight)',
-  bow: 'เพิ่มพลังโจมตีสายธนู (อาวุธประจำอาชีพ Elf Archer)',
-  orb: 'เพิ่มพลังโจมตีเวทมนตร์สายฟ้า (อาวุธประจำอาชีพ Mage)',
-  dagger: 'เพิ่มพลังโจมตีและคริติคอลสายสังหาร (อาวุธประจำอาชีพ Assassin)',
+  helm: 'เพิ่มพลังป้องกัน, HP สูงสุด และหลบหลีกส่วนหัว',
+  armor: 'เกราะหลัก เพิ่มพลังชีวิต HP, ป้องกันสูงมาก และหลบหลีก',
+  arms: 'เสริมพลังป้องกัน, HP และหลบหลีกส่วนแขน',
+  boots: 'เสริม HP, พลังป้องกัน และหลบหลีกช่วงล่าง',
+  ring: 'เพิ่มพลังโจมตี, คริติคอล และแม่นยำ (50% ของอาวุธ)',
+  neck: 'เพิ่มพลังโจมตี, คริติคอล และแม่นยำ (50% ของอาวุธ)',
+  sword: 'เพิ่มพลังโจมตีและแม่นยำสายดาบคู่ (อาวุธประจำอาชีพ Royal Knight)',
+  bow: 'เพิ่มพลังโจมตีและแม่นยำสายธนู (อาวุธประจำอาชีพ Elf Archer)',
+  orb: 'เพิ่มพลังโจมตีเวทและแม่นยำ (อาวุธประจำอาชีพ Mage)',
+  dagger: 'เพิ่มพลังโจมตี, คริติคอล และแม่นยำ (อาวุธประจำอาชีพ Assassin)',
 };
 
 const GENERATED_PIECE_DEFS: Record<GearPieceItemId, BagItemDef> = {} as Record<GearPieceItemId, BagItemDef>;
@@ -380,7 +604,7 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'ancient_key',
     nameTh: 'กุญแจไขพลัง',
     category: 'quest',
-    shortEffect: 'ใช้ไขพลังออฟชั่นอุปกรณ์ Lv.40+ ที่ NPC ช่างตีเหล็ก (+ทอง 10,000 G · 1 ชิ้นไขได้ 1 ครั้ง)',
+    shortEffect: 'ใช้ไขพลังออฟชั่นอุปกรณ์ทุกชิ้นที่ตีบวก +13 ขึ้นไป ที่ NPC ช่างตีเหล็ก (+ทอง 10,000 G · 1 ชิ้นไขได้ 1 ครั้ง)',
     rarity: 'epic',
     sellGold: 60,
   },
@@ -395,12 +619,12 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
   },
   magic_scroll: {
     id: 'magic_scroll',
-    nameTh: 'คัมภีร์โบราณ',
-    category: 'quest',
-    shortEffect: 'กดใช้ศึกษาคัมภีร์รับ +120 EXP หรือขาย 50 ทอง',
+    nameTh: 'คำภีวาป',
+    category: 'consumable',
+    shortEffect: 'กดใช้เพื่อเปิดหน้าต่างเลือกจุดวาปทั้งหมดในเกม (ใช้ 1 ใบต่อครั้ง)',
     rarity: 'epic',
-    sellGold: 50,
-    expValue: 120,
+    buyGold: 1000,
+    sellGold: 250,
   },
   beast_trophy: {
     id: 'beast_trophy',
@@ -495,7 +719,7 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'aether_pendant',
     nameTh: 'สร้อยเอเธอร์ศักดิ์สิทธิ์',
     category: 'equipment',
-    shortEffect: 'เสริม HP สูงสุดและพลังป้องกันเวท',
+    shortEffect: 'เพิ่มพลังโจมตีและโอกาสคริติคอล (ยิ่งตีบวกสูงพลังยิ่งเพิ่ม)',
     rarity: 'epic',
   },
   knight_sword_set: {
@@ -577,6 +801,22 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     sellGold: 9500,
     setTier: 'lv50',
   },
+  ...(Object.fromEntries(
+    CASH_POTION_IDS.map((id) => {
+      const p = CASH_POTION_DEFS[id];
+      return [
+        id,
+        {
+          id,
+          nameTh: p.nameTh,
+          category: 'consumable',
+          shortEffect: `${p.effectTh} · ซื้อได้ที่ร้านค้า Cash เท่านั้น`,
+          rarity: p.rarity,
+          buyCash: p.unitCash,
+        } satisfies BagItemDef,
+      ];
+    }),
+  ) as Record<CashPotionId, BagItemDef>),
   ...GENERATED_PIECE_DEFS,
 };
 
@@ -593,12 +833,15 @@ export interface BagGridEntry {
 
 export const MAX_BAG_SLOTS = 200;
 
+export type BagSortMode = 'default' | 'power_desc';
+
 export function buildBagGridEntries(
   inv: InventoryState,
   _weaponMode: WeaponMode,
   _armorEquipped: boolean,
   _equippedSet: ArmorSetTier = 'lv1',
   equippedGear?: EquippedGearMap,
+  sortMode: BagSortMode = 'default',
 ): BagGridEntry[] {
   const list: Omit<BagGridEntry, 'slotIndex'>[] = [];
 
@@ -608,6 +851,12 @@ export function buildBagGridEntries(
   if (inv.dungeonTickets > 0) list.push({ itemId: 'dungeon_ticket', count: inv.dungeonTickets, equipped: false });
   if (inv.divineElixirs > 0) list.push({ itemId: 'divine_elixir', count: inv.divineElixirs, equipped: false });
   if (inv.expPotions > 0) list.push({ itemId: 'exp_potion', count: inv.expPotions, equipped: false });
+  if (inv.cashPotions) {
+    for (const id of CASH_POTION_IDS) {
+      const c = inv.cashPotions[id] ?? 0;
+      if (c > 0) list.push({ itemId: id, count: c, equipped: false });
+    }
+  }
   if (inv.ancientKeys > 0) list.push({ itemId: 'ancient_key', count: inv.ancientKeys, equipped: false });
   if (inv.magicScrolls > 0) list.push({ itemId: 'magic_scroll', count: inv.magicScrolls, equipped: false });
   if (inv.manaShards > 0) list.push({ itemId: 'mana_shard', count: inv.manaShards, equipped: false });
@@ -679,7 +928,30 @@ export function buildBagGridEntries(
     }
   }
 
-  return list.slice(0, MAX_BAG_SLOTS).map((entry, idx) => ({
+  const finalEntries =
+    sortMode === 'power_desc'
+      ? [...list].sort((a, b) => {
+          const ap = parseGearPieceItemId(a.itemId);
+          const bp = parseGearPieceItemId(b.itemId);
+          if (ap && !bp) return -1;
+          if (!ap && bp) return 1;
+          if (ap && bp) {
+            const aUpg = a.upgradeLevel ?? inv.gearUpgradeLevels?.[ap.tier]?.[ap.piece] ?? 0;
+            const bUpg = b.upgradeLevel ?? inv.gearUpgradeLevels?.[bp.tier]?.[bp.piece] ?? 0;
+            const aOpts = a.specialOptions ?? (!inv.gearItems ? inv.gearSpecialOptions?.[makeSpecialOptionKey(ap.tier, ap.piece)] : undefined);
+            const bOpts = b.specialOptions ?? (!inv.gearItems ? inv.gearSpecialOptions?.[makeSpecialOptionKey(bp.tier, bp.piece)] : undefined);
+            const aScore = computeGearPiecePowerScore(ap.tier, ap.piece, aUpg, aOpts);
+            const bScore = computeGearPiecePowerScore(bp.tier, bp.piece, bUpg, bOpts);
+            if (bScore !== aScore) return bScore - aScore;
+            if (a.equipped !== b.equipped) return a.equipped ? -1 : 1;
+            if (bUpg !== aUpg) return bUpg - aUpg;
+            return ARMOR_SET_ORDER.indexOf(bp.tier) - ARMOR_SET_ORDER.indexOf(ap.tier);
+          }
+          return 0;
+        })
+      : list;
+
+  return finalEntries.slice(0, MAX_BAG_SLOTS).map((entry, idx) => ({
     ...entry,
     slotIndex: idx,
   }));

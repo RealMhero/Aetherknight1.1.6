@@ -10,8 +10,9 @@ import {
   type SpecialOptionRarity,
   type SpecialOptionStatKey,
 } from '../game/progression.ts';
+import { MAX_GOLD } from './gold.ts';
 
-export const TRADE_GOLD_CAP = 10_000_000;
+export const TRADE_GOLD_CAP = MAX_GOLD;
 export const MAX_TRADE_ITEM_LINES = 12;
 export const MAX_TRADE_GEAR_ITEMS = 220;
 
@@ -62,7 +63,7 @@ export const TRADABLE_CONSUMABLES: readonly TradableConsumableMeta[] = [
   { key: 'transform_scroll', inventoryField: 'transformScrolls', nameTh: 'ใบคัมภีร์แปลงร่าง', maxStack: 9999 },
   { key: 'ancient_key', inventoryField: 'ancientKeys', nameTh: 'กุญแจไขพลัง', maxStack: 9999 },
   { key: 'mana_shard', inventoryField: 'manaShards', nameTh: 'ผลึกอัญมณีเวทมนตร์', maxStack: 9999 },
-  { key: 'magic_scroll', inventoryField: 'magicScrolls', nameTh: 'คัมภีร์โบราณ', maxStack: 9999 },
+  { key: 'magic_scroll', inventoryField: 'magicScrolls', nameTh: 'คำภีวาป', maxStack: 9999 },
   { key: 'beast_trophy', inventoryField: 'beastTrophies', nameTh: 'เขี้ยวอสูร', maxStack: 9999 },
   { key: 'boss_core', inventoryField: 'bossCores', nameTh: 'แก่นวิญญาณบอส', maxStack: 999 },
   { key: 'crystal_seal', inventoryField: 'crystalSeals', nameTh: 'ผนึกคริสตั้น', maxStack: 9_999_999 },

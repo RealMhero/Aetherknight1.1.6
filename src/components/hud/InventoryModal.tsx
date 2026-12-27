@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Sparkles, Shield, Swords } from 'lucide-react';
+import { getGoldTextColorClass } from '../../shared/gold';
+import { ArrowDownWideNarrow, Clock, Sparkles, Shield, Swords } from 'lucide-react';
 import {
   BAG_ITEM_DEFS,
   type BagGridEntry,
   type BagItemId,
+  type BagSortMode,
   buildBagGridEntries,
   type InventoryState,
+  isCashPotionId,
   makeGearPieceItemId,
   MAX_BAG_SLOTS,
   parseGearPieceItemId,
@@ -102,6 +105,8 @@ export interface InventoryModalProps {
   onEquipGearPiece: (piece: GearPieceSlot, tier: GearSlotTier, gearUid?: string) => { ok: boolean; message: string };
   onToggleArmor: () => void;
   onOpenShop: () => void;
+  onOpenWarpScroll?: () => void;
+  onAutoEquip?: () => { ok: boolean; equippedCount: number; message: string };
 }
 
 interface DetailModalTarget {
@@ -134,8 +139,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
     onEquipGearPiece,
     onToggleArmor,
     onOpenShop,
+    onOpenWarpScroll,
+    onAutoEquip,
   }) => {
     const [detailTarget, setDetailTarget] = useState<DetailModalTarget | null>(null);
+    const [sortMode, setSortMode] = useState<BagSortMode>('default');
     const [actionHint, setActionHint] = useState<string | null>(null);
     const actionHintTimerRef = useRef<number | null>(null);
     const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -169,8 +177,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
     }, [onClose, detailTarget]);
 
     const bagEntries = useMemo(
-      () => buildBagGridEntries(inventory, weaponMode, armorEquipped, equippedSet, equippedGear),
-      [inventory, weaponMode, armorEquipped, equippedSet, equippedGear],
+      () => buildBagGridEntries(inventory, weaponMode, armorEquipped, equippedSet, equippedGear, sortMode),
+      [inventory, weaponMode, armorEquipped, equippedSet, equippedGear, sortMode],
     );
 
     const entryBySlot = useMemo(() => {
@@ -202,6 +210,9 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
       const setTier = id.startsWith('set_') ? BAG_ITEM_DEFS[id]?.setTier : undefined;
       if (setTier) {
         return inventory.setCounts?.[setTier] ?? 0;
+      }
+      if (isCashPotionId(id)) {
+        return inventory.cashPotions?.[id] ?? 0;
       }
       switch (id) {
         case 'hp_potion':
@@ -342,13 +353,30 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
         );
         return;
       }
-      if (itemId === 'exp_potion' || itemId === 'mana_shard' || itemId === 'magic_scroll' || itemId === 'boss_core') {
+      if (isCashPotionId(itemId)) {
+        const ok = onUseItem(itemId);
+        triggerActionFeedback(
+          ok ? `ใช้ ${def.nameTh} สำเร็จ! ไอคอนบัพแสดงใต้หลอด HP แล้ว` : 'ไม่สามารถใช้ยานี้ได้ในขณะนี้',
+        );
+        return;
+      }
+      if (itemId === 'magic_scroll') {
+        if ((inventory.magicScrolls ?? 0) <= 0) {
+          triggerActionFeedback('ไม่มีคำภีวาปในกระเป๋า (ซื้อได้ที่ร้านค้า Gold หรือ Cash)');
+          return;
+        }
+        setDetailTarget(null);
+        onClose();
+        onOpenWarpScroll?.();
+        return;
+      }
+      if (itemId === 'exp_potion' || itemId === 'mana_shard' || itemId === 'boss_core') {
         const ok = onUseItem(itemId);
         triggerActionFeedback(ok ? `ใช้ ${def.nameTh} รับ +${def.expValue ?? 0} EXP!` : 'ไม่สามารถใช้ได้ในขณะนี้');
         return;
       }
       if (itemId === 'ancient_key') {
-        triggerActionFeedback('นำกุญแจไขพลังไปไขพลังออฟชั่นอุปกรณ์ Lv.40+ ที่ NPC ช่างตีเหล็ก (+ทอง 10,000 G)');
+        triggerActionFeedback('นำกุญแจไขพลังไปไขพลังออฟชั่นอุปกรณ์ทุกชิ้นที่ตีบวก +13 ขึ้นไป ที่ NPC ช่างตีเหล็ก (+ทอง 10,000 G)');
         return;
       }
       if (itemId === 'warp_scroll') {
@@ -636,12 +664,48 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
           })}
 
 
-          {/* Right Panel Header: 200-Slot Capacity Indicator */}
-          <div className="pointer-events-none absolute left-[53.45%] top-[30.6%] flex w-[36.3%] items-center justify-between rounded border border-amber-500/35 bg-stone-950/88 px-2 py-0.5 text-[clamp(6.5px,0.78vw,9.5px)] font-extrabold text-amber-200">
-            <span className="tabular-nums">
-              ช่องเก็บของ {bagEntries.length}/{MAX_BAG_SLOTS}
+          {/* Right Panel Header: 200-Slot Capacity Indicator + Highest Power Sort */}
+          <div className="pointer-events-auto absolute left-[53.45%] top-[30.2%] flex w-[36.3%] items-center justify-between gap-1 rounded border border-amber-500/35 bg-stone-950/90 px-2 py-0.5 text-[clamp(6.5px,0.78vw,9.5px)] font-extrabold text-amber-200">
+            <span className="truncate tabular-nums">
+              กระเป๋า {bagEntries.length}/{MAX_BAG_SLOTS}
             </span>
-            <span className="text-amber-200/70">เลื่อนขึ้น-ลงได้</span>
+            <div className="flex shrink-0 items-center gap-1">
+              {onAutoEquip && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = onAutoEquip();
+                    triggerActionFeedback(res.message);
+                  }}
+                  className="tactile-hud-btn flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded border border-emerald-400/65 bg-emerald-950/75 px-1.5 py-[1px] text-[clamp(6px,0.72vw,8.8px)] font-extrabold leading-tight text-emerald-200 transition-colors hover:border-emerald-300 hover:bg-emerald-900/80"
+                >
+                  <Shield className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>ใส่อัตโนมัติ</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const next: BagSortMode = sortMode === 'power_desc' ? 'default' : 'power_desc';
+                  setSortMode(next);
+                  scrollRef.current?.scrollTo({ top: 0 });
+                  triggerActionFeedback(
+                    next === 'power_desc'
+                      ? 'จัดเรียงอุปกรณ์พลังสูงสุดไว้ลำดับแรกแล้ว!'
+                      : 'กลับสู่การจัดเรียงกระเป๋าตามปกติ',
+                  );
+                }}
+                aria-pressed={sortMode === 'power_desc'}
+                className={`tactile-hud-btn flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded border px-1.5 py-[1px] text-[clamp(6px,0.72vw,8.8px)] font-extrabold leading-tight transition-colors ${
+                  sortMode === 'power_desc'
+                    ? 'border-amber-300 bg-amber-400/25 text-amber-100 shadow-[0_0_8px_rgba(251,191,36,0.45)]'
+                    : 'border-amber-500/45 bg-stone-900/90 text-amber-200/90 hover:border-amber-300/80 hover:bg-amber-400/15'
+                }`}
+              >
+                <ArrowDownWideNarrow className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                <span>เรียงพลัง</span>
+              </button>
+            </div>
           </div>
 
           {/* Right Panel: 200-Slot Scrollable (7 columns) Inventory Viewport */}
@@ -769,15 +833,19 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                               />
                             );
                           })()}
-                        {typeof entry.expiresAt === 'number' && entry.expiresAt > 0 && (
-                          <span
-                            title={`ไอเทมจำกัดเวลา · ${formatRemainingDurationTh(entry.expiresAt)}`}
-                            className="pointer-events-none absolute bottom-0 right-0 flex items-center gap-0.5 rounded-tl bg-amber-950/95 px-0.5 text-[clamp(4.8px,0.6vw,7px)] font-extrabold text-amber-300"
-                          >
-                            <Clock className="h-2 w-2 shrink-0" aria-hidden="true" />
-                            <span>1ว</span>
-                          </span>
-                        )}
+                        {typeof entry.expiresAt === 'number' && entry.expiresAt > 0 && (() => {
+                          const remDays = Math.ceil(Math.max(0, entry.expiresAt - Date.now()) / 86_400_000);
+                          const shortLabel = remDays >= 1 ? `${remDays}ว` : '<1ว';
+                          return (
+                            <span
+                              title={`ไอเทมจำกัดเวลา (แลกเปลี่ยนไม่ได้) · ${formatRemainingDurationTh(entry.expiresAt)}`}
+                              className="pointer-events-none absolute bottom-0 right-0 flex items-center gap-0.5 rounded-tl bg-amber-950/95 px-0.5 text-[clamp(4.8px,0.6vw,7px)] font-extrabold text-amber-300"
+                            >
+                              <Clock className="h-2 w-2 shrink-0" aria-hidden="true" />
+                              <span>{shortLabel}</span>
+                            </span>
+                          );
+                        })()}
                         {entryLocked && (
                           <span className="pointer-events-none absolute bottom-0 left-0 rounded-tr bg-rose-950/95 px-0.5 text-[clamp(5px,0.62vw,7.5px)] font-extrabold text-rose-200">
                             Lv.{entrySetReq}
@@ -792,8 +860,14 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
           </div>
 
           {/* Bottom-Right Gold Coin Bar Display (aligned inside Gold trough 60.5%..71.5%) */}
-          <div className="pointer-events-none absolute left-[60.5%] top-[88.7%] flex h-[3.7%] w-[11.0%] items-center justify-end px-1.5">
-            <span className="font-display truncate text-[clamp(8.5px,1.08vw,13px)] font-extrabold tabular-nums text-amber-200 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+          <div className="pointer-events-none absolute left-[60.5%] top-[88.7%] flex h-[3.7%] w-[11.0%] items-center justify-end px-1">
+            <span
+              className={`font-display truncate font-extrabold tabular-nums drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] ${
+                inventory.gold >= 100_000_000
+                  ? 'text-[clamp(7px,0.88vw,10.5px)] tracking-tight'
+                  : 'text-[clamp(8.5px,1.08vw,13px)]'
+              } ${getGoldTextColorClass(inventory.gold, 'text-amber-200')}`}
+            >
               {inventory.gold.toLocaleString()}
             </span>
           </div>
@@ -801,7 +875,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
           {/* Bottom-Right Cash Currency Bar Display (aligned inside Cash trough 75.8%..83.7%) */}
           <div className="pointer-events-none absolute left-[75.8%] top-[88.7%] flex h-[3.7%] w-[7.9%] items-center justify-end px-1.5">
             <span className="font-display truncate text-[clamp(8.5px,1.08vw,13px)] font-extrabold tabular-nums text-emerald-300 drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
-              0
+              {(inventory.cash ?? 0).toLocaleString()}
             </span>
           </div>
         </div>
@@ -877,6 +951,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                   detailModalItemId === 'magic_scroll' ||
                   detailModalItemId === 'boss_core') &&
                   modalCount > 0) ||
+                (isCashPotionId(detailModalItemId) && modalCount > 0) ||
                 (detailModalItemId === 'beast_trophy' && modalCount > 0);
           const modalBtnLabel = modalParsed
             ? modalPieceEquipped
@@ -892,20 +967,23 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                   : 'สวมใส่ทั้งชุด'
               : pvpActive && (detailModalItemId === 'hp_potion' || detailModalItemId === 'divine_elixir')
                 ? 'ห้ามใช้ระหว่าง PVP'
-                : detailModalItemId === 'transform_scroll'
-                  ? 'ใช้แปลงร่าง (2 นาที)'
-                  : detailModalItemId === 'warp_scroll'
-                    ? 'วาร์ปกลับหมู่บ้าน'
-                    : detailModalItemId === 'beast_trophy'
-                      ? 'ไปร้านค้าเพื่อขาย'
-                      : detailModalItemId === 'ancient_key'
-                        ? 'ใช้ที่ช่างตีเหล็ก'
-                        : detailModalItemId === 'exp_potion' ||
-                            detailModalItemId === 'mana_shard' ||
-                            detailModalItemId === 'magic_scroll' ||
-                            detailModalItemId === 'boss_core'
-                          ? 'กดใช้รับ EXP'
-                          : 'ใช้งานไอเทม';
+                : isCashPotionId(detailModalItemId)
+                  ? 'ดื่มยาเพิ่มบัพ'
+                  : detailModalItemId === 'transform_scroll'
+                    ? 'ใช้แปลงร่าง (2 นาที)'
+                    : detailModalItemId === 'warp_scroll'
+                      ? 'วาร์ปกลับหมู่บ้าน'
+                      : detailModalItemId === 'magic_scroll'
+                        ? 'เปิดหน้าต่างจุดวาป'
+                        : detailModalItemId === 'beast_trophy'
+                          ? 'ไปร้านค้าเพื่อขาย'
+                          : detailModalItemId === 'ancient_key'
+                            ? 'ใช้ที่ช่างตีเหล็ก'
+                            : detailModalItemId === 'exp_potion' ||
+                                detailModalItemId === 'mana_shard' ||
+                                detailModalItemId === 'boss_core'
+                              ? 'กดใช้รับ EXP'
+                              : 'ใช้งานไอเทม';
           const modalRarityText =
             modalDef.rarity === 'legendary'
               ? 'ตำนาน (Legendary)'
@@ -969,7 +1047,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                           <div className="inline-flex items-center gap-1 rounded border border-amber-400/55 bg-amber-950/70 px-2 py-0.5 text-[10px] font-extrabold text-amber-200">
                             <Clock className="h-3 w-3 shrink-0 text-amber-300" aria-hidden="true" />
                             <span>
-                              ไอเทมจำกัดเวลา (1 วัน) · {formatRemainingDurationTh(modalExpiresAt)} (หายไปอัตโนมัติเมื่อครบกำหนด)
+                              ไอเทมจำกัดเวลา (แลกเปลี่ยนไม่ได้) · {formatRemainingDurationTh(modalExpiresAt)} (หายไปอัตโนมัติเมื่อครบกำหนด)
                             </span>
                           </div>
                         )}
@@ -1033,18 +1111,22 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                               </div>
 
                               <div className="grid grid-cols-2 gap-1.5 text-[10.5px] tabular-nums">
-                                {(pieceBreakdown.baseAtkPct > 0 || pieceBreakdown.upgradeAtk > 0) && (
+                                {(pieceBreakdown.baseAtkPct > 0 || pieceBreakdown.totalAtk > 0) && (
                                   <div className="rounded border border-amber-500/20 bg-stone-950/80 px-2 py-1">
                                     <div className="text-[9.5px] text-amber-200/75">พลังโจมตี (ATK)</div>
                                     <div className="font-extrabold text-amber-300">
                                       {pieceBreakdown.baseAtkPct > 0 && `+${formatStatNum(pieceBreakdown.baseAtkPct)}%`}
-                                      {pieceBreakdown.upgradeAtk > 0 && (
-                                        <span className="ml-1 text-emerald-300">+{pieceBreakdown.upgradeAtk}</span>
+                                      {pieceBreakdown.totalAtk > 0 && (
+                                        <span className={pieceBreakdown.baseAtkPct > 0 ? 'ml-1 text-emerald-300' : ''}>
+                                          +{pieceBreakdown.totalAtk}
+                                        </span>
                                       )}
                                     </div>
                                     {pieceBreakdown.upgradeAtk > 0 && (
                                       <div className="text-[9px] text-emerald-300/80">
-                                        ตีบวก +{pieceBreakdown.upgradeLevel}: +{pieceBreakdown.upgradeAtk} ATK
+                                        {pieceBreakdown.baseAtk > 0
+                                          ? `พื้นฐาน +${pieceBreakdown.baseAtk} · ตีบวก +${pieceBreakdown.upgradeAtk}`
+                                          : `ตีบวก +${pieceBreakdown.upgradeLevel}: +${pieceBreakdown.upgradeAtk} ATK`}
                                       </div>
                                     )}
                                   </div>
@@ -1107,6 +1189,39 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                                         {pieceBreakdown.baseCritPct > 0
                                           ? `พื้นฐาน +${formatStatNum(pieceBreakdown.baseCritPct)}% · ตีบวก +${formatStatNum(pieceBreakdown.upgradeCritPct)}%`
                                           : `ตีบวก +${pieceBreakdown.upgradeLevel}: +${formatStatNum(pieceBreakdown.upgradeCritPct)}%`}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {pieceBreakdown.totalAccuracy > 0 && (
+                                  <div className="rounded border border-lime-400/25 bg-stone-950/80 px-2 py-1">
+                                    <div className="text-[9.5px] text-lime-200/80">
+                                      ความแม่นยำ (ACC)
+                                      {(pieceBreakdown.piece === 'ring' || pieceBreakdown.piece === 'neck') && (
+                                        <span className="ml-1 text-[8.5px] text-lime-300/70">(50% อาวุธ)</span>
+                                      )}
+                                    </div>
+                                    <div className="font-extrabold text-lime-300">
+                                      +{pieceBreakdown.totalAccuracy}
+                                    </div>
+                                    {pieceBreakdown.upgradeAccuracy > 0 && (
+                                      <div className="text-[9px] text-emerald-300/80">
+                                        พื้นฐาน +{pieceBreakdown.baseAccuracy} · ตีบวก +{pieceBreakdown.upgradeAccuracy}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {pieceBreakdown.totalDodge > 0 && (
+                                  <div className="rounded border border-teal-400/25 bg-stone-950/80 px-2 py-1">
+                                    <div className="text-[9.5px] text-teal-200/80">หลบหลีก (DODGE)</div>
+                                    <div className="font-extrabold text-teal-300">
+                                      +{pieceBreakdown.totalDodge}
+                                    </div>
+                                    {pieceBreakdown.upgradeDodge > 0 && (
+                                      <div className="text-[9px] text-emerald-300/80">
+                                        พื้นฐาน +{pieceBreakdown.baseDodge} · ตีบวก +{pieceBreakdown.upgradeDodge}
                                       </div>
                                     )}
                                   </div>
@@ -1247,6 +1362,28 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                                           CRIT {modalComparison.critPctDiff > 0 ? `+${formatStatNum(modalComparison.critPctDiff)}%` : `${formatStatNum(modalComparison.critPctDiff)}%`}
                                         </span>
                                       )}
+                                      {modalComparison.accuracyDiff !== 0 && (
+                                        <span
+                                          className={`rounded px-1.5 py-0.5 ${
+                                            modalComparison.accuracyDiff > 0
+                                              ? 'bg-emerald-900/80 text-emerald-200'
+                                              : 'bg-rose-900/70 text-rose-200'
+                                          }`}
+                                        >
+                                          แม่นยำ {modalComparison.accuracyDiff > 0 ? `+${modalComparison.accuracyDiff}` : modalComparison.accuracyDiff}
+                                        </span>
+                                      )}
+                                      {modalComparison.dodgeDiff !== 0 && (
+                                        <span
+                                          className={`rounded px-1.5 py-0.5 ${
+                                            modalComparison.dodgeDiff > 0
+                                              ? 'bg-emerald-900/80 text-emerald-200'
+                                              : 'bg-rose-900/70 text-rose-200'
+                                          }`}
+                                        >
+                                          หลบ {modalComparison.dodgeDiff > 0 ? `+${modalComparison.dodgeDiff}` : modalComparison.dodgeDiff}
+                                        </span>
+                                      )}
                                     </div>
                                   )}
                                 </div>
@@ -1281,6 +1418,18 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                                   <div className="text-[9.5px] text-rose-200/75">คริติคอล (CRIT)</div>
                                   <div className="font-extrabold text-rose-300">
                                     +{formatStatNum(modalSetDef.critChanceBonus * 100)}%
+                                  </div>
+                                </div>
+                                <div className="rounded border border-lime-400/20 bg-stone-950/80 px-2 py-1">
+                                  <div className="text-[9.5px] text-lime-200/75">แม่นยำอาวุธ (ACC)</div>
+                                  <div className="font-extrabold text-lime-300">
+                                    +{modalSetDef.weaponAccuracyBonus} (ประดับ +{Math.round(modalSetDef.weaponAccuracyBonus * 0.5)})
+                                  </div>
+                                </div>
+                                <div className="rounded border border-teal-400/20 bg-stone-950/80 px-2 py-1">
+                                  <div className="text-[9.5px] text-teal-200/75">หลบหลีกทั้งชุด (DODGE)</div>
+                                  <div className="font-extrabold text-teal-300">
+                                    +{modalSetDef.dodgeBonus}
                                   </div>
                                 </div>
                               </div>

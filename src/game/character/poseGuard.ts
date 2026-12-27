@@ -193,25 +193,26 @@ export function clampAndDistributePose(
   p: PoseClampTargets,
   isDead: boolean,
   allowBowAimSpine = false,
+  allowHighKick = false,
 ): void {
   const maxSpineForward = isDead ? 0.64 : 0.42;
-  p.spineLeanX = THREE.MathUtils.clamp(sanitizeFinite(p.spineLeanX), -0.28, maxSpineForward);
+  p.spineLeanX = THREE.MathUtils.clamp(sanitizeFinite(p.spineLeanX), allowHighKick ? -0.34 : -0.28, maxSpineForward);
   p.spineTwistY = THREE.MathUtils.clamp(
     sanitizeFinite(p.spineTwistY),
-    -0.52,
-    allowBowAimSpine && !isDead ? 0.79 : 0.52,
+    allowHighKick ? -0.72 : -0.52,
+    allowBowAimSpine && !isDead ? 0.79 : allowHighKick ? 0.72 : 0.52,
   );
-  p.spineSideZ = THREE.MathUtils.clamp(sanitizeFinite(p.spineSideZ), -0.16, 0.16);
-  p.pelvisYaw = THREE.MathUtils.clamp(sanitizeFinite(p.pelvisYaw), -0.36, 0.36);
-  p.pelvisRoll = THREE.MathUtils.clamp(sanitizeFinite(p.pelvisRoll), -0.14, 0.14);
+  p.spineSideZ = THREE.MathUtils.clamp(sanitizeFinite(p.spineSideZ), allowHighKick ? -0.32 : -0.16, allowHighKick ? 0.32 : 0.16);
+  p.pelvisYaw = THREE.MathUtils.clamp(sanitizeFinite(p.pelvisYaw), allowHighKick ? -0.56 : -0.36, allowHighKick ? 0.56 : 0.36);
+  p.pelvisRoll = THREE.MathUtils.clamp(sanitizeFinite(p.pelvisRoll), allowHighKick ? -0.36 : -0.14, allowHighKick ? 0.36 : 0.14);
 
-  p.leftHipX = THREE.MathUtils.clamp(sanitizeFinite(p.leftHipX), -0.84, 0.58);
-  p.rightHipX = THREE.MathUtils.clamp(sanitizeFinite(p.rightHipX), -0.84, 0.58);
+  p.leftHipX = THREE.MathUtils.clamp(sanitizeFinite(p.leftHipX), -0.92, 0.62);
+  p.rightHipX = THREE.MathUtils.clamp(sanitizeFinite(p.rightHipX), allowHighKick ? -2.02 : -0.92, 0.62);
   // Keep hip axial twist strictly bounded to prevent thigh/groin mesh twisting
   p.leftHipY = THREE.MathUtils.clamp(sanitizeFinite(p.leftHipY), -0.22, 0.22);
-  p.rightHipY = THREE.MathUtils.clamp(sanitizeFinite(p.rightHipY), -0.22, 0.22);
+  p.rightHipY = THREE.MathUtils.clamp(sanitizeFinite(p.rightHipY), allowHighKick ? -0.58 : -0.22, allowHighKick ? 0.58 : 0.22);
   p.leftHipZ = THREE.MathUtils.clamp(sanitizeFinite(p.leftHipZ), -0.24, 0.24);
-  p.rightHipZ = THREE.MathUtils.clamp(sanitizeFinite(p.rightHipZ), -0.24, 0.24);
+  p.rightHipZ = THREE.MathUtils.clamp(sanitizeFinite(p.rightHipZ), -0.24, allowHighKick ? 1.05 : 0.24);
 
   // Knees can only flex forward (>= 0.02 rad); never hyperextend backward
   const maxKnee = isDead ? 1.88 : 1.46;
@@ -351,13 +352,13 @@ export function computeGroundedPelvisY(
       ? maxReach * 0.92 + minReach * 0.08 + params.breathBob * 0.45
       : maxReach;
 
-  // Brief double-flight phase during sprinting: peaks shortly after toe-off on each stride
-  const flightWave = Math.max(0, Math.sin(params.gaitPhase * 2 - 0.38));
+  // Brief double-flight phase during sprinting: peaks right after rear toe-off push on each stride
+  const flightWave = Math.max(0, Math.sin(params.gaitPhase * 2 - 1.45));
   const runFlightLift =
     params.runW *
     flightWave *
     flightWave *
-    0.056 *
+    0.088 *
     (1 - params.airWeight) *
     (1 - params.combatStanceWeight) *
     (params.isSliding || params.isDead ? 0 : 1);

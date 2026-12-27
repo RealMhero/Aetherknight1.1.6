@@ -16,6 +16,12 @@ import {
   type MonsterKind,
   type MonsterTierStats,
 } from './progression';
+import {
+  capObjectTexturesResolution,
+  collectMaterialTextures,
+  disposeUnusedGltfScene,
+} from './performanceOptimizer';
+import { shouldUseLowMemoryAssetMode } from './settings';
 
 export interface CachedMonsterSubMesh {
   geometry: THREE.BufferGeometry;
@@ -55,13 +61,18 @@ export interface MonsterAutoRig {
   head?: THREE.Object3D;
   armL?: THREE.Object3D;
   armR?: THREE.Object3D;
+  forearmL?: THREE.Object3D;
+  forearmR?: THREE.Object3D;
   legL?: THREE.Object3D;
   legR?: THREE.Object3D;
+  kneeL?: THREE.Object3D;
+  kneeR?: THREE.Object3D;
   weapon?: THREE.Object3D;
   wings?: THREE.Object3D;
   tail?: THREE.Object3D;
   baseRot: Map<THREE.Object3D, THREE.Euler>;
   basePos: Map<THREE.Object3D, THREE.Vector3>;
+  baseScale: Map<THREE.Object3D, THREE.Vector3>;
 }
 
 export interface InstantiatedMonsterModel {
@@ -83,7 +94,7 @@ export const ALL_MONSTER_GLB_FILES: readonly string[] = Array.from(
     [
       ...Object.values(MONSTER_TIER_STATS).map((s) => s.glbFile),
       ...DEMON_DUNGEON_GLB_FILES,
-    ],
+    ].filter((f) => f !== 'aura-v1.glb'),
   ),
 );
 
@@ -149,17 +160,51 @@ export function disposeMonsterGlbFiles(glbFiles: readonly string[]): void {
   }
 }
 
+export function getMonsterGlbFilesForMap(
+  mapData: WorldMapData,
+  bossKind: MonsterKind | null,
+): string[] {
+  const neededFiles = new Set<string>();
+  for (const sp of mapData.monsterSpawns) {
+    const stats = MONSTER_TIER_STATS[sp.kind];
+    if (stats?.glbFile && stats.glbFile !== 'aura-v1.glb') neededFiles.add(stats.glbFile);
+  }
+  if (bossKind) {
+    const bossStats = MONSTER_TIER_STATS[bossKind];
+    if (bossStats?.glbFile && bossStats.glbFile !== 'aura-v1.glb') neededFiles.add(bossStats.glbFile);
+  }
+  if (mapData.biome === 'demon_dungeon') {
+    for (const f of DEMON_DUNGEON_GLB_FILES) neededFiles.add(f);
+  }
+  return Array.from(neededFiles);
+}
+
+export function retainOnlyMonsterGlbFiles(keepFiles: readonly string[]): void {
+  const keepSet = new Set(keepFiles);
+  const toDispose: string[] = [];
+  for (const key of assetCache.keys()) {
+    if (!keepSet.has(key)) {
+      toDispose.push(key);
+    }
+  }
+  if (toDispose.length > 0) {
+    disposeMonsterGlbFiles(toDispose);
+  }
+}
+
 function buildAutoRigFromScene(root: THREE.Object3D): MonsterAutoRig | null {
   const rig: MonsterAutoRig = {
     baseRot: new Map(),
     basePos: new Map(),
+    baseScale: new Map(),
   };
   let found = 0;
-  const assign = (slot: Exclude<keyof MonsterAutoRig, 'baseRot' | 'basePos'>, obj: THREE.Object3D) => {
+  const assign = (slot: Exclude<keyof MonsterAutoRig, 'baseRot' | 'basePos' | 'baseScale'>, obj: THREE.Object3D) => {
     if (rig[slot]) return;
     rig[slot] = obj;
     rig.baseRot.set(obj, obj.rotation.clone());
     rig.basePos.set(obj, obj.position.clone());
+    rig.baseScale.set(obj, obj.scale.clone());
     found++;
   };
 
@@ -168,11 +213,15 @@ function buildAutoRigFromScene(root: THREE.Object3D): MonsterAutoRig | null {
     if (!name) return;
     if (/hips|pelvis|root_bone|torso|spine|chest/.test(name)) assign('hips', obj);
     else if (/head|neck|skull/.test(name)) assign('head', obj);
-    else if (/(left|l_|_l|l\.).*(arm|hand|shoulder|forearm)/.test(name)) assign('armL', obj);
-    else if (/(right|r_|_r|r\.).*(arm|hand|shoulder|forearm)/.test(name)) assign('armR', obj);
-    else if (/(left|l_|_l|l\.).*(leg|thigh|calf|foot|shin)/.test(name)) assign('legL', obj);
-    else if (/(right|r_|_r|r\.).*(leg|thigh|calf|foot|shin)/.test(name)) assign('legR', obj);
-    else if (/weapon|sword|blade|axe|spear|staff|club|mace/.test(name)) assign('weapon', obj);
+    else if (/(left|l_|_l|l\.).*(forearm|elbow|wrist|hand)/.test(name)) assign('forearmL', obj);
+    else if (/(right|r_|_r|r\.).*(forearm|elbow|wrist|hand)/.test(name)) assign('forearmR', obj);
+    else if (/(left|l_|_l|l\.).*(upperarm|shoulder|arm)/.test(name)) assign('armL', obj);
+    else if (/(right|r_|_r|r\.).*(upperarm|shoulder|arm)/.test(name)) assign('armR', obj);
+    else if (/(left|l_|_l|l\.).*(calf|shin|knee|ankle|foot)/.test(name)) assign('kneeL', obj);
+    else if (/(right|r_|_r|r\.).*(calf|shin|knee|ankle|foot)/.test(name)) assign('kneeR', obj);
+    else if (/(left|l_|_l|l\.).*(thigh|leg|hip)/.test(name)) assign('legL', obj);
+    else if (/(right|r_|_r|r\.).*(thigh|leg|hip)/.test(name)) assign('legR', obj);
+    else if (/weapon|sword|blade|greatsword|halberd|axe|spear|staff|club|mace|hammer|scythe/.test(name)) assign('weapon', obj);
     else if (/wing/.test(name)) assign('wings', obj);
     else if (/tail/.test(name)) assign('tail', obj);
   });
@@ -191,15 +240,36 @@ function buildAutoRigFromScene(root: THREE.Object3D): MonsterAutoRig | null {
 
   for (const mesh of candidates) {
     const b = new THREE.Box3().setFromObject(mesh);
+    const ms = b.getSize(new THREE.Vector3());
     const c = b.getCenter(new THREE.Vector3());
     const relY = (c.y - rootBox.min.y) / Math.max(0.01, size.y);
     const relX = (c.x - center.x) / Math.max(0.01, size.x * 0.5);
-    if (relY > 0.72 && Math.abs(relX) < 0.35) assign('head', mesh);
-    else if (relY > 0.36 && relY <= 0.72 && Math.abs(relX) < 0.25) assign('hips', mesh);
-    else if (relY > 0.38 && relX <= -0.35) assign('armL', mesh);
-    else if (relY > 0.38 && relX >= 0.35) assign('armR', mesh);
-    else if (relY <= 0.38 && relX < -0.1) assign('legL', mesh);
-    else if (relY <= 0.38 && relX > 0.1) assign('legR', mesh);
+    const maxDim = Math.max(ms.x, ms.y, ms.z);
+    const minDim = Math.max(0.001, Math.min(ms.x, ms.y, ms.z));
+    const isElongated = maxDim / minDim > 3.6 && maxDim > size.y * 0.28 && Math.abs(relX) > 0.28;
+    if (isElongated && !rig.weapon) {
+      assign('weapon', mesh);
+    } else if (relY > 0.72 && Math.abs(relX) < 0.35) {
+      assign('head', mesh);
+    } else if (relY > 0.36 && relY <= 0.72 && Math.abs(relX) < 0.25) {
+      assign('hips', mesh);
+    } else if (relY > 0.52 && relX <= -0.32) {
+      assign('armL', mesh);
+    } else if (relY > 0.52 && relX >= 0.32) {
+      assign('armR', mesh);
+    } else if (relY > 0.34 && relY <= 0.52 && relX <= -0.32) {
+      assign('forearmL', mesh);
+    } else if (relY > 0.34 && relY <= 0.52 && relX >= 0.32) {
+      assign('forearmR', mesh);
+    } else if (relY > 0.18 && relY <= 0.38 && relX < -0.1) {
+      assign('legL', mesh);
+    } else if (relY > 0.18 && relY <= 0.38 && relX > 0.1) {
+      assign('legR', mesh);
+    } else if (relY <= 0.18 && relX < -0.1) {
+      assign('kneeL', mesh);
+    } else if (relY <= 0.18 && relX > 0.1) {
+      assign('kneeR', mesh);
+    }
   }
   return found > 0 ? rig : null;
 }
@@ -245,7 +315,7 @@ function buildNormalizedMaterial(
 
   if (src?.map) {
     src.map.colorSpace = THREE.SRGBColorSpace;
-    src.map.anisotropy = 4;
+    src.map.anisotropy = 8;
     src.map.needsUpdate = true;
   }
   if (src?.emissiveMap) {
@@ -267,6 +337,7 @@ function buildNormalizedMaterial(
     envMapIntensity: 0.9,
     alphaTest: src?.alphaTest ?? 0,
     transparent: Boolean(src?.transparent),
+    depthWrite: !src?.transparent,
     opacity: typeof src?.opacity === 'number' ? src.opacity : 1,
     side: THREE.DoubleSide,
   });
@@ -364,6 +435,7 @@ function normalizeMonsterScene(glbFile: string, gltf: GLTF): CachedMonsterGlbAss
     .multiply(new THREE.Matrix4().makeTranslation(-_center.x, -_box.min.y, -_center.z));
 
   const subMeshes: CachedMonsterSubMesh[] = [];
+  const retainedTextures = new Set<THREE.Texture>();
   for (const item of bakedGeos) {
     item.geo.applyMatrix4(normMatrix);
     if (!item.geo.getAttribute('normal')) {
@@ -371,8 +443,10 @@ function normalizeMonsterScene(glbFile: string, gltf: GLTF): CachedMonsterGlbAss
     }
     item.geo.computeBoundingBox();
     item.geo.computeBoundingSphere();
+    collectMaterialTextures(item.mat, retainedTextures);
     subMeshes.push({ geometry: item.geo, baseMaterial: item.mat });
   }
+  disposeUnusedGltfScene(sceneRoot, retainedTextures);
 
   return {
     glbFile,
@@ -408,6 +482,9 @@ export async function preloadMonsterGlbFile(
   const promise = (async (): Promise<CachedMonsterGlbAsset> => {
     const buffer = await fetchArrayBufferWithProgress(url, onBytes);
     const gltf = await parseGlbArrayBuffer(sharedLoader, buffer);
+    if (shouldUseLowMemoryAssetMode()) {
+      capObjectTexturesResolution(gltf.scene, 512, 256);
+    }
     const normalized = normalizeMonsterScene(glbFile, gltf);
     assetCache.set(glbFile, normalized);
     inFlightLoads.delete(glbFile);
@@ -448,32 +525,27 @@ export async function preloadMonsterGlbModelsForMap(
   mapData: WorldMapData,
   bossKind: MonsterKind | null,
   onProgress?: (fraction: number, label: string) => void,
+  onBytes?: (url: string, loaded: number, total: number, meta?: AssetFetchMeta) => void,
 ): Promise<void> {
-  const neededFiles = new Set<string>();
-  for (const sp of mapData.monsterSpawns) {
-    const stats = MONSTER_TIER_STATS[sp.kind];
-    if (stats?.glbFile) neededFiles.add(stats.glbFile);
-  }
-  if (bossKind) {
-    const bossStats = MONSTER_TIER_STATS[bossKind];
-    if (bossStats?.glbFile) neededFiles.add(bossStats.glbFile);
-  }
-  if (mapData.biome === 'demon_dungeon') {
-    for (const f of DEMON_DUNGEON_GLB_FILES) neededFiles.add(f);
-  }
-
-  const fileList = Array.from(neededFiles);
+  const fileList = getMonsterGlbFilesForMap(mapData, bossKind);
   if (fileList.length === 0) {
     onProgress?.(1, 'ไม่มีมอนสเตอร์ในเขตปลอดภัย');
     return;
   }
 
   let completed = 0;
+  let cursor = 0;
   const total = fileList.length;
-  await Promise.all(
-    fileList.map(async (file) => {
+  const concurrency = shouldUseLowMemoryAssetMode() ? 1 : 3;
+
+  const worker = async () => {
+    while (cursor < total) {
+      const file = fileList[cursor++];
+      const url = `/models/${file}`;
       try {
-        await preloadMonsterGlbFile(file);
+        await preloadMonsterGlbFile(file, (loaded, fileTotal, meta) => {
+          onBytes?.(url, loaded, fileTotal, meta);
+        });
       } catch (err) {
         console.warn(`Failed to preload monster GLB ${file}:`, err);
       }
@@ -482,8 +554,10 @@ export async function preloadMonsterGlbModelsForMap(
         completed / total,
         `กำลังโหลดโมเดลมอนสเตอร์ 3D (${completed}/${total})...`,
       );
-    }),
-  );
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()));
 }
 
 export async function preloadAllMonsterGlbModels(
@@ -495,7 +569,7 @@ export async function preloadAllMonsterGlbModels(
   const total = files.length;
   let completed = 0;
   let cursor = 0;
-  const concurrency = 3;
+  const concurrency = shouldUseLowMemoryAssetMode() ? 1 : 3;
 
   const worker = async () => {
     while (cursor < files.length) {
@@ -754,73 +828,64 @@ function buildArchetypeVertexSnippet(archetype: MonsterArchetype): string {
     }
 
     default: {
-      // biped_warrior, biped_shaman, biped_colossus — fluid humanoid articulated kinematics
+      // biped_warrior, biped_shaman, biped_colossus — crisp articulated kinematics (no weapon/limb rubber stretching)
       const isShaman = archetype === 'biped_shaman';
       const isColossus = archetype === 'biped_colossus';
       return `
       float yN = clamp(transformed.y, 0.0, 1.0);
-      float sideN = smoothstep(-0.05, 0.05, transformed.x) * 2.0 - 1.0;
+      float sideN = smoothstep(-0.03, 0.03, transformed.x) * 2.0 - 1.0;
       float idleAmt = clamp(1.0 - uWalkAmp - uWindupAmt - uStrikeAmt, 0.0, 1.0);
 
-      // Smooth articulated region masks
-      float legMask = smoothstep(0.47, 0.36, yN) * smoothstep(0.025, 0.085, abs(transformed.x));
-      float kneeMask = smoothstep(0.26, 0.14, yN) * smoothstep(0.025, 0.085, abs(transformed.x));
-      float ankleMask = smoothstep(0.11, 0.03, yN) * smoothstep(0.025, 0.085, abs(transformed.x));
-
-      float headClear = 1.0 - smoothstep(0.82, 0.96, yN) * (1.0 - smoothstep(0.21, 0.29, abs(transformed.x)));
-      float headMask = smoothstep(0.79, 0.90, yN) * (1.0 - smoothstep(0.15, 0.24, abs(transformed.x)));
-      float armMask = smoothstep(0.125, 0.205, abs(transformed.x)) * smoothstep(0.25, 0.45, yN) * headClear;
-      float elbowMask = armMask * clamp(smoothstep(0.60, 0.45, yN) + smoothstep(0.22, 0.31, abs(transformed.x)), 0.0, 1.0);
-      float wristMask = armMask * clamp(smoothstep(0.30, 0.42, abs(transformed.x)) + smoothstep(0.22, 0.36, transformed.z), 0.0, 1.0);
-      float hipBand = smoothstep(0.36, 0.50, yN);
-      float chestMask = smoothstep(0.50, 0.76, yN);
-      float torsoMask = smoothstep(0.42, 0.72, yN);
-      float crouchMask = smoothstep(0.06, 0.48, yN);
+      // Tight, anatomically clean region masks so arms + held weapons rotate rigidly together
+      float legSideWidth = ${isColossus ? '0.20' : '0.18'};
+      float legMask = smoothstep(0.45, 0.39, yN) * smoothstep(0.02, 0.06, abs(transformed.x)) * (1.0 - smoothstep(legSideWidth, legSideWidth + 0.06, abs(transformed.x)));
+      float kneeMask = smoothstep(0.24, 0.18, yN) * smoothstep(0.02, 0.06, abs(transformed.x)) * (1.0 - smoothstep(legSideWidth, legSideWidth + 0.06, abs(transformed.x)));
+      float headClear = 1.0 - smoothstep(0.84, 0.90, yN) * (1.0 - smoothstep(0.18, 0.24, abs(transformed.x)));
+      float headMask = smoothstep(0.80, 0.86, yN) * (1.0 - smoothstep(0.14, 0.20, abs(transformed.x)));
+      // Keep entire arm + held weapon (including long blades extending past hip/knee height) under ONE coherent shoulder mask (zero stretching/bending!)
+      float outerWeaponZone = smoothstep(legSideWidth + 0.01, legSideWidth + 0.06, abs(transformed.x)) * smoothstep(0.02, 0.08, yN);
+      float upperArmZone = smoothstep(0.13, 0.18, abs(transformed.x)) * smoothstep(0.30, 0.40, yN);
+      float armMask = clamp(max(upperArmZone, outerWeaponZone), 0.0, 1.0) * headClear;
+      float hipBand = smoothstep(0.38, 0.48, yN) * (1.0 - outerWeaponZone * 0.85);
+      float chestMask = smoothstep(0.50, 0.72, yN);
+      float torsoMask = smoothstep(0.43, 0.64, yN);
+      float crouchMask = smoothstep(0.08, 0.44, yN);
 
       vec3 hipPivot = vec3(sideN * 0.105, 0.44, 0.0);
       vec3 kneePivot = vec3(sideN * 0.105, 0.22, 0.0);
-      vec3 shPivot = vec3(sideN * 0.175, 0.72, 0.0);
-      vec3 elbPivot = vec3(sideN * 0.225, 0.56, 0.02);
-      vec3 wristPivot = vec3(sideN * 0.295, 0.48, 0.06);
+      vec3 shPivot = vec3(sideN * 0.175, 0.71, 0.0);
       vec3 spinePivot = vec3(0.0, 0.48, 0.0);
       vec3 chestPivot = vec3(0.0, 0.62, 0.0);
       vec3 neckPivot = vec3(0.0, 0.80, 0.0);
 
-      // 0. Alive breathing idle (ribcage expansion, subtle weight shift, gentle head scan, relaxed weapon sway)
-      float breath = sin(uAnimTime * 2.15);
-      float idleShift = sin(uAnimTime * 1.05);
-      transformed.y += breath * 0.011 * chestMask * idleAmt;
-      transformed.x += idleShift * 0.016 * hipBand * idleAmt;
-      transformed = mRotZ(transformed, spinePivot, -idleShift * 0.045 * torsoMask * idleAmt);
-      transformed = mRotY(transformed, neckPivot, sin(uAnimTime * 0.78) * 0.10 * headMask * idleAmt);
-      transformed = mRotX(transformed, shPivot, breath * 0.055 * armMask * idleAmt);
-      transformed = mRotZ(transformed, shPivot, sideN * (0.04 + 0.03 * breath) * armMask * idleAmt);
-      transformed = mRotX(transformed, elbPivot, -0.14 * elbowMask * idleAmt);
+      // 0. Alive breathing idle (gentle ribcage lift, subtle sway, calm arm poise)
+      float breath = sin(uAnimTime * 2.05);
+      float idleShift = sin(uAnimTime * 1.0);
+      transformed.y += breath * 0.008 * chestMask * idleAmt;
+      transformed.x += idleShift * 0.010 * hipBand * idleAmt;
+      transformed = mRotZ(transformed, spinePivot, -idleShift * 0.025 * torsoMask * idleAmt);
+      transformed = mRotY(transformed, neckPivot, sin(uAnimTime * 0.75) * 0.07 * headMask * idleAmt);
+      transformed = mRotX(transformed, shPivot, breath * 0.035 * armMask * idleAmt);
+      transformed = mRotZ(transformed, shPivot, sideN * (0.025 + 0.018 * breath) * armMask * idleAmt);
 
-      // 1. Natural humanoid walk cycle (contrapposto hip-vs-chest twist, heel-strike knee bend, weight shift, lagged arm swing)
+      // 1. Grounded stride cycle (clamped hip/knee angles, natural torso counter-twist, coherent arm swing)
       float legSwing = sin(uWalkCycle) * sideN;
       float legLift = cos(uWalkCycle) * sideN;
-      float kneeFlex = (0.08 + 0.36 * max(0.0, legLift) + 0.12 * max(0.0, legSwing)) * uWalkAmp * kneeMask;
+      float kneeFlex = (0.05 + 0.20 * max(0.0, legLift)) * uWalkAmp * kneeMask;
       transformed = mRotX(transformed, kneePivot, kneeFlex);
-      transformed = mRotX(transformed, hipPivot, -legSwing * 0.34 * uWalkAmp * legMask);
-      transformed = mRotX(transformed, vec3(sideN * 0.105, 0.08, 0.0), -0.12 * max(0.0, -legLift) * uWalkAmp * ankleMask);
+      transformed = mRotX(transformed, hipPivot, -legSwing * 0.26 * uWalkAmp * legMask);
 
-      // Pelvis sway & counter-rotation vs chest shoulders
-      float strideShift = cos(uWalkCycle) * 0.022 * uWalkAmp;
-      transformed.x += strideShift * hipBand;
-      transformed = mRotZ(transformed, spinePivot, -sin(uWalkCycle) * 0.055 * uWalkAmp * hipBand);
-      transformed = mRotY(transformed, spinePivot, sin(uWalkCycle) * 0.085 * uWalkAmp * hipBand * (1.0 - chestMask * 0.6));
-      transformed = mRotY(transformed, chestPivot, -sin(uWalkCycle) * 0.145 * uWalkAmp * chestMask);
-      transformed = mRotX(transformed, spinePivot, 0.075 * uWalkAmp * torsoMask);
-      transformed = mRotY(transformed, neckPivot, sin(uWalkCycle) * 0.07 * uWalkAmp * headMask);
-      transformed.y += (0.5 - 0.5 * cos(uWalkCycle * 2.0)) * 0.022 * uWalkAmp * smoothstep(0.18, 0.48, yN);
+      transformed.x += cos(uWalkCycle) * 0.014 * uWalkAmp * hipBand;
+      transformed = mRotZ(transformed, spinePivot, -sin(uWalkCycle) * 0.035 * uWalkAmp * hipBand);
+      transformed = mRotY(transformed, chestPivot, -sin(uWalkCycle) * 0.095 * uWalkAmp * chestMask);
+      transformed = mRotX(transformed, spinePivot, 0.055 * uWalkAmp * torsoMask);
+      transformed = mRotY(transformed, neckPivot, sin(uWalkCycle) * 0.045 * uWalkAmp * headMask);
+      transformed.y += (0.5 - 0.5 * cos(uWalkCycle * 2.0)) * 0.014 * uWalkAmp * smoothstep(0.22, 0.46, yN);
 
-      // Arms swing with natural elbow lag (slightly bent carrying a heavy weapon)
-      float armLag = sin(uWalkCycle - 0.35) * sideN;
-      float armElbWalk = -(0.18 + 0.22 * max(0.0, -armLag)) * uWalkAmp * elbowMask;
-      transformed = mRotX(transformed, elbPivot, armElbWalk);
-      transformed = mRotX(transformed, shPivot, armLag * 0.32 * uWalkAmp * armMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.06 * uWalkAmp * armMask);
+      // Rigid arm + weapon swing from shoulder (no bending along weapon shaft)
+      float armLag = sin(uWalkCycle - 0.28) * sideN;
+      transformed = mRotX(transformed, shPivot, armLag * 0.22 * uWalkAmp * armMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.04 * uWalkAmp * armMask);
 
       // 2. Style weights: 0 = diagonal cleave, 1 = 360 spin-slash, 2 = overhead slam/cross, 3 = wave cast
       float wSpin = smoothstep(0.5, 1.0, uAttackStyle) * (1.0 - smoothstep(1.0, 1.5, uAttackStyle));
@@ -841,97 +906,181 @@ function buildArchetypeVertexSnippet(archetype: MonsterArchetype): string {
       ${
         isShaman
           ? `
-      transformed.y -= 0.026 * uWindupAmt * crouchMask;
-      transformed = mRotX(transformed, wristPivot, -0.38 * uWindupAmt * wristMask);
-      transformed = mRotX(transformed, elbPivot, -0.48 * uWindupAmt * elbowMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.34 * uWindupAmt * armMask);
-      transformed = mRotX(transformed, shPivot, -0.68 * uWindupAmt * armMask);
-      transformed = mRotX(transformed, spinePivot, -0.20 * uWindupAmt * torsoMask);
+      transformed.y -= 0.018 * uWindupAmt * crouchMask;
+      transformed = mRotZ(transformed, shPivot, sideN * 0.20 * uWindupAmt * armMask);
+      transformed = mRotX(transformed, shPivot, -0.44 * uWindupAmt * armMask);
+      transformed = mRotX(transformed, spinePivot, -0.14 * uWindupAmt * torsoMask);
 
-      transformed = mRotX(transformed, wristPivot, 0.46 * uStrikeAmt * wristMask);
-      transformed = mRotX(transformed, elbPivot, -0.18 * uStrikeAmt * elbowMask);
-      transformed = mRotX(transformed, shPivot, -0.74 * uStrikeAmt * armMask);
-      transformed = mRotX(transformed, spinePivot, 0.26 * uStrikeAmt * torsoMask);
+      transformed = mRotX(transformed, shPivot, -0.48 * uStrikeAmt * armMask);
+      transformed = mRotX(transformed, spinePivot, 0.18 * uStrikeAmt * torsoMask);
       `
           : `
-      float swingArmMask = armMask * (0.28 + 0.72 * max(0.0, sideN * uSwingSide));
-      float swingElbMask = elbowMask * (0.28 + 0.72 * max(0.0, sideN * uSwingSide));
-      float swingWristMask = wristMask * (0.28 + 0.72 * max(0.0, sideN * uSwingSide));
+      // Active arm mask uses sharp side selection so weapon arm moves cleanly without dragging opposite shoulder
+      float activeArmSide = smoothstep(-0.08, 0.08, sideN * uSwingSide);
+      float swingArmMask = armMask * (0.18 + 0.82 * activeArmSide);
 
-      // --- WINDUP / ANTICIPATION ---
-      transformed.y -= (0.024 * windCleave + 0.036 * windSpin + 0.042 * windSlam + 0.020 * windCast) * crouchMask;
-      transformed = mRotX(transformed, kneePivot, (0.16 * windCleave + 0.24 * windSpin + 0.28 * windSlam + 0.14 * windCast) * kneeMask);
-      // Diagonal cleave anticipation (coiled torso, raised back shoulder, elbow cocked)
-      transformed = mRotX(transformed, wristPivot, -0.46 * windCleave * swingWristMask);
-      transformed = mRotZ(transformed, wristPivot, -uSwingSide * 0.26 * windCleave * swingWristMask);
-      transformed = mRotX(transformed, elbPivot, -0.54 * windCleave * swingElbMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.56 * windCleave * swingArmMask);
-      transformed = mRotX(transformed, shPivot, 0.30 * windCleave * swingArmMask);
-      transformed = mRotY(transformed, spinePivot, -0.46 * uSwingSide * windCleave * torsoMask);
-      transformed = mRotX(transformed, spinePivot, -0.14 * windCleave * torsoMask);
+      // --- WINDUP / ANTICIPATION (disciplined shoulder + torso coil, zero vertex shear on weapon) ---
+      transformed.y -= (0.016 * windCleave + 0.024 * windSpin + 0.030 * windSlam + 0.014 * windCast) * crouchMask;
+      transformed = mRotX(transformed, kneePivot, (0.10 * windCleave + 0.14 * windSpin + 0.18 * windSlam + 0.08 * windCast) * kneeMask);
 
-      // Spin-slash windup (deep crouch, weapon arm pulled far across back horizontally)
-      transformed = mRotY(transformed, spinePivot, -0.68 * uSwingSide * windSpin * torsoMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.85 * windSpin * armMask);
-      transformed = mRotX(transformed, shPivot, -0.22 * windSpin * armMask);
-      transformed = mRotY(transformed, shPivot, -0.45 * uSwingSide * windSpin * swingArmMask);
-      transformed = mRotX(transformed, elbPivot, -0.36 * windSpin * swingElbMask);
-      transformed = mRotX(transformed, spinePivot, 0.10 * windSpin * torsoMask);
+      // Diagonal cleave anticipation
+      transformed = mRotZ(transformed, shPivot, sideN * 0.34 * windCleave * swingArmMask);
+      transformed = mRotX(transformed, shPivot, -0.36 * windCleave * swingArmMask);
+      transformed = mRotY(transformed, spinePivot, -0.34 * uSwingSide * windCleave * torsoMask);
+      transformed = mRotX(transformed, spinePivot, -0.10 * windCleave * torsoMask);
 
-      // Overhead slam / 4-way cross windup (both arms high overhead, chest arched)
-      transformed = mRotX(transformed, wristPivot, -0.58 * windSlam * wristMask);
-      transformed = mRotX(transformed, elbPivot, -0.46 * windSlam * elbowMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.58 * windSlam * armMask);
-      transformed = mRotX(transformed, shPivot, -1.04 * windSlam * armMask);
-      transformed = mRotX(transformed, spinePivot, -0.28 * windSlam * torsoMask);
+      // Spin-slash windup (compact coil, balanced arms)
+      transformed = mRotY(transformed, spinePivot, -0.46 * uSwingSide * windSpin * torsoMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.42 * windSpin * armMask);
+      transformed = mRotX(transformed, shPivot, -0.16 * windSpin * armMask);
 
-      // Directional wave cast windup
-      transformed = mRotY(transformed, spinePivot, -0.38 * windCast * torsoMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.48 * windCast * swingArmMask);
-      transformed = mRotX(transformed, shPivot, -0.64 * windCast * swingArmMask);
-      transformed = mRotX(transformed, elbPivot, -0.42 * windCast * swingElbMask);
+      // Overhead slam / 4-way cross windup (both arms lift rigidly together)
+      transformed = mRotZ(transformed, shPivot, sideN * 0.24 * windSlam * armMask);
+      transformed = mRotX(transformed, shPivot, -0.74 * windSlam * armMask);
+      transformed = mRotX(transformed, spinePivot, -0.18 * windSlam * torsoMask);
 
-      // --- STRIKE / FOLLOW-THROUGH ---
-      transformed.y -= (0.022 * strikeCleave + 0.028 * strikeSpin + 0.048 * strikeSlam + 0.018 * strikeCast) * crouchMask;
-      transformed = mRotX(transformed, kneePivot, (0.18 * strikeCleave + 0.22 * strikeSpin + 0.34 * strikeSlam + 0.14 * strikeCast) * kneeMask);
+      // Wave cast windup
+      transformed = mRotY(transformed, spinePivot, -0.26 * windCast * torsoMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.28 * windCast * swingArmMask);
+      transformed = mRotX(transformed, shPivot, -0.46 * windCast * swingArmMask);
 
-      // Diagonal cleave strike (hip whip -> chest follow -> diagonal arm sweep -> wrist snap)
-      transformed = mRotX(transformed, wristPivot, 0.64 * strikeCleave * swingWristMask);
-      transformed = mRotZ(transformed, wristPivot, uSwingSide * 0.32 * strikeCleave * swingWristMask);
-      transformed = mRotX(transformed, elbPivot, -0.14 * strikeCleave * swingElbMask);
-      transformed = mRotZ(transformed, shPivot, -sideN * 0.34 * strikeCleave * swingArmMask);
-      transformed = mRotX(transformed, shPivot, -0.92 * strikeCleave * swingArmMask);
-      transformed = mRotY(transformed, spinePivot, 0.54 * uSwingSide * strikeCleave * torsoMask);
-      transformed = mRotX(transformed, spinePivot, ${isColossus ? '0.26' : '0.22'} * strikeCleave * torsoMask);
+      // --- STRIKE / FOLLOW-THROUGH (clean rotational arc, zero stretching) ---
+      transformed.y -= (0.018 * strikeCleave + 0.022 * strikeSpin + 0.036 * strikeSlam + 0.014 * strikeCast) * crouchMask;
+      transformed = mRotX(transformed, kneePivot, (0.12 * strikeCleave + 0.14 * strikeSpin + 0.22 * strikeSlam + 0.08 * strikeCast) * kneeMask);
 
-      // Spin-slash strike (wide outstretched sweeping horizontal sword arc)
-      transformed = mRotY(transformed, spinePivot, 0.72 * uSwingSide * strikeSpin * torsoMask);
-      transformed = mRotZ(transformed, shPivot, sideN * 0.92 * strikeSpin * armMask);
-      transformed = mRotY(transformed, shPivot, 0.52 * uSwingSide * strikeSpin * armMask);
-      transformed = mRotX(transformed, elbPivot, -0.06 * strikeSpin * elbowMask);
-      transformed = mRotZ(transformed, wristPivot, uSwingSide * 0.26 * strikeSpin * swingWristMask);
-      transformed = mRotX(transformed, spinePivot, 0.18 * strikeSpin * torsoMask);
+      // Diagonal cleave strike
+      transformed = mRotZ(transformed, shPivot, -sideN * 0.22 * strikeCleave * swingArmMask);
+      transformed = mRotX(transformed, shPivot, 0.56 * strikeCleave * swingArmMask);
+      transformed = mRotY(transformed, spinePivot, 0.42 * uSwingSide * strikeCleave * torsoMask);
+      transformed = mRotX(transformed, spinePivot, ${isColossus ? '0.20' : '0.16'} * strikeCleave * torsoMask);
+
+      // Spin-slash strike (horizontal sweep driven smoothly by spine & pivot rotation)
+      transformed = mRotY(transformed, spinePivot, 0.48 * uSwingSide * strikeSpin * torsoMask);
+      transformed = mRotZ(transformed, shPivot, sideN * 0.48 * strikeSpin * armMask);
+      transformed = mRotX(transformed, spinePivot, 0.12 * strikeSpin * torsoMask);
 
       // Overhead slam / 4-way cross strike
-      transformed = mRotX(transformed, wristPivot, 0.78 * strikeSlam * wristMask);
-      transformed = mRotX(transformed, elbPivot, -0.10 * strikeSlam * elbowMask);
-      transformed = mRotZ(transformed, shPivot, -sideN * 0.22 * strikeSlam * armMask);
-      transformed = mRotX(transformed, shPivot, -0.84 * strikeSlam * armMask);
-      transformed = mRotX(transformed, spinePivot, 0.34 * strikeSlam * torsoMask);
+      transformed = mRotZ(transformed, shPivot, -sideN * 0.14 * strikeSlam * armMask);
+      transformed = mRotX(transformed, shPivot, 0.62 * strikeSlam * armMask);
+      transformed = mRotX(transformed, spinePivot, 0.26 * strikeSlam * torsoMask);
 
       // Wave cast strike
-      transformed = mRotY(transformed, spinePivot, 0.42 * strikeCast * torsoMask);
-      transformed = mRotX(transformed, shPivot, -0.88 * strikeCast * swingArmMask);
-      transformed = mRotX(transformed, wristPivot, 0.54 * strikeCast * swingWristMask);
-      transformed = mRotX(transformed, spinePivot, 0.22 * strikeCast * torsoMask);
+      transformed = mRotY(transformed, spinePivot, 0.30 * strikeCast * torsoMask);
+      transformed = mRotX(transformed, shPivot, 0.48 * strikeCast * swingArmMask);
+      transformed = mRotX(transformed, spinePivot, 0.16 * strikeCast * torsoMask);
       `
       }
 
       // 4. Hit recoil
-      transformed = mRotX(transformed, chestPivot, -0.16 * uHitRecoil * torsoMask);
+      transformed = mRotX(transformed, chestPivot, -0.12 * uHitRecoil * torsoMask);
       `;
     }
   }
+}
+
+function buildFragmentTintSnippet(stats: MonsterTierStats): string | null {
+  const hasDesat = typeof stats.colorDesaturate === 'number' && stats.colorDesaturate > 0.001;
+  const hasBright = typeof stats.colorBrightness === 'number' && Math.abs(stats.colorBrightness - 1) > 0.001;
+  const hasTint = typeof stats.colorTintHex === 'number';
+  if (!hasDesat && !hasBright && !hasTint) return null;
+  const desat = Math.max(0, Math.min(1, stats.colorDesaturate ?? 0)).toFixed(3);
+  const bright = Math.max(0.02, Math.min(3, stats.colorBrightness ?? 1)).toFixed(3);
+  const tint = hasTint ? new THREE.Color(stats.colorTintHex) : new THREE.Color(0xffffff);
+  return `#include <map_fragment>
+  {
+    float _mtLuma = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(_mtLuma), ${desat});
+    diffuseColor.rgb *= vec3(${tint.r.toFixed(3)}, ${tint.g.toFixed(3)}, ${tint.b.toFixed(3)}) * ${bright};
+  }`;
+}
+
+function attachMonsterTintShader(mat: THREE.Material, stats: MonsterTierStats): void {
+  const fragPatch = buildFragmentTintSnippet(stats);
+  if (!fragPatch) return;
+  const tintKey = `tint_${stats.kind}_${stats.colorTintHex ?? 0}_${stats.colorDesaturate ?? 0}_${stats.colorBrightness ?? 1}`;
+  mat.customProgramCacheKey = () => tintKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', fragPatch);
+  };
+  mat.needsUpdate = true;
+}
+
+const SNOW_FRAGMENT_PATCH = `
+  {
+    float _iceLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+    float _iceLift = smoothstep(0.04, 0.80, _iceLum);
+    float _veinA = sin(vIceLocalPos.x * 26.0 + vIceLocalPos.y * 19.0 + sin(vIceLocalPos.z * 21.0) * 1.4);
+    float _veinB = cos(vIceLocalPos.y * 31.0 - vIceLocalPos.z * 23.0 + sin(vIceLocalPos.x * 18.0) * 1.3);
+    float _crystalVein = pow(max(0.0, 1.0 - abs(_veinA * 0.55 + _veinB * 0.45)), 4.5);
+    vec3 _iceDeepCore = vec3(0.16, 0.46, 0.78);
+    vec3 _iceMidBody = vec3(0.56, 0.86, 0.99);
+    vec3 _iceFrostCrest = vec3(0.91, 0.98, 1.00);
+    vec3 _crystalCol = mix(_iceDeepCore, _iceMidBody, smoothstep(0.0, 0.58, _iceLift));
+    _crystalCol = mix(_crystalCol, _iceFrostCrest, smoothstep(0.52, 1.0, _iceLift));
+    _crystalCol = mix(_crystalCol, vec3(0.84, 0.97, 1.0), _crystalVein * 0.48);
+    diffuseColor.rgb = mix(diffuseColor.rgb, _crystalCol, 0.92);
+  }`;
+
+const ICE_SPIRIT_FRAGMENT_PATCH = `
+  {
+    float _iceLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+    float _iceLift = smoothstep(0.04, 0.82, _iceLum);
+    float _veinA = sin(vIceLocalPos.x * 22.0 + vIceLocalPos.y * 24.0 + cos(vIceLocalPos.z * 19.0) * 1.6);
+    float _crystalVein = pow(max(0.0, 1.0 - abs(_veinA)), 4.0);
+    vec3 _iceDeep = vec3(0.10, 0.42, 0.84);
+    vec3 _iceMid = vec3(0.46, 0.86, 1.00);
+    vec3 _iceCrest = vec3(0.92, 0.99, 1.00);
+    vec3 _iceCol = mix(_iceDeep, _iceMid, smoothstep(0.0, 0.55, _iceLift));
+    _iceCol = mix(_iceCol, _iceCrest, smoothstep(0.50, 1.0, _iceLift));
+    _iceCol = mix(_iceCol, vec3(0.76, 0.97, 1.0), _crystalVein * 0.52);
+    diffuseColor.rgb = mix(diffuseColor.rgb, _iceCol, 0.95);
+  }`;
+
+const ICE_FRESNEL_EMISSIVE_PATCH = `
+  {
+    vec3 _vN = normalize(vNormal);
+    vec3 _vV = normalize(vViewPosition);
+    float _iceRim = pow(clamp(1.0 - max(dot(_vN, _vV), 0.0), 0.0, 1.0), 2.35);
+    float _facet = pow(max(0.0, sin(vIceLocalPos.y * 28.0 + vIceLocalPos.x * 18.0)), 6.0) * 0.25;
+    vec3 _rimTint = mix(vec3(0.10, 0.46, 0.86), vec3(0.68, 0.95, 1.00), _iceRim);
+    totalEmissiveRadiance += _rimTint * (0.18 + _iceRim * 0.72 + _facet);
+  }`;
+
+function applySnowVariantPbrProps(mat: THREE.MeshStandardMaterial, isIceSpirit = false): void {
+  if (isIceSpirit) {
+    mat.color.setHex(0xd4f4ff);
+    mat.roughness = 0.16;
+    mat.metalness = 0.28;
+    mat.emissive.setHex(0x0b6fb4);
+    mat.emissiveIntensity = 0.42;
+    mat.emissiveMap = null;
+    return;
+  }
+  mat.color.setHex(0xdcf5ff);
+  mat.roughness = Math.min(typeof mat.roughness === 'number' ? mat.roughness : 0.22, 0.20);
+  mat.metalness = Math.max(typeof mat.metalness === 'number' ? mat.metalness : 0.20, 0.22);
+  mat.emissive.setHex(0x13598c);
+  mat.emissiveIntensity = 0.26;
+  mat.emissiveMap = null;
+}
+
+function attachSnowShaderOnly(mat: THREE.MeshStandardMaterial, isIceSpirit = false): void {
+  applySnowVariantPbrProps(mat, isIceSpirit);
+  mat.customProgramCacheKey = () => (isIceSpirit ? 'monster_ice_spirit_skinned_v2' : 'monster_crystal_ice_skinned_v2');
+  mat.onBeforeCompile = (shader) => {
+    const fragPatch = isIceSpirit ? ICE_SPIRIT_FRAGMENT_PATCH : SNOW_FRAGMENT_PATCH;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vIceLocalPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvIceLocalPos = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vIceLocalPos;')
+      .replace('#include <map_fragment>', `#include <map_fragment>\n${fragPatch}`)
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>\n${ICE_FRESNEL_EMISSIVE_PATCH}`,
+      );
+  };
+  mat.needsUpdate = true;
 }
 
 function attachMonsterAnimShader(
@@ -939,9 +1088,15 @@ function attachMonsterAnimShader(
   archetype: MonsterArchetype,
   uniforms: MonsterAnimUniforms,
   cachePrefix: string,
+  tintStats?: MonsterTierStats,
+  snowVariant = false,
+  isIceSpirit = false,
 ): void {
   const patch = buildArchetypeVertexSnippet(archetype);
-  mat.customProgramCacheKey = () => `${cachePrefix}_${archetype}`;
+  const fragPatch = tintStats && !snowVariant && !isIceSpirit ? buildFragmentTintSnippet(tintStats) : null;
+  const iceSuffix = isIceSpirit ? '_ice_spirit_v2' : snowVariant ? '_crystal_ice_v2' : '';
+  mat.customProgramCacheKey = () =>
+    `${cachePrefix}_${archetype}${iceSuffix}${fragPatch && tintStats ? `_t_${tintStats.kind}` : ''}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uAnimTime = uniforms.uAnimTime;
     shader.uniforms.uWalkCycle = uniforms.uWalkCycle;
@@ -955,9 +1110,22 @@ function attachMonsterAnimShader(
     shader.uniforms.uHalfW = uniforms.uHalfW;
     shader.uniforms.uHalfD = uniforms.uHalfD;
 
+    const addIceVarying = (snowVariant || isIceSpirit) && !(mat instanceof THREE.MeshDepthMaterial);
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\n${GLSL_COMMON_HELPERS}`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\n{\n${patch}\n}`);
+      .replace('#include <common>', `#include <common>\n${addIceVarying ? 'varying vec3 vIceLocalPos;\n' : ''}${GLSL_COMMON_HELPERS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n{\n${patch}\n}${addIceVarying ? '\nvIceLocalPos = position;' : ''}`);
+    if (addIceVarying) {
+      const iceFrag = isIceSpirit ? ICE_SPIRIT_FRAGMENT_PATCH : SNOW_FRAGMENT_PATCH;
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vIceLocalPos;')
+        .replace('#include <map_fragment>', `#include <map_fragment>\n${iceFrag}`)
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>\n${ICE_FRESNEL_EMISSIVE_PATCH}`,
+        );
+    } else if (fragPatch) {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', fragPatch);
+    }
   };
 }
 
@@ -972,6 +1140,9 @@ export function instantiateMonsterGlbModel(
 ): InstantiatedMonsterModel | null {
   const asset = assetCache.get(stats.glbFile);
   if (!asset) return null;
+
+  const isSnow = Boolean(stats.snowVariant);
+  const isIceSpirit = stats.kind === 'lv90_ice_titan_boss';
 
   const root = new THREE.Group();
   root.name = `MonsterGlb_${stats.kind}`;
@@ -991,19 +1162,29 @@ export function instantiateMonsterGlbModel(
     cloned.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
-        mesh.castShadow = true;
+        mesh.castShadow = stats.isBoss;
         mesh.receiveShadow = false;
         mesh.frustumCulled = false;
         meshes.push(mesh);
         if (Array.isArray(mesh.material)) {
           const nextMats = mesh.material.map((m) => {
             const clonedMat = trackDisposable((m as THREE.MeshStandardMaterial).clone());
+            if (isSnow || isIceSpirit) {
+              attachSnowShaderOnly(clonedMat, isIceSpirit);
+            } else {
+              attachMonsterTintShader(clonedMat, stats);
+            }
             materials.push(clonedMat);
             return clonedMat;
           });
           mesh.material = nextMats;
         } else if (mesh.material) {
           const clonedMat = trackDisposable((mesh.material as THREE.MeshStandardMaterial).clone());
+          if (isSnow || isIceSpirit) {
+            attachSnowShaderOnly(clonedMat, isIceSpirit);
+          } else {
+            attachMonsterTintShader(clonedMat, stats);
+          }
           mesh.material = clonedMat;
           materials.push(clonedMat);
         }
@@ -1045,18 +1226,20 @@ export function instantiateMonsterGlbModel(
       side: THREE.DoubleSide,
     }),
   );
-  attachMonsterAnimShader(depthMat, stats.archetype, animUniforms, 'monster_depth_v3');
+  attachMonsterAnimShader(depthMat, stats.archetype, animUniforms, 'monster_depth_v4');
 
   const meshes: THREE.Mesh[] = [];
   const materials: THREE.MeshStandardMaterial[] = [];
   for (const sub of asset.subMeshes) {
     const mat = trackDisposable(sub.baseMaterial.clone());
-    attachMonsterAnimShader(mat, stats.archetype, animUniforms, 'monster_anim_v3');
+    if (isSnow || isIceSpirit) applySnowVariantPbrProps(mat, isIceSpirit);
+    attachMonsterAnimShader(mat, stats.archetype, animUniforms, 'monster_anim_v4', stats, isSnow, isIceSpirit);
     materials.push(mat);
 
     const mesh = new THREE.Mesh(sub.geometry, mat);
-    mesh.castShadow = true;
+    mesh.castShadow = stats.isBoss;
     mesh.receiveShadow = false;
+    mesh.frustumCulled = false;
     mesh.customDepthMaterial = depthMat;
     meshes.push(mesh);
     root.add(mesh);
@@ -1086,9 +1269,15 @@ export function instantiateMonsterFallbackModel(
   root.name = `MonsterFallback_${stats.kind}`;
   root.scale.setScalar(stats.targetHeight);
 
+  const fallbackColor = new THREE.Color(
+    stats.colorTintHex ?? (stats.isBoss ? 0x451a03 : 0x3f2e1d),
+  );
+  if (typeof stats.colorBrightness === 'number') {
+    fallbackColor.multiplyScalar(Math.max(0.1, Math.min(2, stats.colorBrightness)));
+  }
   const primaryMat = trackDisposable(
     new THREE.MeshStandardMaterial({
-      color: stats.isBoss ? 0x451a03 : 0x3f2e1d,
+      color: fallbackColor,
       roughness: 0.52,
       metalness: 0.36,
       emissive: new THREE.Color(0x110a02),
@@ -1126,7 +1315,7 @@ export function instantiateMonsterFallbackModel(
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, 0, rz);
-    m.castShadow = true;
+    m.castShadow = stats.isBoss;
     meshes.push(m);
     root.add(m);
   };
@@ -1181,7 +1370,7 @@ let portraitRimLight: THREE.DirectionalLight | null = null;
 let portraitFillLight: THREE.PointLight | null = null;
 
 function ensurePortraitRig(): boolean {
-  if (typeof document === 'undefined') return false;
+  if (typeof document === 'undefined' || shouldUseLowMemoryAssetMode()) return false;
   if (portraitRenderer && portraitScene && portraitCamera) return true;
 
   try {
@@ -1359,6 +1548,9 @@ export function onMonsterPortraitReady(
   kind: MonsterKind,
   listener: (url: string) => void,
 ): () => void {
+  if (shouldUseLowMemoryAssetMode()) {
+    return () => {};
+  }
   const existing = portraitCache.get(kind);
   if (existing) {
     listener(existing);

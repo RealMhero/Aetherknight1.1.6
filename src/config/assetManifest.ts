@@ -50,6 +50,9 @@ export const ORNATE_BUTTON_BG_URL =
 export const FRIENDS_MENU_ICON_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhGM3zBP4dcWcQmIVPmRvYnGawTFJXqLUXtCB4GtkMNmD2p5ZaU6mGvTGurtnYSBdet7EHgBRhML9AVvQrNwkMMQeQZKVH-43h_N2oFa7iNhOGkXO15z7kRD6HtqhVd8YlTx-BQX4r3MWuC6owf1HsA2QZQaGkE12IU57tB9n2MCL5VNOIaz16LKgdqdnBg/s2048/4966.png';
 
+export const ICE_GROUND_SHEET_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiXa4cbzI8DJXBIpJ84XSr29xfqJ_ovg6FHhmkRPI39qvLCuDO5tl-_JK8UnhvlC0Ua43BHFTsjcYtnvbVc4HMhuDYy3wmRi_f-5XwKK3Jc1FTPrSaz-8lDTx5I90148sb7G32oXFOQoIrgGWauyyzhno8SBt77LrSfRBYfY86x7FusbLJp-NqGfwqK2aHF/s1344/6101.png';
+
 export type AssetCategory = 'model' | 'image' | 'audio';
 export type GitHubCdnSource = 'raw' | 'jsdelivr';
 
@@ -950,6 +953,7 @@ export const ALL_PRELOAD_IMAGE_PATHS: readonly string[] = [
   ASSASSIN_WOLF_SKILL_SHEET_URL,
   ASSASSIN_EQUIP_SHEET_URL,
   FRIENDS_MENU_ICON_URL,
+  ICE_GROUND_SHEET_URL,
 ];
 
 export const LEGACY_LOCAL_HEAVY_PATHS: readonly string[] = [
@@ -990,18 +994,23 @@ const LOCAL_BUNDLED_ASSET_PATHS = new Set<string>([
   '/src/assets/images/elf_boots_icons_1797256331351.jpg',
 ]);
 
+const isDirectLocalAsset = (logicalPath: string): boolean =>
+  logicalPath.startsWith('https://') ||
+  logicalPath.startsWith('http://') ||
+  logicalPath.startsWith('data:') ||
+  logicalPath.startsWith('blob:') ||
+  logicalPath.startsWith('/assets/buffs/') ||
+  logicalPath.startsWith('/assets/potions/') ||
+  logicalPath.startsWith('/assets/terrain/') ||
+  logicalPath.startsWith('/ui/hud_4390/') ||
+  LOCAL_BUNDLED_ASSET_PATHS.has(logicalPath);
+
 export function resolveAssetUrl(
   logicalPath: string,
   source: GitHubCdnSource = 'raw',
 ): string {
   if (!logicalPath) return '';
-  if (
-    logicalPath.startsWith('https://') ||
-    logicalPath.startsWith('http://') ||
-    logicalPath.startsWith('data:') ||
-    logicalPath.startsWith('blob:') ||
-    LOCAL_BUNDLED_ASSET_PATHS.has(logicalPath)
-  ) {
+  if (isDirectLocalAsset(logicalPath)) {
     return logicalPath;
   }
   const repoPath =
@@ -1014,13 +1023,7 @@ export function resolveAssetUrl(
 
 export function getAssetCandidateUrls(logicalPath: string): string[] {
   if (!logicalPath) return [];
-  if (
-    logicalPath.startsWith('https://') ||
-    logicalPath.startsWith('http://') ||
-    logicalPath.startsWith('data:') ||
-    logicalPath.startsWith('blob:') ||
-    LOCAL_BUNDLED_ASSET_PATHS.has(logicalPath)
-  ) {
+  if (isDirectLocalAsset(logicalPath)) {
     return [logicalPath];
   }
   const rawUrl = resolveAssetUrl(logicalPath, 'raw');
@@ -1099,7 +1102,7 @@ export function subscribeAssetFailures(
 
 export async function preloadImageWithFallback(
   logicalPath: string,
-  options?: { forceReload?: boolean; timeoutMs?: number; crossOrigin?: boolean },
+  options?: { forceReload?: boolean; timeoutMs?: number; crossOrigin?: boolean; skipDecode?: boolean },
 ): Promise<{ ok: boolean; url: string; reason?: string }> {
   const candidates = getAssetCandidateUrls(logicalPath);
   const timeoutMs = options?.timeoutMs ?? 8000;
@@ -1130,7 +1133,7 @@ export async function preloadImageWithFallback(
         img.crossOrigin = 'anonymous';
       }
       img.onload = () => {
-        if (typeof img.decode === 'function') {
+        if (!options?.skipDecode && typeof img.decode === 'function') {
           img.decode().catch(() => {}).finally(() => finish(true));
         } else {
           finish(true);

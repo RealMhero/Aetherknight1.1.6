@@ -11,6 +11,11 @@ import {
   onMonsterGlbReady,
   preloadMonsterGlbFile,
 } from './monsterGlbModels';
+import {
+  type AuraKnightBossGlbHandle,
+  createAuraKnightBossGlbInstance,
+  onCharacterGlbModelsReady,
+} from './character/glbModels';
 import { createBannerNameplateTexture } from './nameplateRenderer';
 import { PHARAOH_BOSS_CONFIG } from './pharaohSpawnConfig';
 import {
@@ -36,7 +41,81 @@ export type BossSkillKind =
   | 'lord_crimson_wave'
   | 'lord_cataclysm_cross'
   | 'mini_quake_slam'
-  | 'mini_blood_wave';
+  | 'mini_blood_wave'
+  | 'ice_spike_barrage'
+  | 'ice_boulder_roll'
+  | 'ice_cross_beam'
+  | 'summit_jump_plunge'
+  | 'summit_ice_wave_slash'
+  | 'summit_divine_sword_rain';
+
+const SUMMIT_BOSS_SKILL_CFG = {
+  plunge: {
+    radius: 7.2,
+    colorHex: 0x38bdf8,
+    coreColorHex: 0x818cf8,
+    windupSec: 1.15,
+    attackSec: 0.78,
+    cooldownSec: 1.85,
+    damageMult: 1.45,
+  },
+  waveSlash: {
+    width: 5.8,
+    range: 30,
+    speed: 21.0,
+    colorHex: 0x818cf8,
+    coreColorHex: 0xe0f7ff,
+    windupSec: 1.05,
+    attackSec: 0.76,
+    cooldownSec: 1.85,
+    damageMult: 1.35,
+  },
+  swordRain: {
+    circleRadius: 3.8,
+    count: 7,
+    colorHex: 0x60a5fa,
+    coreColorHex: 0xe0f7ff,
+    windupSec: 1.25,
+    attackSec: 0.85,
+    cooldownSec: 2.25,
+    damageMult: 1.55,
+  },
+} as const;
+
+const ICE_BOSS_SKILL_CFG = {
+  spikes: {
+    radius: 4.0,
+    colorHex: 0x38bdf8,
+    coreColorHex: 0xe0f7ff,
+    windupSec: 0.92,
+    attackSec: 0.72,
+    cooldownSec: 1.5,
+    damageMult: 1.55,
+  },
+  boulder: {
+    width: 5.4,
+    radius: 2.75,
+    range: 36,
+    speed: 16.0,
+    colorHex: 0x0ea5e9,
+    coreColorHex: 0xe0f7ff,
+    windupSec: 1.02,
+    attackSec: 0.78,
+    cooldownSec: 1.6,
+    damageMult: 1.85,
+  },
+  cross: {
+    length: 34,
+    width: 5.0,
+    halfWidth: 2.5,
+    colorHex: 0x38bdf8,
+    coreColorHex: 0xe0f7ff,
+    windupSec: 1.25,
+    attackSec: 0.85,
+    cooldownSec: 2.1,
+    damageMult: 2.15,
+  },
+} as const;
 
 const DUNGEON_BOSS_SKILL_CFG = {
   mini: {
@@ -128,6 +207,12 @@ export interface MonsterAttackEvent {
   targetPos?: THREE.Vector3;
   vfxColorHex?: number;
   projectileSpeed?: number;
+  monsterKind?: MonsterKind;
+  iceSkill?: 'ice_spike_barrage' | 'ice_boulder_roll' | 'ice_cross_beam';
+  summitSkill?: 'summit_jump_plunge' | 'summit_ice_wave_slash' | 'summit_divine_sword_rain';
+  swordRainTargets?: THREE.Vector3[];
+  boulderRadius?: number;
+  boulderRange?: number;
 }
 
 function shortestAngleDiff(from: number, to: number): number {
@@ -139,6 +224,39 @@ function shortestAngleDiff(from: number, to: number): number {
 function smoothstep01(edge0: number, edge1: number, x: number): number {
   const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+function createMonsterSoftMistTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const blobs = [
+      { x: 64, y: 64, r: 58, a: 0.42 },
+      { x: 48, y: 52, r: 36, a: 0.34 },
+      { x: 80, y: 54, r: 36, a: 0.32 },
+      { x: 54, y: 78, r: 36, a: 0.3 },
+      { x: 76, y: 76, r: 34, a: 0.28 },
+    ];
+    for (const b of blobs) {
+      const g = ctx.createRadialGradient(b.x, b.y, b.r * 0.08, b.x, b.y, b.r);
+      g.addColorStop(0, `rgba(255,255,255,${b.a})`);
+      g.addColorStop(0.45, `rgba(235,245,255,${b.a * 0.6})`);
+      g.addColorStop(0.8, `rgba(210,225,255,${b.a * 0.2})`);
+      g.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 const _toPlayer = new THREE.Vector3();
@@ -154,15 +272,16 @@ function getSharedLevelLabelTexture(
   level: number,
   isBoss: boolean,
   nameColorHex = '#ffffff',
+  showQuestIcon = false,
 ): { texture: THREE.CanvasTexture; aspectRatio: number } {
-  const isQuestMonster = level === 33;
-  const key = `${isBoss ? 'boss' : 'mob'}_${name}_${level}_${nameColorHex}_${isQuestMonster}`;
+  const showScroll = level === 33 && showQuestIcon;
+  const key = `${isBoss ? 'boss' : 'mob'}_${name}_${level}_${nameColorHex}_${showScroll}`;
   const cached = levelLabelTexCache.get(key);
   if (cached) return cached;
 
   const text = isBoss
-    ? (isQuestMonster ? `BOSS ${name} Lv.${level} 📜` : `BOSS ${name} Lv.${level}`)
-    : (isQuestMonster ? `${name} Lv.${level} 📜` : `${name} Lv.${level}`);
+    ? (showScroll ? `BOSS ${name} Lv.${level} 📜` : `BOSS ${name} Lv.${level}`)
+    : (showScroll ? `${name} Lv.${level} 📜` : `${name} Lv.${level}`);
   const accentHex = isBoss ? '#fbbf24' : nameColorHex;
   const banner = createBannerNameplateTexture({
     text,
@@ -177,6 +296,31 @@ function getSharedLevelLabelTexture(
   };
   levelLabelTexCache.set(key, entry);
   return entry;
+}
+
+let sharedSoftOrbGlowTex: THREE.CanvasTexture | null = null;
+function getSoftOrbGlowTexture(): THREE.CanvasTexture {
+  if (sharedSoftOrbGlowTex) return sharedSoftOrbGlowTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.28, 'rgba(255,244,215,0.82)');
+    g.addColorStop(0.6, 'rgba(255,180,120,0.28)');
+    g.addColorStop(1, 'rgba(255,120,60,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  sharedSoftOrbGlowTex = tex;
+  return tex;
 }
 
 function buildMonsterCrescentGeo(
@@ -394,6 +538,7 @@ export class DemonMonster {
   private muzzleAnchor: THREE.Object3D;
 
   private currentModelRoot: THREE.Group | null = null;
+  private auraBossHandle: AuraKnightBossGlbHandle | null = null;
   private glbMeshes: THREE.Mesh[] = [];
   private glbMaterials: THREE.MeshStandardMaterial[] = [];
   private glbBaseEmissives: THREE.Color[] = [];
@@ -413,29 +558,53 @@ export class DemonMonster {
   private swipeArcMesh: THREE.Mesh;
   private swipeMat: THREE.ShaderMaterial;
   private windupRingMesh: THREE.Mesh;
-  private windupRingMat: THREE.MeshBasicMaterial;
+  private windupRingMat: THREE.ShaderMaterial;
   private attackBurstRingMesh: THREE.Mesh;
-  private attackBurstRingMat: THREE.MeshBasicMaterial;
+  private attackBurstRingMat: THREE.ShaderMaterial;
   private chargeOrbGroup: THREE.Group;
   private chargeOrbCore: THREE.Mesh;
-  private chargeOrbHalo: THREE.Mesh;
-  private chargeOrbMat: THREE.MeshBasicMaterial;
-  private chargeHaloMat: THREE.MeshBasicMaterial;
+  private chargeOrbHalo: THREE.Sprite;
+  private chargeOrbMat: THREE.ShaderMaterial;
+  private chargeHaloMat: THREE.SpriteMaterial;
 
   // Dedicated Boss Skill Telegraphs (Pharaoh Lv.60, Dungeon Mini-Boss Lv.65, Final Demon Lord Lv.70)
   private bossSlamTelegraphMesh: THREE.Mesh | null = null;
-  private bossSlamTelegraphMat: THREE.MeshBasicMaterial | null = null;
+  private bossSlamTelegraphMat: THREE.ShaderMaterial | null = null;
   private bossSlamBorderMesh: THREE.Mesh | null = null;
   private bossSlamBorderMat: THREE.MeshBasicMaterial | null = null;
   private bossWaveTelegraphMesh: THREE.Mesh | null = null;
-  private bossWaveTelegraphMat: THREE.MeshBasicMaterial | null = null;
+  private bossWaveTelegraphMat: THREE.ShaderMaterial | null = null;
   private bossCrossTelegraphGroup: THREE.Group | null = null;
-  private bossCrossTelegraphMats: THREE.MeshBasicMaterial[] = [];
+  private bossCrossTelegraphMats: THREE.ShaderMaterial[] = [];
+  private summitSwordRainTelegraphGroup: THREE.Group | null = null;
+  private summitSwordRainMats: THREE.ShaderMaterial[] = [];
+  private summitSwordRainDiscs: THREE.Mesh[] = [];
+  private summitRainWorldTargets: THREE.Vector3[] = [];
+  private summitVaporSprites: Array<{
+    sprite: THREE.Sprite;
+    mat: THREE.SpriteMaterial;
+    angle: number;
+    radius: number;
+    height: number;
+    speed: number;
+    baseScale: number;
+  }> = [];
+  private summitAuraFloorDisc: THREE.Mesh | null = null;
+  private summitAuraFloorMat: THREE.ShaderMaterial | null = null;
   private activeBossSkill: BossSkillKind = 'none';
   private bossSkill1Cd = 2.8;
   private bossSkill2Cd = 5.5;
   private bossSkill3Cd = 7.5;
+  private iceBossComboStep = 0;
   private lockedSkillYaw = 0;
+  private lockedIceSpikeTarget = new THREE.Vector3();
+  private iceAuraGroup: THREE.Group | null = null;
+  private iceAuraPoints: THREE.Points | null = null;
+  private iceAuraRings: THREE.Mesh[] = [];
+  private iceAuraAngles: Float32Array | null = null;
+  private iceAuraRadii: Float32Array | null = null;
+  private iceAuraHeights: Float32Array | null = null;
+  private iceAuraSpeeds: Float32Array | null = null;
 
   // Target & Status UI
   private hpBarGroup: THREE.Group;
@@ -444,6 +613,7 @@ export class DemonMonster {
   private lvBadgeMesh: THREE.Mesh;
   private lvBadgeMat: THREE.MeshBasicMaterial;
   private currentNameColorHex = '#ffffff';
+  private showQuestIcon = false;
   private targetLockRing: THREE.Mesh;
   private isLocked = false;
 
@@ -458,6 +628,9 @@ export class DemonMonster {
   private patrolWalkBudget = 3.8 + Math.random() * 2.8;
   private patrolBlockedTime = 0;
   private patrolMoveSpeed = 0;
+  private avoidSideSign: -1 | 0 | 1 = 0;
+  private avoidHoldTimer = 0;
+  private clearAheadTimer = 0;
   private clipWalkActive = false;
   private holdingRange = false;
   private stateTimer = 0;
@@ -470,6 +643,8 @@ export class DemonMonster {
   private hitFlash = 0;
   private spawnFade = 1;
   private knockbackVel = new THREE.Vector3();
+  private slowTimer = 0;
+  private slowFactor = 1;
 
   // Smooth locomotion & network dead-reckoning state (prevents 20Hz stepping jitter)
   private netInitialized = false;
@@ -607,6 +782,36 @@ export class DemonMonster {
     };
 
     const attachModel = () => {
+      if (this.kind === 'lv100_summit_raid_boss') {
+        const handle = createAuraKnightBossGlbInstance(this.stats.targetHeight, track);
+        if (!handle) return false;
+        if (this.mixer && this.mixerRoot) {
+          this.mixer.stopAllAction();
+          this.mixer.uncacheRoot(this.mixerRoot);
+        }
+        this.mixer = null;
+        this.mixerRoot = null;
+        this.clipActions = {};
+        this.activeClipState = null;
+        if (this.auraBossHandle) {
+          this.yawAlignGroup.remove(this.auraBossHandle.root);
+          this.auraBossHandle.dispose();
+        } else if (this.currentModelRoot) {
+          this.yawAlignGroup.remove(this.currentModelRoot);
+        }
+        this.auraBossHandle = handle;
+        this.currentModelRoot = handle.root;
+        this.yawAlignGroup.add(handle.root);
+        this.glbMeshes = handle.meshes;
+        this.glbMaterials = handle.materials;
+        this.glbBaseEmissives = handle.materials.map((m) => m.emissive.clone());
+        this.animUniforms = null;
+        this.autoRig = null;
+        for (let i = 0; i < this.glbMeshes.length; i++) {
+          this.glbMeshes[i].castShadow = this.castShadowEnabled;
+        }
+        return true;
+      }
       const inst = instantiateMonsterGlbModel(this.stats, track);
       if (!inst) return false;
       bindInstantiatedModel(inst);
@@ -623,7 +828,12 @@ export class DemonMonster {
     };
 
     if (!attachModel()) {
-      if (isMonsterGlbFailed(this.stats.glbFile)) {
+      if (this.kind === 'lv100_summit_raid_boss') {
+        attachFallback();
+        this.glbReadyUnsub = onCharacterGlbModelsReady(() => {
+          attachModel();
+        });
+      } else if (isMonsterGlbFailed(this.stats.glbFile)) {
         attachFallback();
       } else {
         void preloadMonsterGlbFile(this.stats.glbFile).catch(() => {
@@ -654,17 +864,47 @@ export class DemonMonster {
     shadow.position.y = 0.03;
     this.group.add(shadow);
 
-    // Windup Ground Telegraph Ring (pulses smoothly before monster attacks)
-    const telegraphR = this.isBoss ? this.stats.bodyRadius * 1.45 : this.stats.bodyRadius * 1.25;
-    const windupGeo = track(new THREE.RingGeometry(telegraphR * 0.78, telegraphR, 36));
+    // Windup Ground Arcane Sigil Telegraph (procedural shader instead of flat geometric ring)
+    const telegraphR = this.isBoss ? this.stats.bodyRadius * 1.55 : this.stats.bodyRadius * 1.35;
+    const windupGeo = track(new THREE.PlaneGeometry(telegraphR * 2.2, telegraphR * 2.2));
     this.windupRingMat = track(
-      new THREE.MeshBasicMaterial({
-        color: this.stats.attackLightHex,
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(this.stats.attackLightHex) },
+          uOpacity: { value: 0 },
+          uTime: { value: 0 },
+        },
         transparent: true,
-        opacity: 0,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          uniform float uTime;
+          varying vec2 vUv;
+          void main() {
+            if (uOpacity <= 0.004) discard;
+            vec2 p = vUv * 2.0 - 1.0;
+            float r = length(p);
+            if (r > 1.0) discard;
+            float ang = atan(p.y, p.x);
+            float outer = smoothstep(0.68, 0.84, r) * smoothstep(0.99, 0.87, r);
+            float wisp = 0.62 + 0.38 * sin(ang * 10.0 - uTime * 5.2 + sin(r * 14.0) * 1.2);
+            float runes = smoothstep(0.2, 0.85, sin(ang * 12.0 + uTime * 2.8)) * smoothstep(0.48, 0.56, r) * smoothstep(0.72, 0.62, r);
+            float innerGlow = smoothstep(0.78, 0.12, r) * 0.24;
+            float alpha = (outer * wisp * 0.92 + runes * 0.52 + innerGlow) * uOpacity;
+            vec3 col = mix(uColor, vec3(1.0, 0.94, 0.82), clamp(outer * 0.45 + runes * 0.55, 0.0, 1.0));
+            gl_FragColor = vec4(col * 1.35, clamp(alpha, 0.0, 1.0));
+          }
+        `,
       }),
     );
     this.windupRingMesh = new THREE.Mesh(windupGeo, this.windupRingMat);
@@ -673,16 +913,45 @@ export class DemonMonster {
     this.windupRingMesh.visible = false;
     this.group.add(this.windupRingMesh);
 
-    // Attack Impact / Shockwave Ring (expands cleanly during heavy strikes or boss slams)
-    const burstGeo = track(new THREE.RingGeometry(0.45, 0.9, 32));
+    // Attack Impact / Fracture Shockwave Shader (replaces flat ring primitive)
+    const burstGeo = track(new THREE.PlaneGeometry(2.4, 2.4));
     this.attackBurstRingMat = track(
-      new THREE.MeshBasicMaterial({
-        color: this.stats.accentHex,
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(this.stats.accentHex) },
+          uOpacity: { value: 0 },
+          uTime: { value: 0 },
+        },
         transparent: true,
-        opacity: 0,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uOpacity;
+          uniform float uTime;
+          varying vec2 vUv;
+          void main() {
+            if (uOpacity <= 0.004) discard;
+            vec2 p = vUv * 2.0 - 1.0;
+            float r = length(p);
+            if (r > 1.0) discard;
+            float ang = atan(p.y, p.x);
+            float wave = smoothstep(0.45, 0.78, r) * smoothstep(0.99, 0.80, r);
+            float spikes = 0.58 + 0.42 * sin(ang * 16.0 + uTime * 11.0 + r * 8.0);
+            float cracks = smoothstep(0.55, 0.96, sin(ang * 11.0 - r * 14.0) * 0.5 + 0.5) * smoothstep(0.92, 0.25, r);
+            float alpha = (wave * spikes * 0.95 + cracks * 0.35) * uOpacity;
+            vec3 col = mix(uColor, vec3(1.0, 0.96, 0.84), clamp(wave * 0.55 + cracks * 0.45, 0.0, 1.0));
+            gl_FragColor = vec4(col * 1.45, clamp(alpha, 0.0, 1.0));
+          }
+        `,
       }),
     );
     this.attackBurstRingMesh = new THREE.Mesh(burstGeo, this.attackBurstRingMat);
@@ -713,30 +982,64 @@ export class DemonMonster {
     this.swipeArcMesh.frustumCulled = false;
     this.group.add(this.swipeArcMesh);
 
-    // Ranged Attack Charge Orb (used by ranged monsters: Worm Boss Lv.31 & Demon Spirit Lv.44)
+    // Ranged Attack Charge Orb (volumetric plasma shader + soft radial flare halo)
     this.chargeOrbGroup = new THREE.Group();
     this.chargeOrbGroup.visible = false;
     this.muzzleAnchor.add(this.chargeOrbGroup);
 
     const orbRadius = this.isBoss ? 0.42 : 0.24;
     this.chargeOrbMat = track(
-      new THREE.MeshBasicMaterial({
-        color: 0xffffff,
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uColor: { value: new THREE.Color(this.stats.attackLightHex) },
+          uTime: { value: 0 },
+        },
         transparent: true,
-        opacity: 0.95,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        vertexShader: `
+          varying vec3 vNormalV;
+          varying vec3 vViewV;
+          varying vec3 vLocal;
+          void main() {
+            vLocal = position;
+            vec4 mv = modelViewMatrix * vec4(position, 1.0);
+            vNormalV = normalize(normalMatrix * normal);
+            vViewV = normalize(-mv.xyz);
+            gl_Position = projectionMatrix * mv;
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uColor;
+          uniform float uTime;
+          varying vec3 vNormalV;
+          varying vec3 vViewV;
+          varying vec3 vLocal;
+          void main() {
+            float fres = clamp(abs(dot(normalize(vNormalV), normalize(vViewV))), 0.0, 1.0);
+            float swirl = 0.72 + 0.28 * sin(vLocal.y * 18.0 - uTime * 14.0 + vLocal.x * 12.0);
+            float core = pow(fres, 1.7) * swirl;
+            float rim = pow(1.0 - fres, 1.5) * 0.7;
+            vec3 col = mix(uColor * 1.25, vec3(1.0, 0.96, 0.85), clamp(core * 0.9, 0.0, 1.0));
+            gl_FragColor = vec4(col * 1.45, clamp(core * 0.95 + rim * 0.65, 0.0, 1.0));
+          }
+        `,
       }),
     );
     this.chargeHaloMat = track(
-      new THREE.MeshBasicMaterial({
+      new THREE.SpriteMaterial({
+        map: getSoftOrbGlowTexture(),
         color: this.stats.attackLightHex,
         transparent: true,
-        opacity: 0.65,
+        opacity: 0.82,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
+        toneMapped: false,
       }),
     );
-    this.chargeOrbCore = new THREE.Mesh(track(new THREE.SphereGeometry(orbRadius, 12, 10)), this.chargeOrbMat);
-    this.chargeOrbHalo = new THREE.Mesh(track(new THREE.SphereGeometry(orbRadius * 1.75, 12, 10)), this.chargeHaloMat);
+    this.chargeOrbCore = new THREE.Mesh(track(new THREE.SphereGeometry(orbRadius, 16, 12)), this.chargeOrbMat);
+    this.chargeOrbHalo = new THREE.Sprite(this.chargeHaloMat);
+    this.chargeOrbHalo.scale.setScalar(orbRadius * 4.4);
     this.chargeOrbGroup.add(this.chargeOrbHalo, this.chargeOrbCore);
 
     // Floating Overhead HP Bar + Nameplate (frameless colored text for normal mobs; ornate frame for bosses)
@@ -761,12 +1064,13 @@ export class DemonMonster {
         side: THREE.DoubleSide,
       }),
     );
-    const lvBanner = getSharedLevelLabelTexture(this.name, this.level, this.isBoss, this.currentNameColorHex);
+    const lvBanner = getSharedLevelLabelTexture(this.name, this.level, this.isBoss, this.currentNameColorHex, this.showQuestIcon);
     this.lvBadgeMat = track(
       new THREE.MeshBasicMaterial({
         map: lvBanner.texture,
         transparent: true,
         depthWrite: false,
+        toneMapped: false,
         side: THREE.DoubleSide,
       }),
     );
@@ -803,27 +1107,74 @@ export class DemonMonster {
     this.targetLockRing.visible = false;
     this.group.add(this.targetLockRing);
 
-    // Dedicated Boss Skill Telegraphs (Pharaoh Lv.60, Dungeon Mini-Boss Lv.65, Final Demon Lord Lv.70)
+    // Dedicated Boss Skill Telegraphs (Pharaoh Lv.60, Dungeon Mini-Boss Lv.65, Final Demon Lord Lv.70, Ice Spirit Lv.100, Summit Raid Lv.105)
     if (
       this.kind === 'lv60_pharaoh_boss' ||
       this.kind === 'lv65_dungeon_miniboss' ||
-      this.kind === 'lv70_dungeon_finalboss'
+      this.kind === 'lv70_dungeon_finalboss' ||
+      this.kind === 'lv90_ice_titan_boss' ||
+      this.kind === 'lv100_summit_raid_boss'
     ) {
+      const isIceBossInit = this.kind === 'lv90_ice_titan_boss';
+      const isSummitBossInit = this.kind === 'lv100_summit_raid_boss';
       const slamCfg =
-        this.kind === 'lv70_dungeon_finalboss'
-          ? DUNGEON_BOSS_SKILL_CFG.lord.slam
-          : this.kind === 'lv65_dungeon_miniboss'
-            ? DUNGEON_BOSS_SKILL_CFG.mini.slam
-            : PHARAOH_BOSS_CONFIG.skills.aoeSlam;
-      const slamGeo = track(new THREE.RingGeometry(slamCfg.radius * 0.12, slamCfg.radius, 56));
+        isSummitBossInit
+          ? SUMMIT_BOSS_SKILL_CFG.plunge
+          : isIceBossInit
+            ? ICE_BOSS_SKILL_CFG.spikes
+            : this.kind === 'lv70_dungeon_finalboss'
+              ? DUNGEON_BOSS_SKILL_CFG.lord.slam
+              : this.kind === 'lv65_dungeon_miniboss'
+                ? DUNGEON_BOSS_SKILL_CFG.mini.slam
+                : PHARAOH_BOSS_CONFIG.skills.aoeSlam;
+      const slamGeo = track(new THREE.PlaneGeometry(slamCfg.radius * 2, slamCfg.radius * 2));
       this.bossSlamTelegraphMat = track(
-        new THREE.MeshBasicMaterial({
-          color: slamCfg.colorHex,
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uColor: { value: new THREE.Color(slamCfg.colorHex) },
+            uAccent: { value: new THREE.Color(isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a) },
+            uProgress: { value: 0 },
+            uTime: { value: 0 },
+            uOpacity: { value: 0 },
+          },
           transparent: true,
-          opacity: 0,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            uniform vec3 uAccent;
+            uniform float uProgress;
+            uniform float uTime;
+            uniform float uOpacity;
+            varying vec2 vUv;
+            void main() {
+              if (uOpacity <= 0.002) discard;
+              vec2 p = vUv * 2.0 - 1.0;
+              float r = length(p);
+              if (r > 1.02) discard;
+              float ang = atan(p.y, p.x);
+              // Soft feathered outer boundary ring
+              float outerRing = smoothstep(0.84, 0.94, r) * smoothstep(1.01, 0.95, r);
+              // Rotating arcane rune ticks near rim
+              float rune = step(0.15, sin(ang * 12.0 - uTime * 2.6)) * smoothstep(0.76, 0.80, r) * smoothstep(0.87, 0.83, r);
+              // Inner charge-fill disk expanding smoothly toward outer rim
+              float fillR = max(0.06, uProgress);
+              float fillMask = smoothstep(fillR + 0.03, fillR - 0.14, r) * smoothstep(1.0, 0.92, r);
+              float chargeRim = smoothstep(fillR - 0.08, fillR - 0.01, r) * smoothstep(fillR + 0.03, fillR - 0.01, r);
+              float innerPulse = 0.72 + 0.28 * sin(r * 16.0 - uTime * 6.0);
+              float alpha = (outerRing * 0.95 + rune * 0.55 + fillMask * 0.34 * innerPulse + chargeRim * 0.82) * uOpacity;
+              vec3 col = mix(uColor, uAccent, clamp(outerRing * 0.55 + chargeRim * 0.85 + rune * 0.4, 0.0, 1.0));
+              gl_FragColor = vec4(col * 1.2, clamp(alpha, 0.0, 0.92));
+            }
+          `,
         }),
       );
       this.bossSlamTelegraphMesh = new THREE.Mesh(slamGeo, this.bossSlamTelegraphMat);
@@ -832,11 +1183,16 @@ export class DemonMonster {
       this.bossSlamTelegraphMesh.visible = false;
       this.group.add(this.bossSlamTelegraphMesh);
 
-      if (this.kind === 'lv70_dungeon_finalboss' || this.kind === 'lv65_dungeon_miniboss') {
-        const borderGeo = track(new THREE.RingGeometry(slamCfg.radius * 0.94, slamCfg.radius, 64));
+      if (
+        this.kind === 'lv70_dungeon_finalboss' ||
+        this.kind === 'lv65_dungeon_miniboss' ||
+        this.kind === 'lv90_ice_titan_boss' ||
+        this.kind === 'lv100_summit_raid_boss'
+      ) {
+        const borderGeo = track(new THREE.RingGeometry(slamCfg.radius * 0.96, slamCfg.radius * 1.01, 64));
         this.bossSlamBorderMat = track(
           new THREE.MeshBasicMaterial({
-            color: 0xfef08a,
+            color: isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a,
             transparent: true,
             opacity: 0,
             side: THREE.DoubleSide,
@@ -846,28 +1202,67 @@ export class DemonMonster {
         );
         this.bossSlamBorderMesh = new THREE.Mesh(borderGeo, this.bossSlamBorderMat);
         this.bossSlamBorderMesh.rotation.x = -Math.PI * 0.5;
-        this.bossSlamBorderMesh.position.set(0, 0.12, 0);
+        this.bossSlamBorderMesh.position.set(0, 0.11, 0);
         this.bossSlamBorderMesh.visible = false;
         this.group.add(this.bossSlamBorderMesh);
       }
 
       const waveCfg =
-        this.kind === 'lv70_dungeon_finalboss'
-          ? DUNGEON_BOSS_SKILL_CFG.lord.wave
-          : this.kind === 'lv65_dungeon_miniboss'
-            ? DUNGEON_BOSS_SKILL_CFG.mini.wave
-            : PHARAOH_BOSS_CONFIG.skills.energyWave;
-      const waveGeo = track(new THREE.PlaneGeometry(waveCfg.width, waveCfg.range));
+        isSummitBossInit
+          ? SUMMIT_BOSS_SKILL_CFG.waveSlash
+          : this.kind === 'lv90_ice_titan_boss'
+            ? ICE_BOSS_SKILL_CFG.boulder
+            : this.kind === 'lv70_dungeon_finalboss'
+              ? DUNGEON_BOSS_SKILL_CFG.lord.wave
+              : this.kind === 'lv65_dungeon_miniboss'
+                ? DUNGEON_BOSS_SKILL_CFG.mini.wave
+                : PHARAOH_BOSS_CONFIG.skills.energyWave;
+      const waveGeo = track(new THREE.PlaneGeometry(waveCfg.width * 1.15, waveCfg.range));
       waveGeo.rotateX(-Math.PI * 0.5);
       waveGeo.translate(0, 0, waveCfg.range * 0.5);
       this.bossWaveTelegraphMat = track(
-        new THREE.MeshBasicMaterial({
-          color: waveCfg.colorHex,
+        new THREE.ShaderMaterial({
+          uniforms: {
+            uColor: { value: new THREE.Color(waveCfg.colorHex) },
+            uAccent: { value: new THREE.Color(isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a) },
+            uProgress: { value: 0 },
+            uTime: { value: 0 },
+            uOpacity: { value: 0 },
+          },
           transparent: true,
-          opacity: 0,
           side: THREE.DoubleSide,
           depthWrite: false,
           blending: THREE.AdditiveBlending,
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            uniform vec3 uAccent;
+            uniform float uProgress;
+            uniform float uTime;
+            uniform float uOpacity;
+            varying vec2 vUv;
+            void main() {
+              if (uOpacity <= 0.002) discard;
+              float x = abs(vUv.x - 0.5) * 2.0;
+              float edgeSoft = smoothstep(1.0, 0.62, x);
+              float sideGlow = smoothstep(0.55, 0.78, x) * smoothstep(0.98, 0.80, x);
+              float endFade = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.86, vUv.y);
+              // Scrolling directional chevron energy streams racing down the lane
+              float chev = sin((vUv.y - x * 0.14) * 28.0 - uTime * 9.5);
+              float chevMask = smoothstep(0.15, 0.85, chev) * smoothstep(0.85, 0.1, x);
+              // Fill wave progressing along lane toward target
+              float fillMask = smoothstep(uProgress + 0.08, uProgress - 0.12, vUv.y);
+              float alpha = (edgeSoft * 0.28 + sideGlow * 0.68 + chevMask * 0.42 * fillMask + fillMask * edgeSoft * 0.24) * endFade * uOpacity;
+              vec3 col = mix(uColor, uAccent, clamp(sideGlow * 0.55 + chevMask * 0.65, 0.0, 1.0));
+              gl_FragColor = vec4(col * 1.25, clamp(alpha, 0.0, 0.92));
+            }
+          `,
         }),
       );
       this.bossWaveTelegraphMesh = new THREE.Mesh(waveGeo, this.bossWaveTelegraphMat);
@@ -875,73 +1270,355 @@ export class DemonMonster {
       this.bossWaveTelegraphMesh.visible = false;
       this.group.add(this.bossWaveTelegraphMesh);
 
-      if (this.kind === 'lv70_dungeon_finalboss') {
-        const crossCfg = DUNGEON_BOSS_SKILL_CFG.lord.cross;
+      if (this.kind === 'lv70_dungeon_finalboss' || this.kind === 'lv90_ice_titan_boss') {
+        const crossCfg =
+          this.kind === 'lv90_ice_titan_boss'
+            ? ICE_BOSS_SKILL_CFG.cross
+            : DUNGEON_BOSS_SKILL_CFG.lord.cross;
         const crossGroup = new THREE.Group();
         crossGroup.position.set(0, 0.12, 0);
         crossGroup.visible = false;
 
-        const outerMat = track(
-          new THREE.MeshBasicMaterial({
-            color: crossCfg.colorHex,
-            transparent: true,
-            opacity: 0,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-          }),
-        );
-        const coreMat = track(
-          new THREE.MeshBasicMaterial({
-            color: crossCfg.coreColorHex,
-            transparent: true,
-            opacity: 0,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-          }),
-        );
-        const edgeMat = track(
-          new THREE.MeshBasicMaterial({
-            color: 0xffffff,
-            transparent: true,
-            opacity: 0,
-            side: THREE.DoubleSide,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-          }),
-        );
-        this.bossCrossTelegraphMats = [outerMat, coreMat, edgeMat];
+        const makeCrossArmMat = () =>
+          track(
+            new THREE.ShaderMaterial({
+              uniforms: {
+                uColor: { value: new THREE.Color(crossCfg.colorHex) },
+                uCore: { value: new THREE.Color(crossCfg.coreColorHex) },
+                uProgress: { value: 0 },
+                uTime: { value: 0 },
+                uOpacity: { value: 0 },
+              },
+              transparent: true,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending,
+              vertexShader: `
+                varying vec2 vUv;
+                void main() {
+                  vUv = uv;
+                  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                }
+              `,
+              fragmentShader: `
+                uniform vec3 uColor;
+                uniform vec3 uCore;
+                uniform float uProgress;
+                uniform float uTime;
+                uniform float uOpacity;
+                varying vec2 vUv;
+                void main() {
+                  if (uOpacity <= 0.002) discard;
+                  float x = abs(vUv.x - 0.5) * 2.0;
+                  float distFromCenter = abs(vUv.y - 0.5) * 2.0;
+                  float tipFade = smoothstep(1.0, 0.88, distFromCenter);
+                  float outerSoft = smoothstep(1.0, 0.48, x);
+                  float borderGlow = smoothstep(0.56, 0.80, x) * smoothstep(0.98, 0.82, x);
+                  float coreBeam = smoothstep(0.38, 0.0, x);
+                  // Energy pulse traveling outward symmetrically from boss center
+                  float pulse = 0.55 + 0.45 * sin(distFromCenter * 22.0 - uTime * 11.0);
+                  float fillMask = smoothstep(uProgress + 0.06, uProgress - 0.16, distFromCenter);
+                  float alpha = (outerSoft * 0.30 + borderGlow * 0.72 + coreBeam * 0.62 * pulse * fillMask) * tipFade * uOpacity;
+                  vec3 col = mix(uColor, uCore, clamp(coreBeam * 0.85 * pulse + borderGlow * 0.45, 0.0, 1.0));
+                  gl_FragColor = vec4(col * 1.28, clamp(alpha, 0.0, 0.94));
+                }
+              `,
+            }),
+          );
 
-        const armOuterGeo = track(new THREE.PlaneGeometry(crossCfg.width, crossCfg.length * 2));
-        armOuterGeo.rotateX(-Math.PI * 0.5);
-        const armCoreGeo = track(new THREE.PlaneGeometry(crossCfg.width * 0.34, crossCfg.length * 2));
-        armCoreGeo.rotateX(-Math.PI * 0.5);
-        const edgeStripGeo = track(new THREE.PlaneGeometry(0.18, crossCfg.length * 2));
-        edgeStripGeo.rotateX(-Math.PI * 0.5);
+        const armMat = makeCrossArmMat();
+        const centerSigilMat = track(
+          new THREE.ShaderMaterial({
+            uniforms: {
+              uColor: { value: new THREE.Color(crossCfg.colorHex) },
+              uCore: { value: new THREE.Color(crossCfg.coreColorHex) },
+              uProgress: { value: 0 },
+              uTime: { value: 0 },
+              uOpacity: { value: 0 },
+            },
+            transparent: true,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            vertexShader: `
+              varying vec2 vUv;
+              void main() {
+                vUv = uv;
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+              }
+            `,
+            fragmentShader: `
+              uniform vec3 uColor;
+              uniform vec3 uCore;
+              uniform float uProgress;
+              uniform float uTime;
+              uniform float uOpacity;
+              varying vec2 vUv;
+              void main() {
+                if (uOpacity <= 0.002) discard;
+                vec2 p = vUv * 2.0 - 1.0;
+                float r = length(p);
+                float ang = atan(p.y, p.x);
+                float ring1 = smoothstep(0.60, 0.72, r) * smoothstep(0.86, 0.74, r);
+                float rune = step(0.1, sin(ang * 8.0 + uTime * 3.5)) * smoothstep(0.32, 0.40, r) * smoothstep(0.58, 0.48, r);
+                float core = smoothstep(0.45, 0.0, r) * (0.45 + 0.55 * uProgress);
+                float alpha = (ring1 * 0.9 + rune * 0.65 + core * 0.7) * uOpacity;
+                vec3 col = mix(uColor, uCore, clamp(ring1 * 0.7 + core * 0.85, 0.0, 1.0));
+                gl_FragColor = vec4(col * 1.35, clamp(alpha, 0.0, 0.95));
+              }
+            `,
+          }),
+        );
+        this.bossCrossTelegraphMats = [armMat, centerSigilMat];
 
+        const armGeo = track(new THREE.PlaneGeometry(crossCfg.width * 1.15, crossCfg.length * 2));
+        armGeo.rotateX(-Math.PI * 0.5);
         for (let axis = 0; axis < 2; axis++) {
           const armPivot = new THREE.Group();
           armPivot.rotation.y = axis === 0 ? 0 : Math.PI * 0.5;
-          const outerMesh = new THREE.Mesh(armOuterGeo, outerMat);
-          const coreMesh = new THREE.Mesh(armCoreGeo, coreMat);
-          coreMesh.position.y = 0.015;
-          const edgeL = new THREE.Mesh(edgeStripGeo, edgeMat);
-          edgeL.position.set(-crossCfg.halfWidth, 0.02, 0);
-          const edgeR = new THREE.Mesh(edgeStripGeo, edgeMat);
-          edgeR.position.set(crossCfg.halfWidth, 0.02, 0);
-          armPivot.add(outerMesh, coreMesh, edgeL, edgeR);
+          const armMesh = new THREE.Mesh(armGeo, armMat);
+          armPivot.add(armMesh);
           crossGroup.add(armPivot);
         }
 
-        const centerRingGeo = track(new THREE.RingGeometry(crossCfg.halfWidth * 0.8, crossCfg.halfWidth * 1.45, 32));
-        centerRingGeo.rotateX(-Math.PI * 0.5);
-        const centerRing = new THREE.Mesh(centerRingGeo, coreMat);
-        centerRing.position.y = 0.025;
-        crossGroup.add(centerRing);
+        const centerGeo = track(new THREE.PlaneGeometry(crossCfg.halfWidth * 3.2, crossCfg.halfWidth * 3.2));
+        centerGeo.rotateX(-Math.PI * 0.5);
+        const centerSigil = new THREE.Mesh(centerGeo, centerSigilMat);
+        centerSigil.position.y = 0.02;
+        crossGroup.add(centerSigil);
 
         this.bossCrossTelegraphGroup = crossGroup;
         this.group.add(crossGroup);
+      }
+
+      // Colossal swirling glacial aura, frost vapor vortex & ice rings around Lv.100 Ice Spirit Boss
+      if (this.kind === 'lv90_ice_titan_boss') {
+        const auraGroup = new THREE.Group();
+        auraGroup.name = 'IceSpiritBossAura';
+        const frostCount = 96;
+        const posArr = new Float32Array(frostCount * 3);
+        const angles = new Float32Array(frostCount);
+        const radii = new Float32Array(frostCount);
+        const heights = new Float32Array(frostCount);
+        const speeds = new Float32Array(frostCount);
+        for (let i = 0; i < frostCount; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const r = 2.4 + Math.random() * 4.2;
+          const h = 0.4 + Math.random() * 13.5;
+          angles[i] = a;
+          radii[i] = r;
+          heights[i] = h;
+          speeds[i] = (0.55 + Math.random() * 0.85) * (i % 3 === 0 ? -1 : 1);
+          posArr[i * 3] = Math.cos(a) * r;
+          posArr[i * 3 + 1] = h;
+          posArr[i * 3 + 2] = Math.sin(a) * r;
+        }
+        const auraGeo = track(new THREE.BufferGeometry());
+        auraGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+        const auraMat = track(
+          new THREE.PointsMaterial({
+            map: textures.sparkSprite,
+            color: 0xbfefff,
+            size: 1.45,
+            transparent: true,
+            opacity: 0.78,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }),
+        );
+        const auraPts = new THREE.Points(auraGeo, auraMat);
+        auraPts.frustumCulled = false;
+        auraGroup.add(auraPts);
+
+        const ringOuter = new THREE.Mesh(
+          track(new THREE.RingGeometry(3.8, 4.5, 56)),
+          track(
+            new THREE.MeshBasicMaterial({
+              color: 0x38bdf8,
+              transparent: true,
+              opacity: 0.52,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending,
+            }),
+          ),
+        );
+        ringOuter.rotation.x = -Math.PI * 0.5;
+        ringOuter.position.y = 0.25;
+        auraGroup.add(ringOuter);
+
+        const ringInner = new THREE.Mesh(
+          track(new THREE.RingGeometry(2.2, 2.75, 48)),
+          track(
+            new THREE.MeshBasicMaterial({
+              color: 0xe0f7ff,
+              transparent: true,
+              opacity: 0.58,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending,
+            }),
+          ),
+        );
+        ringInner.rotation.x = -Math.PI * 0.5;
+        ringInner.position.y = 0.32;
+        auraGroup.add(ringInner);
+
+        this.iceAuraGroup = auraGroup;
+        this.iceAuraPoints = auraPts;
+        this.iceAuraRings = [ringOuter, ringInner];
+        this.iceAuraAngles = angles;
+        this.iceAuraRadii = radii;
+        this.iceAuraHeights = heights;
+        this.iceAuraSpeeds = speeds;
+        this.group.add(auraGroup);
+      }
+
+      // Lv.105 Wingless Aura Knight God Boss — Beat 3 Divine Sword Rain Rune Circles + Pure Vapor Demon-Ice Spirit Aura
+      if (this.kind === 'lv100_summit_raid_boss') {
+        const rainGroup = new THREE.Group();
+        rainGroup.visible = false;
+        const rainCount = SUMMIT_BOSS_SKILL_CFG.swordRain.count;
+        const rainR = SUMMIT_BOSS_SKILL_CFG.swordRain.circleRadius;
+        const rainGeo = track(new THREE.PlaneGeometry(rainR * 2.1, rainR * 2.1));
+        rainGeo.rotateX(-Math.PI * 0.5);
+        for (let i = 0; i < rainCount; i++) {
+          const mat = track(
+            new THREE.ShaderMaterial({
+              uniforms: {
+                uColor: { value: new THREE.Color(SUMMIT_BOSS_SKILL_CFG.swordRain.colorHex) },
+                uCore: { value: new THREE.Color(SUMMIT_BOSS_SKILL_CFG.swordRain.coreColorHex) },
+                uProgress: { value: 0 },
+                uTime: { value: 0 },
+                uOpacity: { value: 0 },
+              },
+              transparent: true,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending,
+              vertexShader: `
+                varying vec2 vUv;
+                void main() {
+                  vUv = uv;
+                  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                }
+              `,
+              fragmentShader: `
+                uniform vec3 uColor;
+                uniform vec3 uCore;
+                uniform float uProgress;
+                uniform float uTime;
+                uniform float uOpacity;
+                varying vec2 vUv;
+                void main() {
+                  if (uOpacity <= 0.002) discard;
+                  vec2 p = vUv * 2.0 - 1.0;
+                  float r = length(p);
+                  if (r > 1.0) discard;
+                  float ang = atan(p.y, p.x);
+                  float outerRing = smoothstep(0.84, 0.93, r) * smoothstep(1.0, 0.94, r);
+                  float rune = step(0.2, sin(ang * 10.0 + uTime * 3.2)) * smoothstep(0.66, 0.72, r) * smoothstep(0.82, 0.76, r);
+                  float innerRing = smoothstep(0.32, 0.37, r) * smoothstep(0.44, 0.39, r);
+                  float fillMask = smoothstep(uProgress + 0.04, uProgress - 0.16, r) * smoothstep(0.96, 0.88, r);
+                  float centerCross = smoothstep(0.10, 0.0, abs(p.x)) * smoothstep(0.65, 0.0, abs(p.y))
+                                    + smoothstep(0.10, 0.0, abs(p.y)) * smoothstep(0.65, 0.0, abs(p.x));
+                  float alpha = (outerRing * 0.95 + rune * 0.62 + innerRing * 0.55 + fillMask * 0.36 + centerCross * 0.38 * uProgress) * uOpacity;
+                  vec3 col = mix(uColor, uCore, clamp(outerRing * 0.65 + rune * 0.5 + centerCross * 0.7, 0.0, 1.0));
+                  gl_FragColor = vec4(col * 1.28, clamp(alpha, 0.0, 0.94));
+                }
+              `,
+            }),
+          );
+          const disc = new THREE.Mesh(rainGeo, mat);
+          rainGroup.add(disc);
+          this.summitSwordRainMats.push(mat);
+          this.summitSwordRainDiscs.push(disc);
+        }
+        this.summitSwordRainTelegraphGroup = rainGroup;
+        this.group.add(rainGroup);
+
+        const auraGroup = new THREE.Group();
+        auraGroup.name = 'SummitDemonIceVaporAura';
+        const vaporTex = createMonsterSoftMistTexture();
+        track(vaporTex);
+        for (let i = 0; i < 26; i++) {
+          const isDarkDemon = i % 3 === 0;
+          const vMat = track(
+            new THREE.SpriteMaterial({
+              map: vaporTex,
+              color: isDarkDemon ? 0x312e81 : i % 2 === 0 ? 0x38bdf8 : 0x818cf8,
+              transparent: true,
+              opacity: isDarkDemon ? 0.54 : 0.44,
+              depthWrite: false,
+              blending: isDarkDemon ? THREE.NormalBlending : THREE.AdditiveBlending,
+            }),
+          );
+          const sp = new THREE.Sprite(vMat);
+          const a = (i / 26) * Math.PI * 2;
+          const r = 1.85 + (i % 5) * 0.6;
+          const h = 0.7 + ((i * 0.37) % 1) * 8.4;
+          const baseScale = isDarkDemon ? 4.2 : 3.5;
+          sp.scale.setScalar(baseScale);
+          sp.position.set(Math.cos(a) * r, h, Math.sin(a) * r);
+          auraGroup.add(sp);
+          this.summitVaporSprites.push({
+            sprite: sp,
+            mat: vMat,
+            angle: a,
+            radius: r,
+            height: h,
+            speed: (0.85 + (i % 4) * 0.35) * (i % 2 === 0 ? 1 : -1),
+            baseScale,
+          });
+        }
+
+        const floorMat = track(
+          new THREE.ShaderMaterial({
+            uniforms: {
+              uTime: { value: 0 },
+              uOuterColor: { value: new THREE.Color(0x312e81) },
+              uInnerColor: { value: new THREE.Color(0x38bdf8) },
+            },
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+            vertexShader: `
+              varying vec2 vUv;
+              void main() {
+                vUv = uv;
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+              }
+            `,
+            fragmentShader: `
+              uniform float uTime;
+              uniform vec3 uOuterColor;
+              uniform vec3 uInnerColor;
+              varying vec2 vUv;
+              void main() {
+                vec2 p = vUv * 2.0 - 1.0;
+                float r = length(p);
+                if (r > 1.0) discard;
+                float ang = atan(p.y, p.x);
+                float swirl = 0.5 + 0.5 * sin(ang * 5.0 - uTime * 2.4 + r * 6.0);
+                float swirl2 = 0.5 + 0.5 * cos(ang * 3.0 + uTime * 1.6 - r * 4.5);
+                float radial = smoothstep(1.0, 0.25, r) * smoothstep(0.08, 0.42, r);
+                float core = smoothstep(0.55, 0.0, r) * 0.45;
+                float alpha = (radial * (0.28 + 0.38 * swirl * swirl2) + core) * 0.72;
+                vec3 col = mix(uOuterColor, uInnerColor, swirl * 0.65 + (1.0 - r) * 0.35);
+                gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.65));
+              }
+            `,
+          }),
+        );
+        const floorDisc = new THREE.Mesh(track(new THREE.PlaneGeometry(12.2, 12.2)), floorMat);
+        floorDisc.rotation.x = -Math.PI * 0.5;
+        floorDisc.position.y = 0.08;
+        auraGroup.add(floorDisc);
+        this.summitAuraFloorDisc = floorDisc;
+        this.summitAuraFloorMat = floorMat;
+        this.iceAuraGroup = auraGroup;
+        this.group.add(auraGroup);
       }
     }
   }
@@ -991,6 +1668,9 @@ export class DemonMonster {
     this.patrolPauseTimer = 0.7 + Math.random() * 1.4;
     this.patrolWalkBudget = 4.0 + Math.random() * 2.6;
     this.patrolBlockedTime = 0;
+    this.avoidSideSign = 0;
+    this.avoidHoldTimer = 0;
+    this.clearAheadTimer = 0;
     this.clipWalkActive = false;
     this.walkAmp = 0;
     this.windupAnim = 0;
@@ -1236,40 +1916,104 @@ export class DemonMonster {
     this.hasPatrolWaypoint = true;
   }
 
-  private computeObstacleAvoidanceYaw(
-    desiredYaw: number,
+  private scoreDirectionClearance(
+    yaw: number,
     colliders: ReadonlyArray<WorldCollider>,
     lookAheadDist: number,
-  ): number {
-    const fwdX = Math.sin(desiredYaw);
-    const fwdZ = Math.cos(desiredYaw);
+  ): { blocked: boolean; minDist: number; perpSigned: number } {
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
     const mRadius = this.stats.bodyRadius;
-    let steerYaw = desiredYaw;
-    let closestBlock = Infinity;
-
+    let minDist = Infinity;
+    let perpSigned = 0;
+    let blocked = false;
     for (let i = 0; i < colliders.length; i++) {
       const col = colliders[i];
       if (col.minY !== undefined && this.position.y < col.minY) continue;
       if (col.maxY !== undefined && this.position.y > col.maxY) continue;
+      if (col.maxY !== undefined && col.maxY - this.position.y <= 0.85) continue;
       const toColX = col.x - this.position.x;
       const toColZ = col.z - this.position.z;
       const forwardProj = toColX * fwdX + toColZ * fwdZ;
-      const clearance = col.radius + mRadius + 0.62;
-      if (forwardProj <= -0.25 || forwardProj > lookAheadDist + clearance) continue;
-      const perpSigned = toColX * fwdZ - toColZ * fwdX;
-      if (Math.abs(perpSigned) < clearance && forwardProj < closestBlock) {
-        closestBlock = forwardProj;
-        const dodgeSign = perpSigned >= 0 ? -1 : 1;
-        const urgency = 1 - THREE.MathUtils.clamp(forwardProj / (lookAheadDist + clearance), 0, 1);
-        steerYaw = desiredYaw + dodgeSign * (0.62 + urgency * 0.85);
+      const clearance = col.radius + mRadius + 0.58;
+      if (forwardProj <= -0.15 || forwardProj > lookAheadDist + clearance) continue;
+      const perp = toColX * fwdZ - toColZ * fwdX;
+      if (Math.abs(perp) < clearance && forwardProj < minDist) {
+        minDist = forwardProj;
+        perpSigned = perp;
+        blocked = true;
       }
     }
-    return steerYaw;
+    return { blocked, minDist, perpSigned };
+  }
+
+  private computeObstacleAvoidanceYaw(
+    desiredYaw: number,
+    colliders: ReadonlyArray<WorldCollider>,
+    lookAheadDist: number,
+    dt = 0.016,
+  ): number {
+    if (this.avoidHoldTimer > 0) {
+      this.avoidHoldTimer = Math.max(0, this.avoidHoldTimer - dt);
+    }
+
+    const straight = this.scoreDirectionClearance(desiredYaw, colliders, lookAheadDist);
+    if (!straight.blocked) {
+      this.clearAheadTimer += dt;
+      if (this.clearAheadTimer > 0.35 && this.avoidHoldTimer <= 0) {
+        this.avoidSideSign = 0;
+      }
+      return desiredYaw;
+    }
+
+    this.clearAheadTimer = 0;
+
+    // Maintain consistent side hysteresis so monsters curve smoothly around pillars instead of twitching left/right
+    if (this.avoidSideSign === 0 || this.avoidHoldTimer <= 0) {
+      const chosenSign: -1 | 1 = straight.perpSigned >= 0 ? -1 : 1;
+      // Check if preferred side is actually clearer than opposite side
+      const candPreferred = this.scoreDirectionClearance(desiredYaw + chosenSign * 0.65, colliders, lookAheadDist * 1.15);
+      const candOpposite = this.scoreDirectionClearance(desiredYaw - chosenSign * 0.65, colliders, lookAheadDist * 1.15);
+      if (candPreferred.blocked && !candOpposite.blocked) {
+        this.avoidSideSign = (chosenSign * -1) as -1 | 1;
+      } else if (candPreferred.blocked && candOpposite.blocked && candOpposite.minDist > candPreferred.minDist + 0.6) {
+        this.avoidSideSign = (chosenSign * -1) as -1 | 1;
+      } else {
+        this.avoidSideSign = chosenSign;
+      }
+      this.avoidHoldTimer = 0.72;
+    }
+
+    const sign = this.avoidSideSign || 1;
+    const whiskerOffsets = [0.46, 0.82, 1.18, 1.54, 1.92];
+    for (let i = 0; i < whiskerOffsets.length; i++) {
+      const candYaw = desiredYaw + sign * whiskerOffsets[i];
+      const check = this.scoreDirectionClearance(candYaw, colliders, lookAheadDist * 0.95);
+      if (!check.blocked) {
+        return candYaw;
+      }
+    }
+
+    // Fallback: try opposite flank gently if committed side is walled off
+    for (let i = 0; i < whiskerOffsets.length; i++) {
+      const candYaw = desiredYaw - sign * whiskerOffsets[i];
+      const check = this.scoreDirectionClearance(candYaw, colliders, lookAheadDist * 0.95);
+      if (!check.blocked) {
+        this.avoidSideSign = (sign * -1) as -1 | 1;
+        this.avoidHoldTimer = 0.8;
+        return candYaw;
+      }
+    }
+
+    return desiredYaw + sign * 1.15;
   }
 
   private resolveColliderCollisions(
     colliders: ReadonlyArray<WorldCollider>,
     passes = 3,
+    moveDirX = 0,
+    moveDirZ = 0,
+    dt = 0,
   ): boolean {
     let hit = false;
     const mRadius = this.stats.bodyRadius;
@@ -1287,9 +2031,34 @@ export class DemonMonster {
         if (dSq < minD * minD) {
           const d = Math.sqrt(dSq);
           if (d > 0.0005) {
+            const nx = dx / d;
+            const nz = dz / d;
             const push = minD - d;
-            this.position.x += (dx / d) * push;
-            this.position.z += (dz / d) * push;
+            this.position.x += nx * push;
+            this.position.z += nz * push;
+            // Smooth tangential slide along obstacle perimeter so movement never stutters
+            if (pass === 0 && dt > 0 && (Math.abs(moveDirX) > 0.01 || Math.abs(moveDirZ) > 0.01)) {
+              const dot = moveDirX * nx + moveDirZ * nz;
+              if (dot < 0) {
+                let tx = -nz;
+                let tz = nx;
+                const tDot = tx * moveDirX + tz * moveDirZ;
+                if (this.avoidSideSign !== 0) {
+                  const wantSign = this.avoidSideSign;
+                  const cross = nx * moveDirZ - nz * moveDirX;
+                  if (cross * wantSign < 0) {
+                    tx = -tx;
+                    tz = -tz;
+                  }
+                } else if (tDot < 0) {
+                  tx = -tx;
+                  tz = -tz;
+                }
+                const slideAmt = Math.min(0.45, Math.abs(dot) * dt * 0.72);
+                this.position.x += tx * slideAmt;
+                this.position.z += tz * slideAmt;
+              }
+            }
           } else {
             this.position.x += minD * 0.5;
             this.position.z += minD * 0.5;
@@ -1373,7 +2142,7 @@ export class DemonMonster {
     this.chargeOrbGroup.visible = false;
     if (this.bossSlamTelegraphMesh && this.bossSlamTelegraphMat) {
       this.bossSlamTelegraphMesh.visible = false;
-      this.bossSlamTelegraphMat.opacity = 0;
+      this.bossSlamTelegraphMat.uniforms.uOpacity.value = 0;
     }
     if (this.bossSlamBorderMesh && this.bossSlamBorderMat) {
       this.bossSlamBorderMesh.visible = false;
@@ -1381,12 +2150,18 @@ export class DemonMonster {
     }
     if (this.bossWaveTelegraphMesh && this.bossWaveTelegraphMat) {
       this.bossWaveTelegraphMesh.visible = false;
-      this.bossWaveTelegraphMat.opacity = 0;
+      this.bossWaveTelegraphMat.uniforms.uOpacity.value = 0;
     }
     if (this.bossCrossTelegraphGroup) {
       this.bossCrossTelegraphGroup.visible = false;
       for (let i = 0; i < this.bossCrossTelegraphMats.length; i++) {
-        this.bossCrossTelegraphMats[i].opacity = 0;
+        this.bossCrossTelegraphMats[i].uniforms.uOpacity.value = 0;
+      }
+    }
+    if (this.summitSwordRainTelegraphGroup) {
+      this.summitSwordRainTelegraphGroup.visible = false;
+      for (let i = 0; i < this.summitSwordRainMats.length; i++) {
+        this.summitSwordRainMats[i].uniforms.uOpacity.value = 0;
       }
     }
   }
@@ -1456,6 +2231,23 @@ export class DemonMonster {
     this.hitFlash = 1.0;
     void attackerPos;
     this.knockbackVel.set(0, 0, 0);
+  }
+
+  public applyStagger(durationSec: number): void {
+    if (this.state === 'dead' || this.isBoss) return;
+    if (this.state === 'attack' || this.state === 'windup') return;
+    this.state = 'hitstun';
+    this.stateTimer = Math.max(this.stateTimer, durationSec);
+    this.crossFadeToClip('hit', 0.08);
+  }
+
+  public applySlow(speedMult: number, durationSec: number): void {
+    if (this.state === 'dead') return;
+    const clampedMult = THREE.MathUtils.clamp(speedMult, this.isBoss ? 0.65 : 0.25, 1);
+    if (this.slowTimer <= 0 || clampedMult < this.slowFactor) {
+      this.slowFactor = clampedMult;
+    }
+    this.slowTimer = Math.max(this.slowTimer, durationSec);
   }
 
   public markDeadFromNetwork(): void {
@@ -1605,6 +2397,21 @@ export class DemonMonster {
     const t = this.stateTimer;
 
     this.mixer?.update(dt);
+    if (this.auraBossHandle) {
+      this.auraBossHandle.updatePose({
+        dt,
+        animTime: this.animTime,
+        gaitPhase: this.gaitPhase,
+        walkAmp: 0,
+        state: 'dead',
+        stateTimer: t,
+        windupDur: 1,
+        attackDur: 1,
+        activeSkill: 'none',
+        swingSide: 1,
+        hitRecoil: 0,
+      });
+    }
     this.hideAttackVfx();
     this.crossFadeToClip('death', 0.14);
 
@@ -1670,20 +2477,50 @@ export class DemonMonster {
     this.group.visible = this.inPlayerSight && shrink > 0.01;
   }
 
+  private refreshLvBadgeTexture(): void {
+    const lvBanner = getSharedLevelLabelTexture(
+      this.name,
+      this.level,
+      this.isBoss,
+      this.currentNameColorHex,
+      this.showQuestIcon,
+    );
+    this.lvBadgeMat.map = lvBanner.texture;
+    this.lvBadgeMat.needsUpdate = true;
+    const lvH = this.isBoss ? 0.52 : 0.27;
+    const nextW = lvH * lvBanner.aspectRatio;
+    const oldGeo = this.lvBadgeMesh.geometry as THREE.PlaneGeometry;
+    if (Math.abs((oldGeo.parameters?.width ?? nextW) - nextW) > 0.02) {
+      this.lvBadgeMesh.geometry = new THREE.PlaneGeometry(nextW, lvH);
+      oldGeo.dispose();
+    }
+  }
+
+  public setQuestIconVisible(visible: boolean): void {
+    if (this.level !== 33) return;
+    const next = Boolean(visible);
+    if (this.showQuestIcon === next) return;
+    this.showQuestIcon = next;
+    this.refreshLvBadgeTexture();
+  }
+
   public setPlayerLevelForNameplate(playerLevel: number): void {
     if (this.isBoss) return;
     const nextColor = getMonsterNameColorByLevelDiff(this.level, playerLevel);
     if (nextColor === this.currentNameColorHex) return;
     this.currentNameColorHex = nextColor;
-    const lvBanner = getSharedLevelLabelTexture(this.name, this.level, false, nextColor);
-    this.lvBadgeMat.map = lvBanner.texture;
-    this.lvBadgeMat.needsUpdate = true;
+    this.refreshLvBadgeTexture();
   }
 
   private updateOverheadBars(playerPos: THREE.Vector3, cameraPos: THREE.Vector3, hpDisplayRange: number): void {
     const distToPlayer = Math.hypot(playerPos.x - this.position.x, playerPos.z - this.position.z);
     const sameFloor = !this.isPharaohFloorBounded || Math.abs(playerPos.y - this.position.y) <= 5.8;
-    const nameRange = this.isBoss ? Math.max(32, hpDisplayRange + 14) : Math.max(22, hpDisplayRange + 6);
+    const isIceBossName = this.kind === 'lv90_ice_titan_boss' || this.kind === 'lv100_summit_raid_boss';
+    const nameRange = isIceBossName
+      ? 68
+      : this.isBoss
+        ? Math.max(32, hpDisplayRange + 14)
+        : Math.max(22, hpDisplayRange + 6);
     const showName = sameFloor && distToPlayer <= nameRange;
     const showHpBar =
       showName &&
@@ -1729,10 +2566,12 @@ export class DemonMonster {
     const isPharaohBoss = this.kind === 'lv60_pharaoh_boss';
     const isDungeonMiniBoss = this.kind === 'lv65_dungeon_miniboss';
     const isDungeonFinalBoss = this.kind === 'lv70_dungeon_finalboss';
-    if (isPharaohBoss || isDungeonMiniBoss || isDungeonFinalBoss) {
+    const isIceBoss = this.kind === 'lv90_ice_titan_boss';
+    const isSummitBoss = this.kind === 'lv100_summit_raid_boss';
+    if (isPharaohBoss || isDungeonMiniBoss || isDungeonFinalBoss || isIceBoss || isSummitBoss) {
       if (this.bossSkill1Cd > 0) this.bossSkill1Cd = Math.max(0, this.bossSkill1Cd - dt);
       if (this.bossSkill2Cd > 0) this.bossSkill2Cd = Math.max(0, this.bossSkill2Cd - dt);
-      if (isDungeonFinalBoss && this.bossSkill3Cd > 0) {
+      if ((isDungeonFinalBoss || isIceBoss || isSummitBoss) && this.bossSkill3Cd > 0) {
         this.bossSkill3Cd = Math.max(0, this.bossSkill3Cd - dt);
       }
     }
@@ -1772,51 +2611,82 @@ export class DemonMonster {
     const isWaveSkillActive =
       this.activeBossSkill === 'energy_wave' ||
       this.activeBossSkill === 'mini_blood_wave' ||
-      this.activeBossSkill === 'lord_crimson_wave';
+      this.activeBossSkill === 'lord_crimson_wave' ||
+      this.activeBossSkill === 'ice_boulder_roll' ||
+      this.activeBossSkill === 'summit_ice_wave_slash';
     const isSlamSkillActive =
       this.activeBossSkill === 'aoe_slam' ||
       this.activeBossSkill === 'mini_quake_slam' ||
-      this.activeBossSkill === 'lord_hellfire_slam';
-    const isCrossSkillActive = this.activeBossSkill === 'lord_cataclysm_cross';
+      this.activeBossSkill === 'lord_hellfire_slam' ||
+      this.activeBossSkill === 'ice_spike_barrage' ||
+      this.activeBossSkill === 'summit_jump_plunge';
+    const isCrossSkillActive =
+      this.activeBossSkill === 'lord_cataclysm_cross' ||
+      this.activeBossSkill === 'ice_cross_beam';
+    const isSummitRainActive = this.activeBossSkill === 'summit_divine_sword_rain';
 
     const windupDur =
-      this.activeBossSkill === 'aoe_slam'
-        ? PHARAOH_BOSS_CONFIG.skills.aoeSlam.windupSec
-        : this.activeBossSkill === 'energy_wave'
-          ? PHARAOH_BOSS_CONFIG.skills.energyWave.windupSec
-          : this.activeBossSkill === 'mini_quake_slam'
-            ? DUNGEON_BOSS_SKILL_CFG.mini.slam.windupSec
-            : this.activeBossSkill === 'mini_blood_wave'
-              ? DUNGEON_BOSS_SKILL_CFG.mini.wave.windupSec
-              : this.activeBossSkill === 'lord_hellfire_slam'
-                ? DUNGEON_BOSS_SKILL_CFG.lord.slam.windupSec
-                : this.activeBossSkill === 'lord_crimson_wave'
-                  ? DUNGEON_BOSS_SKILL_CFG.lord.wave.windupSec
-                  : this.activeBossSkill === 'lord_cataclysm_cross'
-                    ? DUNGEON_BOSS_SKILL_CFG.lord.cross.windupSec
-                    : this.isBoss
-                      ? this.bossSlamMode
-                        ? 0.72
-                        : 0.56
-                      : 0.46;
+      this.activeBossSkill === 'summit_jump_plunge'
+        ? SUMMIT_BOSS_SKILL_CFG.plunge.windupSec
+        : this.activeBossSkill === 'summit_ice_wave_slash'
+          ? SUMMIT_BOSS_SKILL_CFG.waveSlash.windupSec
+          : this.activeBossSkill === 'summit_divine_sword_rain'
+            ? SUMMIT_BOSS_SKILL_CFG.swordRain.windupSec
+            : this.activeBossSkill === 'ice_spike_barrage'
+              ? ICE_BOSS_SKILL_CFG.spikes.windupSec
+              : this.activeBossSkill === 'ice_boulder_roll'
+                ? ICE_BOSS_SKILL_CFG.boulder.windupSec
+                : this.activeBossSkill === 'ice_cross_beam'
+                  ? ICE_BOSS_SKILL_CFG.cross.windupSec
+                  : this.activeBossSkill === 'aoe_slam'
+                    ? PHARAOH_BOSS_CONFIG.skills.aoeSlam.windupSec
+                    : this.activeBossSkill === 'energy_wave'
+                      ? PHARAOH_BOSS_CONFIG.skills.energyWave.windupSec
+                      : this.activeBossSkill === 'mini_quake_slam'
+                        ? DUNGEON_BOSS_SKILL_CFG.mini.slam.windupSec
+                        : this.activeBossSkill === 'mini_blood_wave'
+                          ? DUNGEON_BOSS_SKILL_CFG.mini.wave.windupSec
+                          : this.activeBossSkill === 'lord_hellfire_slam'
+                            ? DUNGEON_BOSS_SKILL_CFG.lord.slam.windupSec
+                            : this.activeBossSkill === 'lord_crimson_wave'
+                              ? DUNGEON_BOSS_SKILL_CFG.lord.wave.windupSec
+                              : this.activeBossSkill === 'lord_cataclysm_cross'
+                                ? DUNGEON_BOSS_SKILL_CFG.lord.cross.windupSec
+                                : this.isBoss
+                                  ? this.bossSlamMode
+                                    ? 0.72
+                                    : 0.56
+                                  : 0.46;
     const attackDur =
-      this.activeBossSkill === 'aoe_slam'
-        ? PHARAOH_BOSS_CONFIG.skills.aoeSlam.attackSec
-        : this.activeBossSkill === 'energy_wave'
-          ? PHARAOH_BOSS_CONFIG.skills.energyWave.attackSec
-          : this.activeBossSkill === 'mini_quake_slam'
-            ? DUNGEON_BOSS_SKILL_CFG.mini.slam.attackSec
-            : this.activeBossSkill === 'mini_blood_wave'
-              ? DUNGEON_BOSS_SKILL_CFG.mini.wave.attackSec
-              : this.activeBossSkill === 'lord_hellfire_slam'
-                ? DUNGEON_BOSS_SKILL_CFG.lord.slam.attackSec
-                : this.activeBossSkill === 'lord_crimson_wave'
-                  ? DUNGEON_BOSS_SKILL_CFG.lord.wave.attackSec
-                  : this.activeBossSkill === 'lord_cataclysm_cross'
-                    ? DUNGEON_BOSS_SKILL_CFG.lord.cross.attackSec
-                    : this.isBoss
-                      ? 0.64
-                      : 0.52;
+      this.activeBossSkill === 'summit_jump_plunge'
+        ? SUMMIT_BOSS_SKILL_CFG.plunge.attackSec
+        : this.activeBossSkill === 'summit_ice_wave_slash'
+          ? SUMMIT_BOSS_SKILL_CFG.waveSlash.attackSec
+          : this.activeBossSkill === 'summit_divine_sword_rain'
+            ? SUMMIT_BOSS_SKILL_CFG.swordRain.attackSec
+            : this.activeBossSkill === 'ice_spike_barrage'
+              ? ICE_BOSS_SKILL_CFG.spikes.attackSec
+              : this.activeBossSkill === 'ice_boulder_roll'
+                ? ICE_BOSS_SKILL_CFG.boulder.attackSec
+                : this.activeBossSkill === 'ice_cross_beam'
+                  ? ICE_BOSS_SKILL_CFG.cross.attackSec
+                  : this.activeBossSkill === 'aoe_slam'
+                    ? PHARAOH_BOSS_CONFIG.skills.aoeSlam.attackSec
+                    : this.activeBossSkill === 'energy_wave'
+                      ? PHARAOH_BOSS_CONFIG.skills.energyWave.attackSec
+                      : this.activeBossSkill === 'mini_quake_slam'
+                        ? DUNGEON_BOSS_SKILL_CFG.mini.slam.attackSec
+                        : this.activeBossSkill === 'mini_blood_wave'
+                          ? DUNGEON_BOSS_SKILL_CFG.mini.wave.attackSec
+                          : this.activeBossSkill === 'lord_hellfire_slam'
+                            ? DUNGEON_BOSS_SKILL_CFG.lord.slam.attackSec
+                            : this.activeBossSkill === 'lord_crimson_wave'
+                              ? DUNGEON_BOSS_SKILL_CFG.lord.wave.attackSec
+                              : this.activeBossSkill === 'lord_cataclysm_cross'
+                                ? DUNGEON_BOSS_SKILL_CFG.lord.cross.attackSec
+                                : this.isBoss
+                                  ? 0.64
+                                  : 0.52;
 
     if (playerProtected && (this.state === 'chase' || this.state === 'windup' || this.state === 'attack' || this.provokedByPlayer)) {
       this.state = 'patrol';
@@ -1879,7 +2749,16 @@ export class DemonMonster {
         isWaveSkillActive || isCrossSkillActive
           ? this.lockedSkillYaw
           : Math.atan2(_toPlayer.x, _toPlayer.z);
-      if (
+      if (this.activeBossSkill === 'summit_jump_plunge' && this.stateTimer < 0.22) {
+        // Plunge swiftly across the air right into the telegraphed impact circle
+        const dx = this.lockedIceSpikeTarget.x - this.position.x;
+        const dz = this.lockedIceSpikeTarget.z - this.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.35) {
+          desiredYaw = Math.atan2(dx, dz);
+          moveSpeed = Math.min(28, d / Math.max(0.05, 0.21 - this.stateTimer));
+        }
+      } else if (
         !isRanged &&
         this.activeBossSkill === 'none' &&
         this.stateTimer < 0.24 &&
@@ -1887,9 +2766,117 @@ export class DemonMonster {
       ) {
         moveSpeed = this.isBoss ? 4.4 : 3.0;
       }
-      if (this.stateTimer >= 0.21 && !this.attackHitFired) {
+      const hitTriggerTime =
+        this.activeBossSkill === 'summit_jump_plunge' ||
+        this.activeBossSkill === 'summit_ice_wave_slash' ||
+        this.activeBossSkill === 'summit_divine_sword_rain'
+          ? 0.19
+          : isWaveSkillActive || isSlamSkillActive || isCrossSkillActive || isSummitRainActive
+            ? 0.08
+            : Math.max(0.18, attackDur * 0.28);
+      if (this.stateTimer >= hitTriggerTime && !this.attackHitFired) {
         this.attackHitFired = true;
-        if (isWaveSkillActive) {
+        if (this.activeBossSkill === 'summit_jump_plunge') {
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            targetPos: this.lockedIceSpikeTarget.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: SUMMIT_BOSS_SKILL_CFG.plunge.damageMult,
+            isBoss: true,
+            isBossSlam: true,
+            isRanged: false,
+            aoeRadius: SUMMIT_BOSS_SKILL_CFG.plunge.radius,
+            vfxColorHex: SUMMIT_BOSS_SKILL_CFG.plunge.colorHex,
+            monsterKind: this.stats.kind,
+            summitSkill: 'summit_jump_plunge',
+          });
+        } else if (this.activeBossSkill === 'summit_ice_wave_slash') {
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: SUMMIT_BOSS_SKILL_CFG.waveSlash.damageMult,
+            isBoss: true,
+            isBossSlam: false,
+            isBossWave: true,
+            waveYaw: this.lockedSkillYaw,
+            aoeRadius: SUMMIT_BOSS_SKILL_CFG.waveSlash.width * 0.5,
+            boulderRange: SUMMIT_BOSS_SKILL_CFG.waveSlash.range,
+            projectileSpeed: SUMMIT_BOSS_SKILL_CFG.waveSlash.speed,
+            isRanged: false,
+            vfxColorHex: SUMMIT_BOSS_SKILL_CFG.waveSlash.colorHex,
+            monsterKind: this.stats.kind,
+            summitSkill: 'summit_ice_wave_slash',
+          });
+        } else if (this.activeBossSkill === 'summit_divine_sword_rain') {
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: SUMMIT_BOSS_SKILL_CFG.swordRain.damageMult,
+            isBoss: true,
+            isBossSlam: false,
+            isRanged: false,
+            aoeRadius: SUMMIT_BOSS_SKILL_CFG.swordRain.circleRadius,
+            vfxColorHex: SUMMIT_BOSS_SKILL_CFG.swordRain.colorHex,
+            monsterKind: this.stats.kind,
+            summitSkill: 'summit_divine_sword_rain',
+            swordRainTargets: this.summitRainWorldTargets.map((v) => v.clone()),
+          });
+        } else if (this.activeBossSkill === 'ice_spike_barrage') {
+          this.muzzleAnchor.getWorldPosition(_muzzleWorld);
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            targetPos: this.lockedIceSpikeTarget.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: ICE_BOSS_SKILL_CFG.spikes.damageMult,
+            isBoss: true,
+            isBossSlam: false,
+            isRanged: false,
+            aoeRadius: ICE_BOSS_SKILL_CFG.spikes.radius,
+            vfxColorHex: ICE_BOSS_SKILL_CFG.spikes.colorHex,
+            monsterKind: this.stats.kind,
+            iceSkill: 'ice_spike_barrage',
+          });
+        } else if (this.activeBossSkill === 'ice_boulder_roll') {
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: ICE_BOSS_SKILL_CFG.boulder.damageMult,
+            isBoss: true,
+            isBossSlam: false,
+            isBossWave: true,
+            waveYaw: this.lockedSkillYaw,
+            boulderRadius: ICE_BOSS_SKILL_CFG.boulder.radius,
+            boulderRange: ICE_BOSS_SKILL_CFG.boulder.range,
+            isRanged: false,
+            vfxColorHex: ICE_BOSS_SKILL_CFG.boulder.colorHex,
+            projectileSpeed: ICE_BOSS_SKILL_CFG.boulder.speed,
+            monsterKind: this.stats.kind,
+            iceSkill: 'ice_boulder_roll',
+          });
+        } else if (this.activeBossSkill === 'ice_cross_beam') {
+          onMonsterAttackHit({
+            origin: this.position.clone(),
+            atk: this.atk,
+            level: this.level,
+            attackMult: ICE_BOSS_SKILL_CFG.cross.damageMult,
+            isBoss: true,
+            isBossSlam: false,
+            isBossWave: false,
+            isBossCross: true,
+            crossYaw: this.lockedSkillYaw,
+            crossLength: ICE_BOSS_SKILL_CFG.cross.length,
+            crossHalfWidth: ICE_BOSS_SKILL_CFG.cross.halfWidth,
+            isRanged: false,
+            vfxColorHex: ICE_BOSS_SKILL_CFG.cross.colorHex,
+            monsterKind: this.stats.kind,
+            iceSkill: 'ice_cross_beam',
+          });
+        } else if (isWaveSkillActive) {
           const waveCfg =
             this.activeBossSkill === 'lord_crimson_wave'
               ? DUNGEON_BOSS_SKILL_CFG.lord.wave
@@ -1897,9 +2884,12 @@ export class DemonMonster {
                 ? DUNGEON_BOSS_SKILL_CFG.mini.wave
                 : PHARAOH_BOSS_CONFIG.skills.energyWave;
           this.muzzleAnchor.getWorldPosition(_muzzleWorld);
+          // Fire wave along floor/player chest height so tall bosses never shoot over the player's head
+          const waveY = this.position.y + 1.25;
+          _muzzleWorld.y = waveY;
           _targetWorld.set(
             _muzzleWorld.x + Math.sin(this.lockedSkillYaw) * waveCfg.range,
-            _muzzleWorld.y,
+            waveY,
             _muzzleWorld.z + Math.cos(this.lockedSkillYaw) * waveCfg.range,
           );
           onMonsterAttackHit({
@@ -1954,8 +2944,9 @@ export class DemonMonster {
             vfxColorHex: crossCfg.colorHex,
           });
         } else {
-          const reach = this.bossSlamMode ? this.stats.hitReach + 1.3 : this.stats.hitReach;
-          if (!playerProtected && distToPlayer < reach) {
+          const reach = (this.bossSlamMode ? this.stats.hitReach + 1.3 : this.stats.hitReach) + (this.isBoss ? 0.6 : 0.25);
+          const yTolerance = Math.max(4.0, this.stats.targetHeight * 0.55);
+          if (!playerProtected && distToPlayer <= reach && Math.abs(playerPos.y - this.position.y) <= yTolerance) {
             if (isRanged) {
               this.muzzleAnchor.getWorldPosition(_muzzleWorld);
               _targetWorld.set(playerPos.x, playerPos.y + 1.2, playerPos.z);
@@ -1991,7 +2982,7 @@ export class DemonMonster {
         this.bossSlamMode = false;
         this.state = !playerProtected && (this.provokedByPlayer || distFromHome < this.stats.leashRange) ? 'chase' : 'patrol';
         this.stateTimer = 0;
-        this.attackCooldown = isDungeonFinalBoss ? 1.15 : this.isBoss ? 1.25 : 1.05;
+        this.attackCooldown = isIceBoss || isSummitBoss ? 1.45 : isDungeonFinalBoss ? 1.15 : this.isBoss ? 1.25 : 1.05;
       }
     } else if (!playerProtected && (this.provokedByPlayer || (distToPlayer < this.stats.aggroRange && distFromHome < this.stats.leashRange))) {
       this.state = 'chase';
@@ -2019,11 +3010,11 @@ export class DemonMonster {
         chaseDz = slotZ - this.position.z;
       }
       const rawChaseYaw = Math.atan2(chaseDx, chaseDz);
-      desiredYaw = this.computeObstacleAvoidanceYaw(rawChaseYaw, colliders, this.stats.bodyRadius + 1.65);
+      desiredYaw = this.computeObstacleAvoidanceYaw(rawChaseYaw, colliders, this.stats.bodyRadius + 1.9, dt);
       const stopChaseDist = isRanged
         ? this.stats.attackRange * 0.85
-        : isDungeonFinalBoss
-          ? 6.0
+        : isDungeonFinalBoss || isSummitBoss
+          ? 5.4
           : this.isBoss
             ? 3.3
             : 1.75;
@@ -2033,8 +3024,64 @@ export class DemonMonster {
         this.holdingRange = true;
       }
 
-      // Final Demon Lord Lv.70 — 3 unique dodgeable articulated skills
-      if (
+      // Lv.105 Wingless Aura Knight God Boss — 3-beat dodgeable skill cadence:
+      // Beat 1: Leap & dual-sword plunge -> Beat 2: Crescent ice-wave cleave -> Beat 3: Summon falling swordaura blades!
+      if (isSummitBoss && this.attackCooldown <= 0 && distToPlayer <= this.stats.attackRange + 8.5) {
+        const beat = this.iceBossComboStep % 3;
+        this.iceBossComboStep = (this.iceBossComboStep + 1) % 3;
+        this.state = 'windup';
+        this.stateTimer = 0;
+        this.holdingRange = true;
+        this.lockedSkillYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
+        if (beat === 0) {
+          this.activeBossSkill = 'summit_jump_plunge';
+          this.bossSlamMode = true;
+          const jumpDist = Math.min(8.5, Math.max(2.0, distToPlayer));
+          const jx = this.position.x + Math.sin(this.lockedSkillYaw) * jumpDist;
+          const jz = this.position.z + Math.cos(this.lockedSkillYaw) * jumpDist;
+          this.lockedIceSpikeTarget.set(jx, getSurfaceHeight(jx, jz, this.position.y), jz);
+        } else if (beat === 1) {
+          this.activeBossSkill = 'summit_ice_wave_slash';
+          this.bossSlamMode = false;
+        } else {
+          this.activeBossSkill = 'summit_divine_sword_rain';
+          this.bossSlamMode = true;
+          const targets: THREE.Vector3[] = [];
+          const count = SUMMIT_BOSS_SKILL_CFG.swordRain.count;
+          const basePx = playerPos.x;
+          const basePz = playerPos.z;
+          targets.push(new THREE.Vector3(basePx, getSurfaceHeight(basePx, basePz, this.position.y), basePz));
+          for (let s = 1; s < count * 5 && targets.length < count; s++) {
+            const ang = s * 2.39996 + this.lockedSkillYaw + (Math.random() - 0.5) * 0.45;
+            const rad = 6.2 + (s % 3) * 3.8 + Math.random() * 2.5;
+            const cx = basePx + Math.cos(ang) * rad;
+            const cz = basePz + Math.sin(ang) * rad;
+            if (Math.hypot(cx - this.homePos.x, cz - this.homePos.z) > 25) continue;
+            const tooClose = targets.some((t) => Math.hypot(t.x - cx, t.z - cz) < 6.1);
+            if (tooClose) continue;
+            targets.push(new THREE.Vector3(cx, getSurfaceHeight(cx, cz, this.position.y), cz));
+          }
+          this.summitRainWorldTargets = targets;
+        }
+      } else if (isIceBoss && this.attackCooldown <= 0 && distToPlayer <= this.stats.attackRange + 6.0) {
+        const beat = this.iceBossComboStep % 3;
+        this.iceBossComboStep = (this.iceBossComboStep + 1) % 3;
+        this.state = 'windup';
+        this.stateTimer = 0;
+        this.holdingRange = true;
+        this.lockedSkillYaw = Math.atan2(_toPlayer.x, _toPlayer.z);
+        if (beat === 0) {
+          this.activeBossSkill = 'ice_spike_barrage';
+          this.bossSlamMode = false;
+          this.lockedIceSpikeTarget.set(playerPos.x, this.position.y, playerPos.z);
+        } else if (beat === 1) {
+          this.activeBossSkill = 'ice_boulder_roll';
+          this.bossSlamMode = false;
+        } else {
+          this.activeBossSkill = 'ice_cross_beam';
+          this.bossSlamMode = true;
+        }
+      } else if (
         isDungeonFinalBoss &&
         this.attackCooldown <= 0 &&
         this.bossSkill3Cd <= 0 &&
@@ -2163,7 +3210,7 @@ export class DemonMonster {
           moveSpeed = 0;
         } else {
           const rawYaw = Math.atan2(wx, wz);
-          desiredYaw = this.computeObstacleAvoidanceYaw(rawYaw, colliders, this.stats.bodyRadius + 1.45);
+          desiredYaw = this.computeObstacleAvoidanceYaw(rawYaw, colliders, this.stats.bodyRadius + 1.65, dt);
           const yawErr = Math.abs(shortestAngleDiff(this.yaw, desiredYaw));
           const alignScale = THREE.MathUtils.clamp(Math.cos(yawErr * 0.85), 0.16, 1.0);
           const basePatrolSpeed = this.isBoss ? 1.55 : 1.32;
@@ -2187,31 +3234,32 @@ export class DemonMonster {
       this.activeBossSkill === 'energy_wave' ||
       this.activeBossSkill === 'mini_blood_wave' ||
       this.activeBossSkill === 'lord_crimson_wave' ||
-      this.activeBossSkill === 'lord_cataclysm_cross'
+      this.activeBossSkill === 'lord_cataclysm_cross' ||
+      this.activeBossSkill === 'summit_ice_wave_slash'
         ? 11.5
         : isPatrolling
           ? 4.2
           : 8.5;
     this.yaw += shortestAngleDiff(this.yaw, desiredYaw) * Math.min(1, dt * yawRate);
-    if (moveSpeed > 0.05) {
-      this.position.x += Math.sin(this.yaw) * moveSpeed * dt;
-      this.position.z += Math.cos(this.yaw) * moveSpeed * dt;
-    }
-
-    let patrolDeflected = this.resolveColliderCollisions(colliders, 3);
-    const mRadius = this.stats.bodyRadius;
-
-    if (sameFloor) {
-      const pdx = this.position.x - playerPos.x;
-      const pdz = this.position.z - playerPos.z;
-      const pDist = Math.hypot(pdx, pdz);
-      const minPlayerDist = mRadius + 0.52;
-      if (pDist < minPlayerDist && pDist > 0.001) {
-        const push = minPlayerDist - pDist;
-        this.position.x += (pdx / pDist) * push * 0.3;
-        this.position.z += (pdz / pDist) * push * 0.3;
+    if (this.slowTimer > 0) {
+      this.slowTimer = Math.max(0, this.slowTimer - dt);
+      if (this.slowTimer <= 0) {
+        this.slowFactor = 1;
+      } else {
+        moveSpeed *= this.slowFactor;
       }
     }
+    const moveStepX = moveSpeed > 0.05 ? Math.sin(this.yaw) * moveSpeed : 0;
+    const moveStepZ = moveSpeed > 0.05 ? Math.cos(this.yaw) * moveSpeed : 0;
+    if (moveSpeed > 0.05) {
+      this.position.x += moveStepX * dt;
+      this.position.z += moveStepZ * dt;
+    }
+
+    let patrolDeflected = this.resolveColliderCollisions(colliders, 3, moveStepX, moveStepZ, dt);
+    const mRadius = this.stats.bodyRadius;
+
+    // Monsters hold their ground and never get pushed back by player attacks or close proximity
 
     // Keep monsters safely outside every warp portal perimeter
     for (let i = 0; i < portals.length; i++) {
@@ -2383,13 +3431,18 @@ export class DemonMonster {
     const isWaveCastActive =
       this.activeBossSkill === 'energy_wave' ||
       this.activeBossSkill === 'mini_blood_wave' ||
-      this.activeBossSkill === 'lord_crimson_wave';
+      this.activeBossSkill === 'lord_crimson_wave' ||
+      this.activeBossSkill === 'ice_boulder_roll' ||
+      this.activeBossSkill === 'summit_ice_wave_slash';
     const isSlamOrCrossActive =
       this.bossSlamMode ||
       this.activeBossSkill === 'aoe_slam' ||
       this.activeBossSkill === 'mini_quake_slam' ||
       this.activeBossSkill === 'lord_hellfire_slam' ||
-      this.activeBossSkill === 'lord_cataclysm_cross';
+      this.activeBossSkill === 'lord_cataclysm_cross' ||
+      this.activeBossSkill === 'ice_cross_beam' ||
+      this.activeBossSkill === 'summit_jump_plunge' ||
+      this.activeBossSkill === 'summit_divine_sword_rain';
     const isSpinSlashActive =
       !isRanged &&
       this.activeBossSkill === 'none' &&
@@ -2541,7 +3594,7 @@ export class DemonMonster {
       }
     } else if (isHitstun) {
       targetHitRecoilShader = 1.0;
-      groundPosZ = -0.16;
+      groundPosZ = 0;
     }
 
     // Smoothly blend shader kinematics uniforms so transitions between walk -> windup -> strike -> walk never pop
@@ -2561,6 +3614,22 @@ export class DemonMonster {
       this.animUniforms.uAttackStyle.value = shaderAttackStyle;
     }
 
+    if (this.auraBossHandle) {
+      this.auraBossHandle.updatePose({
+        dt,
+        animTime: this.animTime,
+        gaitPhase: this.gaitPhase,
+        walkAmp: this.walkAmp,
+        state: this.state,
+        stateTimer: this.stateTimer,
+        windupDur,
+        attackDur,
+        activeSkill: this.activeBossSkill,
+        swingSide: this.attackSwingHand === 'right' ? 1 : -1,
+        hitRecoil: this.hitRecoilAnim,
+      });
+    }
+
     if (!this.mixer && this.autoRig) {
       const rig = this.autoRig;
       const swingSide = this.attackSwingHand === 'right' ? 1 : -1;
@@ -2571,122 +3640,160 @@ export class DemonMonster {
         if (!obj) return;
         const base = rig.baseRot.get(obj);
         if (!base) return;
-        obj.rotation.x = THREE.MathUtils.damp(obj.rotation.x, base.x + rx, 14, dt);
-        obj.rotation.y = THREE.MathUtils.damp(obj.rotation.y, base.y + ry, 14, dt);
-        obj.rotation.z = THREE.MathUtils.damp(obj.rotation.z, base.z + rz, 14, dt);
+        obj.rotation.x = THREE.MathUtils.damp(obj.rotation.x, base.x + rx, 12, dt);
+        obj.rotation.y = THREE.MathUtils.damp(obj.rotation.y, base.y + ry, 12, dt);
+        obj.rotation.z = THREE.MathUtils.damp(obj.rotation.z, base.z + rz, 12, dt);
+        // Lock bone scale to rest scale so arms, legs, and weapons never stretch during skills
+        const bs = rig.baseScale.get(obj);
+        if (bs) {
+          obj.scale.copy(bs);
+        }
       };
       const isWaveCast =
         this.activeBossSkill === 'energy_wave' ||
         this.activeBossSkill === 'mini_blood_wave' ||
-        this.activeBossSkill === 'lord_crimson_wave';
+        this.activeBossSkill === 'lord_crimson_wave' ||
+        this.activeBossSkill === 'ice_boulder_roll' ||
+        this.activeBossSkill === 'summit_ice_wave_slash';
       const isCrossOrSlam =
         this.bossSlamMode ||
         this.activeBossSkill === 'aoe_slam' ||
         this.activeBossSkill === 'mini_quake_slam' ||
         this.activeBossSkill === 'lord_hellfire_slam' ||
-        this.activeBossSkill === 'lord_cataclysm_cross';
+        this.activeBossSkill === 'lord_cataclysm_cross' ||
+        this.activeBossSkill === 'ice_cross_beam' ||
+        this.activeBossSkill === 'summit_jump_plunge' ||
+        this.activeBossSkill === 'summit_divine_sword_rain';
 
       const isSpinPose = isSpinSlashActive;
       const attackPull = isCrossOrSlam
-        ? this.windupAnim * -1.42 + this.strikeAnim * 1.68
+        ? this.windupAnim * -0.95 + this.strikeAnim * 1.12
         : isSpinPose
-          ? this.windupAnim * -0.42 + this.strikeAnim * 0.25
+          ? this.windupAnim * -0.32 + this.strikeAnim * 0.2
           : isWaveCast
-            ? this.windupAnim * -1.05 + this.strikeAnim * 1.48
-            : this.windupAnim * -1.18 + this.strikeAnim * 1.46;
+            ? this.windupAnim * -0.78 + this.strikeAnim * 1.02
+            : this.windupAnim * -0.82 + this.strikeAnim * 1.05;
       const hipCrouchDrop = isCrossOrSlam
-        ? this.windupAnim * -0.095 + this.strikeAnim * -0.045
+        ? this.windupAnim * -0.06 + this.strikeAnim * -0.03
         : isSpinPose
-          ? this.windupAnim * -0.08 + this.strikeAnim * -0.04
-          : this.windupAnim * -0.055;
+          ? this.windupAnim * -0.05 + this.strikeAnim * -0.025
+          : this.windupAnim * -0.035;
       applyRot(
         rig.hips,
-        0.1 * this.walkAmp +
-          idleBreath * 0.025 +
-          this.windupAnim * (isCrossOrSlam ? -0.26 : isSpinPose ? 0.14 : -0.18) +
-          this.strikeAnim * (isCrossOrSlam ? 0.34 : isSpinPose ? 0.22 : 0.26) -
-          this.hitRecoilAnim * 0.18,
-        idleSway * 0.05 +
-          this.windupAnim * (isCrossOrSlam ? 0 : isSpinPose ? -0.62 * swingSide : -0.28 * swingSide) +
-          this.strikeAnim * (isCrossOrSlam ? 0 : isSpinPose ? 0.68 * swingSide : 0.38 * swingSide),
-        Math.sin(this.gaitPhase) * 0.052 * this.walkAmp + idleSway * 0.028,
+        0.07 * this.walkAmp +
+          idleBreath * 0.02 +
+          this.windupAnim * (isCrossOrSlam ? -0.18 : isSpinPose ? 0.1 : -0.12) +
+          this.strikeAnim * (isCrossOrSlam ? 0.24 : isSpinPose ? 0.16 : 0.18) -
+          this.hitRecoilAnim * 0.12,
+        idleSway * 0.04 +
+          this.windupAnim * (isCrossOrSlam ? 0 : isSpinPose ? -0.45 * swingSide : -0.22 * swingSide) +
+          this.strikeAnim * (isCrossOrSlam ? 0 : isSpinPose ? 0.52 * swingSide : 0.30 * swingSide),
+        Math.sin(this.gaitPhase) * 0.038 * this.walkAmp + idleSway * 0.02,
       );
       if (rig.hips) {
         const bp = rig.basePos.get(rig.hips);
         if (bp) {
           const bob =
-            Math.abs(Math.sin(this.gaitPhase)) * 0.036 * this.walkAmp +
-            idleBreath * 0.012 +
+            Math.abs(Math.sin(this.gaitPhase)) * 0.024 * this.walkAmp +
+            idleBreath * 0.009 +
             hipCrouchDrop;
-          rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, bp.y + bob, 14, dt);
+          rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, bp.y + bob, 12, dt);
         }
       }
       applyRot(
         rig.head,
-        -0.04 * this.walkAmp + idleBreath * 0.03 + this.windupAnim * (isCrossOrSlam ? -0.18 : 0.06) + this.strikeAnim * 0.12,
-        this.windupAnim * -0.16 * swingSide + this.strikeAnim * 0.2 * swingSide,
+        -0.03 * this.walkAmp + idleBreath * 0.02 + this.windupAnim * (isCrossOrSlam ? -0.12 : 0.04) + this.strikeAnim * 0.08,
+        this.windupAnim * -0.12 * swingSide + this.strikeAnim * 0.15 * swingSide,
         0,
       );
-      applyRot(rig.legL, walkSwing + this.windupAnim * (isCrossOrSlam ? -0.22 : -0.08) + this.strikeAnim * 0.16, 0, 0);
-      applyRot(rig.legR, -walkSwing + this.windupAnim * (isCrossOrSlam ? 0.24 : 0.1) + this.strikeAnim * -0.18, 0, 0);
+      applyRot(rig.legL, walkSwing * 0.72 + this.windupAnim * (isCrossOrSlam ? -0.14 : -0.06) + this.strikeAnim * 0.10, 0, 0);
+      applyRot(rig.legR, -walkSwing * 0.72 + this.windupAnim * (isCrossOrSlam ? 0.16 : 0.06) + this.strikeAnim * -0.12, 0, 0);
+      applyRot(rig.kneeL, Math.max(0, -walkSwing) * 0.42 + this.windupAnim * 0.12, 0, 0);
+      applyRot(rig.kneeR, Math.max(0, walkSwing) * 0.42 + this.windupAnim * 0.12, 0, 0);
       applyRot(
         rig.armL,
-        -walkSwing * 0.72 +
+        -walkSwing * 0.54 +
           (isCrossOrSlam
             ? attackPull
             : isSpinPose
-              ? this.windupAnim * -0.25 + this.strikeAnim * 0.2
+              ? this.windupAnim * -0.18 + this.strikeAnim * 0.15
               : isWaveCast
-                ? this.windupAnim * -0.45 + this.strikeAnim * 0.32
+                ? this.windupAnim * -0.35 + this.strikeAnim * 0.25
                 : swingSide < 0
                   ? attackPull
-                  : this.windupAnim * -0.35 + this.strikeAnim * 0.25),
-        isCrossOrSlam ? this.windupAnim * 0.22 - this.strikeAnim * 0.18 : 0,
+                  : this.windupAnim * -0.26 + this.strikeAnim * 0.18),
+        isCrossOrSlam ? this.windupAnim * 0.16 - this.strikeAnim * 0.12 : 0,
         isCrossOrSlam
-          ? -0.18 * this.windupAnim + 0.12 * this.strikeAnim
+          ? -0.14 * this.windupAnim + 0.08 * this.strikeAnim
           : isSpinPose
-            ? -0.82 * (this.windupAnim + this.strikeAnim)
-            : -0.06 - idleBreath * 0.025,
+            ? -0.52 * (this.windupAnim + this.strikeAnim)
+            : -0.05 - idleBreath * 0.02,
+      );
+      applyRot(
+        rig.forearmL,
+        -0.18 * this.walkAmp +
+          (isCrossOrSlam
+            ? this.windupAnim * -0.28 + this.strikeAnim * 0.18
+            : swingSide < 0
+              ? this.windupAnim * -0.22 + this.strikeAnim * 0.24
+              : -0.08),
+        0,
+        0,
       );
       applyRot(
         rig.armR,
-        walkSwing * 0.72 +
+        walkSwing * 0.54 +
           (isCrossOrSlam
             ? attackPull
             : isSpinPose
-              ? this.windupAnim * -0.25 + this.strikeAnim * 0.22
+              ? this.windupAnim * -0.18 + this.strikeAnim * 0.16
               : isWaveCast
-                ? this.windupAnim * -1.15 + this.strikeAnim * 1.52
+                ? this.windupAnim * -0.82 + this.strikeAnim * 1.05
                 : swingSide > 0
                   ? attackPull
-                  : this.windupAnim * -0.35 + this.strikeAnim * 0.25),
+                  : this.windupAnim * -0.26 + this.strikeAnim * 0.18),
         isCrossOrSlam
-          ? -this.windupAnim * 0.22 + this.strikeAnim * 0.18
+          ? -this.windupAnim * 0.16 + this.strikeAnim * 0.12
           : isSpinPose
-            ? -0.42 * this.windupAnim + 0.56 * this.strikeAnim
+            ? -0.32 * this.windupAnim + 0.42 * this.strikeAnim
             : isWaveCast
-              ? this.windupAnim * -0.24 + this.strikeAnim * 0.22
+              ? this.windupAnim * -0.18 + this.strikeAnim * 0.16
               : 0,
         isCrossOrSlam
-          ? 0.18 * this.windupAnim - 0.12 * this.strikeAnim
+          ? 0.14 * this.windupAnim - 0.08 * this.strikeAnim
           : isSpinPose
-            ? 0.92 * (this.windupAnim + this.strikeAnim)
-            : 0.06 + idleBreath * 0.025,
+            ? 0.58 * (this.windupAnim + this.strikeAnim)
+            : 0.05 + idleBreath * 0.02,
       );
+      applyRot(
+        rig.forearmR,
+        -0.18 * this.walkAmp +
+          (isCrossOrSlam
+            ? this.windupAnim * -0.34 + this.strikeAnim * 0.22
+            : isWaveCast
+              ? this.windupAnim * -0.26 + this.strikeAnim * 0.34
+              : swingSide > 0
+                ? this.windupAnim * -0.28 + this.strikeAnim * 0.28
+                : -0.08),
+        isSpinPose ? this.strikeAnim * 0.16 * swingSide : 0,
+        0,
+      );
+      // Keep weapon aligned firmly with the hand/forearm — heavy natural arc for Lv.70 Dungeon Boss without stretching
+      const isFinalBoss = this.kind === 'lv70_dungeon_finalboss';
       applyRot(
         rig.weapon,
         isCrossOrSlam
-          ? this.windupAnim * -0.92 + this.strikeAnim * 1.55
+          ? this.windupAnim * (isFinalBoss ? -0.44 : -0.32) + this.strikeAnim * (isFinalBoss ? 0.58 : 0.48)
           : isSpinPose
-            ? this.windupAnim * -0.18 + this.strikeAnim * 0.15
+            ? this.windupAnim * -0.10 + this.strikeAnim * 0.08
             : isWaveCast
-              ? this.windupAnim * -0.78 + this.strikeAnim * 1.28
-              : this.windupAnim * -0.72 + this.strikeAnim * 1.38,
-        isSpinPose ? this.strikeAnim * 0.65 * swingSide : this.strikeAnim * 0.22 * swingSide,
-        this.windupAnim * -0.2 * swingSide + this.strikeAnim * 0.22 * swingSide,
+              ? this.windupAnim * -0.28 + this.strikeAnim * 0.36
+              : this.windupAnim * (isFinalBoss ? -0.34 : -0.24) + this.strikeAnim * (isFinalBoss ? 0.52 : 0.42),
+        isSpinPose ? this.strikeAnim * 0.25 * swingSide : this.strikeAnim * (isFinalBoss ? 0.16 : 0.10) * swingSide,
+        this.windupAnim * -0.08 * swingSide + this.strikeAnim * 0.08 * swingSide,
       );
-      applyRot(rig.wings, 0.08 * this.walkAmp + this.windupAnim * -0.18, Math.sin(this.animTime * (4.6 + this.walkAmp * 2.5)) * 0.34, 0);
-      applyRot(rig.tail, 0.04, Math.sin(this.animTime * 2.6 + this.gaitPhase * 0.5) * 0.28, 0);
+      applyRot(rig.wings, 0.06 * this.walkAmp + this.windupAnim * -0.14, Math.sin(this.animTime * (4.4 + this.walkAmp * 2.2)) * 0.28, 0);
+      applyRot(rig.tail, 0.03, Math.sin(this.animTime * 2.6 + this.gaitPhase * 0.5) * 0.22, 0);
     }
 
     // Smoothly wrap spin-slash yaw back into [-PI, PI] when returning to idle/chase so bosses never unwind backwards
@@ -2721,33 +3828,44 @@ export class DemonMonster {
     this.swipeMat.uniforms.uTime.value = this.animTime;
     this.swipeArcMesh.visible = swipeOpacity > 0.005;
 
-    // Update Windup Telegraph Ring (uniform XZ scale on flat ring)
-    this.windupRingMat.opacity = THREE.MathUtils.damp(this.windupRingMat.opacity, windupOpacity, 16, dt);
-    this.windupRingMesh.visible = this.windupRingMat.opacity > 0.01;
+    // Update Windup Arcane Sigil Shader
+    const nextWindupOp = THREE.MathUtils.damp(this.windupRingMat.uniforms.uOpacity.value, windupOpacity, 16, dt);
+    this.windupRingMat.uniforms.uOpacity.value = nextWindupOp;
+    this.windupRingMat.uniforms.uTime.value = this.animTime;
+    this.windupRingMesh.visible = nextWindupOp > 0.01;
     if (this.windupRingMesh.visible) {
       this.windupRingMesh.scale.setScalar(windupScale);
-      this.windupRingMesh.rotation.z = this.animTime * 2.2;
+      this.windupRingMesh.rotation.z = this.animTime * 1.4;
     }
 
-    // Update Attack Impact Ring
-    this.attackBurstRingMat.opacity = burstOpacity;
+    // Update Attack Impact Fracture Shockwave Shader
+    this.attackBurstRingMat.uniforms.uOpacity.value = burstOpacity;
+    this.attackBurstRingMat.uniforms.uTime.value = this.animTime;
     this.attackBurstRingMesh.visible = burstOpacity > 0.01;
     if (this.attackBurstRingMesh.visible) {
       this.attackBurstRingMesh.scale.setScalar(burstScale);
     }
 
-    // Update Ranged Charge Orb (uniform sphere scale)
+    // Update Ranged Charge Orb (volumetric plasma + soft flare sprite)
     const isAnyWaveSkill =
       this.activeBossSkill === 'energy_wave' ||
       this.activeBossSkill === 'mini_blood_wave' ||
-      this.activeBossSkill === 'lord_crimson_wave';
+      this.activeBossSkill === 'lord_crimson_wave' ||
+      this.activeBossSkill === 'ice_boulder_roll' ||
+      this.activeBossSkill === 'summit_ice_wave_slash';
     const isAnySlamSkill =
       this.activeBossSkill === 'aoe_slam' ||
       this.activeBossSkill === 'mini_quake_slam' ||
-      this.activeBossSkill === 'lord_hellfire_slam';
-    const isAnyCrossSkill = this.activeBossSkill === 'lord_cataclysm_cross';
+      this.activeBossSkill === 'lord_hellfire_slam' ||
+      this.activeBossSkill === 'ice_spike_barrage' ||
+      this.activeBossSkill === 'summit_jump_plunge';
+    const isAnyCrossSkill =
+      this.activeBossSkill === 'lord_cataclysm_cross' ||
+      this.activeBossSkill === 'ice_cross_beam';
+    const isAnySwordRainSkill = this.activeBossSkill === 'summit_divine_sword_rain';
 
-    this.chargeOrbGroup.visible = chargeOrbVisible || isAnyWaveSkill;
+    this.chargeOrbGroup.visible =
+      chargeOrbVisible || (isAnyWaveSkill && this.activeBossSkill !== 'summit_ice_wave_slash');
     if (this.chargeOrbGroup.visible) {
       const s =
         isAnyWaveSkill
@@ -2756,24 +3874,43 @@ export class DemonMonster {
             : 1.55 * Math.max(0, 1 - this.stateTimer / Math.max(0.2, attackDur * 0.45))
           : chargeOrbScale;
       this.chargeOrbGroup.scale.setScalar(Math.max(0.01, s));
-      const pulse = 0.8 + 0.25 * Math.sin(this.animTime * 22);
-      this.chargeHaloMat.opacity = 0.55 * pulse;
+      this.chargeOrbMat.uniforms.uTime.value = this.animTime;
+      const pulse = 0.85 + 0.2 * Math.sin(this.animTime * 22);
+      this.chargeHaloMat.opacity = 0.72 * pulse;
     }
 
-    // Update Boss Skill Floor Telegraphs (Slam Ring + Wave Lane + Final Boss 4-Way Cross)
+    // Update Boss Skill Floor Telegraphs (Slam Ring + Wave Lane + Cross + Summit Beat 3 Sword Rain)
     if (this.bossSlamTelegraphMesh && this.bossSlamTelegraphMat) {
       if (isWindup && isAnySlamSkill) {
         const k = THREE.MathUtils.clamp(this.stateTimer / Math.max(0.1, windupDur), 0, 1);
         this.bossSlamTelegraphMesh.visible = true;
-        this.bossSlamTelegraphMesh.scale.setScalar(0.32 + 0.68 * smoothstep01(0, 0.92, k));
-        this.bossSlamTelegraphMat.opacity = 0.3 + 0.46 * Math.abs(Math.sin(this.animTime * 11));
+        if (
+          this.activeBossSkill === 'ice_spike_barrage' ||
+          this.activeBossSkill === 'summit_jump_plunge'
+        ) {
+          const dx = this.lockedIceSpikeTarget.x - this.position.x;
+          const dz = this.lockedIceSpikeTarget.z - this.position.z;
+          const cosY = Math.cos(this.yaw);
+          const sinY = Math.sin(this.yaw);
+          const lx = dx * cosY - dz * sinY;
+          const lz = dx * sinY + dz * cosY;
+          this.bossSlamTelegraphMesh.position.set(lx, 0.14, lz);
+          if (this.bossSlamBorderMesh) this.bossSlamBorderMesh.position.set(lx, 0.16, lz);
+        } else {
+          this.bossSlamTelegraphMesh.position.set(0, 0.09, 0);
+          if (this.bossSlamBorderMesh) this.bossSlamBorderMesh.position.set(0, 0.11, 0);
+        }
+        this.bossSlamTelegraphMesh.scale.setScalar(1.0);
+        this.bossSlamTelegraphMat.uniforms.uProgress.value = smoothstep01(0, 0.96, k);
+        this.bossSlamTelegraphMat.uniforms.uTime.value = this.animTime;
+        this.bossSlamTelegraphMat.uniforms.uOpacity.value = 0.72 + 0.24 * Math.sin(this.animTime * 9);
         if (this.bossSlamBorderMesh && this.bossSlamBorderMat) {
           this.bossSlamBorderMesh.visible = true;
-          this.bossSlamBorderMat.opacity = 0.45 + 0.5 * Math.abs(Math.sin(this.animTime * 14));
+          this.bossSlamBorderMat.opacity = 0.42 + 0.36 * k + 0.16 * Math.sin(this.animTime * 11);
         }
       } else {
         this.bossSlamTelegraphMesh.visible = false;
-        this.bossSlamTelegraphMat.opacity = 0;
+        this.bossSlamTelegraphMat.uniforms.uOpacity.value = 0;
         if (this.bossSlamBorderMesh && this.bossSlamBorderMat) {
           this.bossSlamBorderMesh.visible = false;
           this.bossSlamBorderMat.opacity = 0;
@@ -2786,11 +3923,13 @@ export class DemonMonster {
         const k = THREE.MathUtils.clamp(this.stateTimer / Math.max(0.1, windupDur), 0, 1);
         this.bossWaveTelegraphMesh.visible = true;
         this.bossWaveTelegraphMesh.rotation.y = this.lockedSkillYaw - this.yaw;
-        this.bossWaveTelegraphMesh.scale.set(0.85 + 0.18 * k, 1, 0.25 + 0.75 * smoothstep01(0, 0.75, k));
-        this.bossWaveTelegraphMat.opacity = 0.28 + 0.46 * Math.abs(Math.sin(this.animTime * 13));
+        this.bossWaveTelegraphMesh.scale.set(1.0, 1, 1.0);
+        this.bossWaveTelegraphMat.uniforms.uProgress.value = smoothstep01(0, 0.92, k);
+        this.bossWaveTelegraphMat.uniforms.uTime.value = this.animTime;
+        this.bossWaveTelegraphMat.uniforms.uOpacity.value = 0.68 + 0.25 * Math.sin(this.animTime * 10);
       } else {
         this.bossWaveTelegraphMesh.visible = false;
-        this.bossWaveTelegraphMat.opacity = 0;
+        this.bossWaveTelegraphMat.uniforms.uOpacity.value = 0;
       }
     }
 
@@ -2799,17 +3938,105 @@ export class DemonMonster {
         const k = THREE.MathUtils.clamp(this.stateTimer / Math.max(0.1, windupDur), 0, 1);
         this.bossCrossTelegraphGroup.visible = true;
         this.bossCrossTelegraphGroup.rotation.y = this.lockedSkillYaw - this.yaw;
-        const pulse = 0.5 + 0.5 * Math.abs(Math.sin(this.animTime * (10 + k * 10)));
-        const scaleGrow = 0.35 + 0.65 * smoothstep01(0, 0.72, k);
-        this.bossCrossTelegraphGroup.scale.set(scaleGrow, 1, scaleGrow);
-        if (this.bossCrossTelegraphMats[0]) this.bossCrossTelegraphMats[0].opacity = 0.24 + 0.38 * pulse;
-        if (this.bossCrossTelegraphMats[1]) this.bossCrossTelegraphMats[1].opacity = 0.4 + 0.48 * pulse;
-        if (this.bossCrossTelegraphMats[2]) this.bossCrossTelegraphMats[2].opacity = 0.5 + 0.42 * k;
+        this.bossCrossTelegraphGroup.scale.set(1.0, 1, 1.0);
+        const prog = smoothstep01(0, 0.94, k);
+        const op = 0.7 + 0.26 * Math.sin(this.animTime * (8 + k * 6));
+        for (let i = 0; i < this.bossCrossTelegraphMats.length; i++) {
+          const m = this.bossCrossTelegraphMats[i];
+          m.uniforms.uProgress.value = prog;
+          m.uniforms.uTime.value = this.animTime;
+          m.uniforms.uOpacity.value = op;
+        }
       } else {
         this.bossCrossTelegraphGroup.visible = false;
         for (let i = 0; i < this.bossCrossTelegraphMats.length; i++) {
-          this.bossCrossTelegraphMats[i].opacity = 0;
+          this.bossCrossTelegraphMats[i].uniforms.uOpacity.value = 0;
         }
+      }
+    }
+
+    if (this.summitSwordRainTelegraphGroup) {
+      if (isWindup && isAnySwordRainSkill) {
+        const k = THREE.MathUtils.clamp(this.stateTimer / Math.max(0.1, windupDur), 0, 1);
+        this.summitSwordRainTelegraphGroup.visible = true;
+        this.summitSwordRainTelegraphGroup.rotation.y = -this.yaw;
+        const prog = smoothstep01(0, 0.95, k);
+        const op = 0.75 + 0.22 * Math.sin(this.animTime * 11);
+        for (let i = 0; i < this.summitSwordRainDiscs.length; i++) {
+          const disc = this.summitSwordRainDiscs[i];
+          const mat = this.summitSwordRainMats[i];
+          const tgt = this.summitRainWorldTargets[i];
+          if (tgt) {
+            disc.visible = true;
+            disc.position.set(tgt.x - this.position.x, tgt.y - this.position.y + 0.14, tgt.z - this.position.z);
+            mat.uniforms.uProgress.value = prog;
+            mat.uniforms.uTime.value = this.animTime;
+            mat.uniforms.uOpacity.value = op;
+          } else {
+            disc.visible = false;
+            mat.uniforms.uOpacity.value = 0;
+          }
+        }
+      } else {
+        this.summitSwordRainTelegraphGroup.visible = false;
+        for (let i = 0; i < this.summitSwordRainMats.length; i++) {
+          this.summitSwordRainMats[i].uniforms.uOpacity.value = 0;
+        }
+      }
+    }
+
+    // Animate swirling demon-ice vapor aura around Lv.105 Summit Knight God Boss
+    if (this.summitVaporSprites.length > 0) {
+      const boost = isWindup ? 1.85 : isAttack ? 2.5 : 1.0;
+      const hoverBoost = this.auraBossHandle ? this.auraBossHandle.hoverOffsetY * 0.55 : 0;
+      for (let i = 0; i < this.summitVaporSprites.length; i++) {
+        const v = this.summitVaporSprites[i];
+        v.angle += v.speed * boost * dt;
+        v.height += dt * (2.2 + (i % 4) * 0.45) * boost;
+        if (v.height > 8.6) v.height = 0.5;
+        const rPulse = v.radius * (0.92 + 0.14 * Math.sin(this.animTime * 2.5 + i));
+        v.sprite.position.set(Math.cos(v.angle) * rPulse, v.height + hoverBoost, Math.sin(v.angle) * rPulse);
+        const hNorm = THREE.MathUtils.clamp((v.height - 0.5) / 8.1, 0, 1);
+        const alphaCurve = Math.sin(hNorm * Math.PI);
+        v.sprite.scale.setScalar(v.baseScale * (0.8 + 0.5 * hNorm) * (isAttack ? 1.25 : 1.0));
+        v.mat.opacity = (i % 3 === 0 ? 0.52 : 0.42) * alphaCurve * (isWindup || isAttack ? 1.2 : 1.0);
+      }
+      if (this.summitAuraFloorMat) {
+        this.summitAuraFloorMat.uniforms.uTime.value = this.animTime * (isAttack ? 1.8 : 1.0);
+      }
+    }
+
+    // Animate swirling glacial aura & halo rings around Lv.100 Ice Spirit Boss
+    if (
+      this.iceAuraGroup &&
+      this.iceAuraPoints &&
+      this.iceAuraAngles &&
+      this.iceAuraRadii &&
+      this.iceAuraHeights &&
+      this.iceAuraSpeeds
+    ) {
+      const posAttr = this.iceAuraPoints.geometry.attributes.position as THREE.BufferAttribute;
+      const arr = posAttr.array as Float32Array;
+      const count = this.iceAuraAngles.length;
+      const boost = isWindup ? 1.85 : isAttack ? 2.4 : 1.0;
+      for (let i = 0; i < count; i++) {
+        this.iceAuraAngles[i] += this.iceAuraSpeeds[i] * boost * dt;
+        this.iceAuraHeights[i] += dt * (1.8 + (i % 5) * 0.35) * boost;
+        if (this.iceAuraHeights[i] > 14.5) {
+          this.iceAuraHeights[i] = 0.4;
+        }
+        const a = this.iceAuraAngles[i];
+        const r = this.iceAuraRadii[i] * (0.94 + 0.08 * Math.sin(this.animTime * 2.2 + i));
+        arr[i * 3] = Math.cos(a) * r;
+        arr[i * 3 + 1] = this.iceAuraHeights[i];
+        arr[i * 3 + 2] = Math.sin(a) * r;
+      }
+      posAttr.needsUpdate = true;
+      if (this.iceAuraRings.length >= 2) {
+        this.iceAuraRings[0].rotation.z = this.animTime * 0.45;
+        this.iceAuraRings[1].rotation.z = -this.animTime * 0.85;
+        const pulse = 1.0 + 0.06 * Math.sin(this.animTime * 3.4);
+        this.iceAuraRings[0].scale.setScalar(pulse);
       }
     }
   }
@@ -2830,6 +4057,10 @@ export class DemonMonster {
     if (this.glbFailUnsub) {
       this.glbFailUnsub();
       this.glbFailUnsub = null;
+    }
+    if (this.auraBossHandle) {
+      this.auraBossHandle.dispose();
+      this.auraBossHandle = null;
     }
     this.disposables.forEach((d) => d.dispose());
     this.disposables.length = 0;

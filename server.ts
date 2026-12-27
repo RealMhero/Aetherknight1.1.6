@@ -244,7 +244,7 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
       48,
       { allowGm: isGm },
     ),
-    level: Math.max(1, Math.min(70, Math.round(clampFinite(raw.level, 1, 1, 70)))),
+    level: Math.max(1, Math.min(100, Math.round(clampFinite(raw.level, 1, 1, 100)))),
     ...(isGm ? { isGm: true } : {}),
     mapId,
     x: clampFinite(raw.x, 0, -400, 400),
@@ -307,6 +307,7 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
 
 function getBossKindForMap(mapData: WorldMapData): MonsterKind | null {
   if (mapData.bossSpawn.level <= 0) return null;
+  if (mapData.biome === 'ice_valley' || mapData.bossSpawn.level >= 100) return 'lv100_summit_raid_boss';
   if (mapData.biome === 'demon_dungeon') return 'lv60_demon_lord_boss';
   if (mapData.biome === 'pharaoh_temple' || mapData.bossSpawn.level === 60) return 'lv60_pharaoh_boss';
   if (mapData.biome === 'demon_cave' || mapData.bossSpawn.level === 31) return 'lv31_worm_boss';
@@ -703,7 +704,12 @@ const soloDungeonRunsStore = new Map<
   string,
   { runs: Record<string, ServerDungeonRun>; updatedAt: number }
 >();
-const chatHistory: ChatMessage[] = [];
+interface ScopedChatHistoryEntry {
+  msg: ChatMessage;
+  partyId?: string;
+  guildId?: string;
+}
+const chatHistory: ScopedChatHistoryEntry[] = [];
 let nextPlayerSeq = 1;
 let nextDropSeq = 1;
 let nextChatSeq = 1;
@@ -1829,47 +1835,120 @@ function executeAtomicTrade(session: ServerTradeSession): void {
   });
 }
 
-function pushChatMessage(msg: ChatMessage, _scopedMapId?: string): void {
-  chatHistory.push(msg);
+function pushChatMessage(
+  msg: ChatMessage,
+  _scopedMapId?: string,
+  scope?: { partyId?: string; guildId?: string },
+): void {
+  if (msg.channel === 'party') {
+    const sender = clients.get(msg.senderId);
+    const activePartyId = scope?.partyId ?? sender?.partyId;
+    const party = activePartyId ? parties.get(activePartyId) : undefined;
+    if (!party) {
+      if (sender) {
+        sendToClient(sender.ws, {
+          type: 'chat_message',
+          message: {
+            id: `chat_${Date.now()}_${nextChatSeq++}`,
+            channel: 'system',
+            senderId: 'system',
+            senderName: 'ระบบ',
+            senderLevel: 0,
+            text: 'คุณยังไม่ได้อยู่ในปาร์ตี้ จึงไม่สามารถส่งข้อความในห้องปาร์ตี้ได้',
+            createdAt: Date.now(),
+          },
+        });
+      }
+      return;
+    }
+    chatHistory.push({ msg, partyId: party.id });
+    if (chatHistory.length > MAX_CHAT_HISTORY) {
+      chatHistory.shift();
+    }
+    for (const mid of party.memberIds) {
+      const mc = clients.get(mid);
+      if (mc) sendToClient(mc.ws, { type: 'chat_message', message: msg });
+    }
+    return;
+  }
+  if (msg.channel === 'guild') {
+    const sender = clients.get(msg.senderId);
+    const activeGuildId = scope?.guildId ?? sender?.guildId;
+    const guild = activeGuildId ? guilds.get(activeGuildId) : undefined;
+    if (!guild) {
+      if (sender) {
+        sendToClient(sender.ws, {
+          type: 'chat_message',
+          message: {
+            id: `chat_${Date.now()}_${nextChatSeq++}`,
+            channel: 'system',
+            senderId: 'system',
+            senderName: 'ระบบ',
+            senderLevel: 0,
+            text: 'คุณยังไม่ได้อยู่ในกิลด์ จึงไม่สามารถส่งข้อความในห้องกิลด์ได้',
+            createdAt: Date.now(),
+          },
+        });
+      }
+      return;
+    }
+    chatHistory.push({ msg, guildId: guild.id });
+    if (chatHistory.length > MAX_CHAT_HISTORY) {
+      chatHistory.shift();
+    }
+    for (const m of guild.members) {
+      const mc = clients.get(m.id);
+      if (mc) sendToClient(mc.ws, { type: 'chat_message', message: msg });
+    }
+    return;
+  }
+
+  chatHistory.push({ msg, partyId: scope?.partyId, guildId: scope?.guildId });
   if (chatHistory.length > MAX_CHAT_HISTORY) {
     chatHistory.shift();
   }
-  if (msg.channel === 'party') {
-    const sender = clients.get(msg.senderId);
-    const party = sender?.partyId ? parties.get(sender.partyId) : undefined;
+  if (scope?.partyId) {
+    const party = parties.get(scope.partyId);
     if (party) {
       for (const mid of party.memberIds) {
         const mc = clients.get(mid);
         if (mc) sendToClient(mc.ws, { type: 'chat_message', message: msg });
       }
-      return;
     }
+    return;
   }
-  if (msg.channel === 'guild') {
-    const sender = clients.get(msg.senderId);
-    const guild = sender?.guildId ? guilds.get(sender.guildId) : undefined;
+  if (scope?.guildId) {
+    const guild = guilds.get(scope.guildId);
     if (guild) {
       for (const m of guild.members) {
         const mc = clients.get(m.id);
         if (mc) sendToClient(mc.ws, { type: 'chat_message', message: msg });
       }
-      return;
     }
+    return;
   }
   broadcastToAll({ type: 'chat_message', message: msg });
 }
 
-function emitSystemChat(text: string, mapId?: string): void {
-  pushChatMessage({
-    id: `chat_${Date.now()}_${nextChatSeq++}`,
-    channel: 'system',
-    senderId: 'system',
-    senderName: 'ระบบ',
-    senderLevel: 0,
+function emitSystemChat(
+  text: string,
+  mapId?: string,
+  scope?: { partyId?: string; guildId?: string },
+): void {
+  pushChatMessage(
+    {
+      id: `chat_${Date.now()}_${nextChatSeq++}`,
+      channel: 'system',
+      senderId: 'system',
+      senderName: 'ระบบ',
+      senderLevel: 0,
+      mapId,
+      text,
+      createdAt: Date.now(),
+    },
     mapId,
-    text,
-    createdAt: Date.now(),
-  });
+    scope,
+  );
 }
 
 function spawnDropOnMap(
@@ -1944,7 +2023,14 @@ function sendWorldInit(conn: ClientConn, mapId: string): void {
     drops: visibleDrops,
     bossNextSpawnSec: Math.max(0, Math.ceil(inst.bossRespawnTimer)),
     ...(dungeonTimer ? { dungeonTimer } : {}),
-    chatHistory: chatHistory.slice(-40),
+    chatHistory: chatHistory
+      .filter((entry) => {
+        if (entry.partyId) return Boolean(conn.partyId && entry.partyId === conn.partyId);
+        if (entry.guildId) return Boolean(conn.guildId && entry.guildId === conn.guildId);
+        return entry.msg.channel === 'world' || entry.msg.channel === 'system';
+      })
+      .slice(-40)
+      .map((entry) => entry.msg),
   });
 }
 
@@ -2060,12 +2146,9 @@ function stepServerWorld(): void {
         m.attackCooldown = Math.max(0, m.attackCooldown - dt);
       }
 
-      if (Math.abs(m.knockX) > 0.05 || Math.abs(m.knockZ) > 0.05) {
-        m.x += m.knockX * dt;
-        m.z += m.knockZ * dt;
-        const damp = Math.max(0, 1 - dt * 9);
-        m.knockX *= damp;
-        m.knockZ *= damp;
+      if (m.knockX !== 0 || m.knockZ !== 0) {
+        m.knockX = 0;
+        m.knockZ = 0;
       }
 
       if (m.state === 'dead') {
@@ -2435,8 +2518,10 @@ async function startServer(): Promise<void> {
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
-    const onlinePlayers = Array.from(clients.values()).filter((c) => Boolean(c.player)).length;
-    res.json({ ok: true, onlinePlayers, maps: mapInstances.size });
+    const onlinePlayers = Array.from(clients.values()).filter(
+      (c) => Boolean(c.player) && c.ws.readyState === WebSocket.OPEN,
+    ).length;
+    res.json({ ok: true, onlinePlayers, maps: mapInstances.size, serverTime: Date.now() });
   });
 
   app.get('/api/guilds/check', (req, res) => {
@@ -2505,7 +2590,12 @@ async function startServer(): Promise<void> {
   app.use('/models', (req, res, next) => {
     if (req.path.endsWith('.glb')) {
       res.setHeader('Content-Type', 'model/gltf-binary');
-      res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+      res.setHeader(
+        'Cache-Control',
+        isProd
+          ? 'public, max-age=86400, stale-while-revalidate=604800'
+          : 'public, max-age=3600, stale-while-revalidate=86400',
+      );
     }
     next();
   });
@@ -2530,9 +2620,12 @@ async function startServer(): Promise<void> {
             normalized.endsWith('.webp') ||
             normalized.endsWith('.jpg') ||
             normalized.endsWith('.png') ||
-            normalized.endsWith('.ico')
+            normalized.endsWith('.ico') ||
+            normalized.endsWith('.mp3') ||
+            normalized.endsWith('.ogg') ||
+            normalized.endsWith('.woff2')
           ) {
-            res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+            res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
           } else {
             res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
           }
@@ -2556,26 +2649,53 @@ async function startServer(): Promise<void> {
               applyNoStoreHeaders(res);
             } else if (normalized.endsWith('.glb')) {
               res.setHeader('Content-Type', 'model/gltf-binary');
-              res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+              res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
             } else if (
               normalized.endsWith('.webp') ||
               normalized.endsWith('.jpg') ||
-              normalized.endsWith('.png')
+              normalized.endsWith('.png') ||
+              normalized.endsWith('.mp3') ||
+              normalized.endsWith('.ogg') ||
+              normalized.endsWith('.woff2')
             ) {
-              res.setHeader('Cache-Control', 'public, max-age=300, must-revalidate');
+              res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
             }
           },
         }),
       );
     }
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: !disableHmr,
       },
       appType: 'spa',
     });
+    if (disableHmr) {
+      app.use((req, res, next) => {
+        const cleanPath = (req.url || '').split('?')[0];
+        if (cleanPath.startsWith('/src/assets/')) {
+          const origSetHeader = res.setHeader.bind(res);
+          res.setHeader = ((name: string, value: number | string | ReadonlyArray<string>) => {
+            if (name.toLowerCase() === 'cache-control') {
+              return origSetHeader(name, 'public, max-age=3600');
+            }
+            return origSetHeader(name, value);
+          }) as typeof res.setHeader;
+        } else if (cleanPath.startsWith('/src/')) {
+          const origSetHeader = res.setHeader.bind(res);
+          res.setHeader = ((name: string, value: number | string | ReadonlyArray<string>) => {
+            if (name.toLowerCase() === 'cache-control') {
+              return origSetHeader(name, 'private, max-age=5');
+            }
+            return origSetHeader(name, value);
+          }) as typeof res.setHeader;
+        }
+        next();
+      });
+    }
     app.use(vite.middlewares);
   }
 
@@ -3886,8 +4006,7 @@ async function startServer(): Promise<void> {
             spawnDropOnMap(inst, 'boss_core', 1, m.x, m.z, { ownerHintId: conn.id });
             spawnDropOnMap(inst, 'exp_potion', 1, m.x, m.z, { ownerHintId: conn.id });
             const bossQuestRoll = Math.random();
-            const questKind =
-              bossQuestRoll < 0.38 ? 'ancient_key' : bossQuestRoll < 0.72 ? 'magic_scroll' : 'mana_shard';
+            const questKind = bossQuestRoll < 0.5 ? 'ancient_key' : 'mana_shard';
             spawnDropOnMap(inst, questKind, 1, m.x, m.z, { ownerHintId: conn.id });
           } else {
             spawnDropOnMap(inst, 'beast_trophy', 1, m.x, m.z, { ownerHintId: conn.id });
@@ -3898,9 +4017,8 @@ async function startServer(): Promise<void> {
               spawnDropOnMap(inst, 'exp_potion', 1, m.x, m.z, { ownerHintId: conn.id });
             }
             const questRoll = Math.random();
-            if (questRoll < 0.36) {
-              const questKind =
-                questRoll < 0.12 ? 'ancient_key' : questRoll < 0.24 ? 'magic_scroll' : 'mana_shard';
+            if (questRoll < 0.28) {
+              const questKind = questRoll < 0.14 ? 'ancient_key' : 'mana_shard';
               spawnDropOnMap(inst, questKind, 1, m.x, m.z, { ownerHintId: conn.id });
             }
           }
@@ -4096,6 +4214,7 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'chat_send') {
+        if (!conn.player) return;
         const now = Date.now();
         if (now - conn.lastChatAt < 350) return;
         const rawText = typeof msg.text === 'string' ? msg.text.trim().slice(0, 160) : '';
@@ -4105,7 +4224,7 @@ async function startServer(): Promise<void> {
           VALID_CHAT_CHANNELS.has(msg.channel) && msg.channel !== 'system'
             ? msg.channel
             : 'world';
-        const isGm = Boolean(conn.player.isGm || msg.isGm);
+        const isGm = Boolean(conn.player.isGm);
         conn.lastChatAt = now;
         pushChatMessage(
           {

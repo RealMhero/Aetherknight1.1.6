@@ -32,6 +32,42 @@ export const ASSASSIN_DAGGER_GRIP_CONFIG: {
   },
 };
 
+/**
+ * Exact fist-cavity grip seating for Knight Dual Swords (leaving Mage & Assassin untouched).
+ * Sockets are measured directly from the true sculpted/curled fist hollow center in glbModels.ts,
+ * so zero blind offset is needed.
+ */
+export const KNIGHT_SWORD_GRIP_CONFIG: {
+  readonly leftSocket: WeaponGripMountConfig;
+  readonly rightSocket: WeaponGripMountConfig;
+} = {
+  leftSocket: {
+    fallbackPosition: [-0.003, -0.005, 0.010],
+    offset: [0, 0.028, -0.004],
+    rotation: [Math.PI * 0.695, 0, 0.05],
+  },
+  rightSocket: {
+    fallbackPosition: [0.003, -0.005, 0.010],
+    offset: [0, 0.028, -0.004],
+    rotation: [Math.PI * 0.695, 0, -0.05],
+  },
+};
+
+/**
+ * Exact fist-cavity grip seating for Bow / Elf Archer left hand (leaving Mage & Assassin untouched).
+ * Both the curled fist cavity center and the riser handle origin (excluding baked bowstrings)
+ * are measured directly from the GLB vertices in glbModels.ts, raised cleanly into the palm heel.
+ */
+export const ELF_BOW_GRIP_CONFIG: {
+  readonly leftSocket: WeaponGripMountConfig;
+} = {
+  leftSocket: {
+    fallbackPosition: [-0.021, -0.020, 0.057],
+    offset: [0, 0.026, -0.004],
+    rotation: [Math.PI * 0.48, 0, 0],
+  },
+};
+
 export interface AttackImpactEvent {
   worldOrigin: THREE.Vector3;
   forwardDir: THREE.Vector3;
@@ -137,6 +173,7 @@ export interface CharacterRig {
   upgradeBowDefaultAura: THREE.Group;
   upgradeOrbAuraGroup: THREE.Group;
   leftUpgradeOrbAuraGroup: THREE.Group;
+  orbUpgradeMotes: THREE.Points;
   upgradeDaggerAuraGroup: THREE.Group;
   leftUpgradeDaggerAuraGroup: THREE.Group;
   handLightningRightGroup: THREE.Group;
@@ -159,6 +196,7 @@ export interface CharacterRig {
   butterflyWhiteAura: THREE.Mesh;
   butterflyOrangeAura: THREE.Mesh;
   butterflyMotes: THREE.Points;
+  armorPlus15AuraNodes: THREE.Points[];
   assassinSprintDustPoints: THREE.Points;
 }
 
@@ -271,6 +309,8 @@ export interface CharacterBuildResult {
   baseBowRingMat: THREE.ShaderMaterial;
   baseOrbRingMat: THREE.ShaderMaterial;
   orbSeraphRingMat: THREE.ShaderMaterial;
+  upgradeOrbTipMistMat: THREE.ShaderMaterial;
+  armorPlus15AuraMat: THREE.ShaderMaterial;
   bowStringMat: THREE.MeshStandardMaterial;
   weaponMaterials: WeaponMaterialPaletteRefs;
   featherWindUniforms: {
@@ -291,6 +331,8 @@ export interface CharacterBuildResult {
   bowMoteSeeds: Float32Array;
   bowMistPositions: Float32Array;
   bowMistSeeds: Float32Array;
+  orbUpgradeMotePositions: Float32Array;
+  orbUpgradeMoteSeeds: Float32Array;
   butterflyMotePositions: Float32Array;
   assassinSprintDustPositions: Float32Array;
   slashCrescentGeo: THREE.BufferGeometry;

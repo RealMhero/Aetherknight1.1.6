@@ -15,6 +15,12 @@ import {
 } from '../progression';
 import type { CharacterClass } from '../mapData';
 import type { CharacterRig } from './types';
+import {
+  capObjectTexturesResolution,
+  collectMaterialTextures,
+  disposeUnusedGltfScene,
+} from '../performanceOptimizer';
+import { shouldUseLowMemoryAssetMode } from '../settings';
 import { lockSkeletonRestTransforms, sanitizeFinite } from './poseGuard';
 
 export type ArmorBodySlot = 'helm' | 'armor' | 'arms' | 'boots';
@@ -42,6 +48,17 @@ interface CachedSubMesh {
   wristSockets?: HandGripSockets;
 }
 
+export interface EquippedOrbTipMeta {
+  tipY: number;
+  tipRadius: number;
+}
+
+export interface EquippedBowStringMeta {
+  top: readonly [number, number, number];
+  bot: readonly [number, number, number];
+  restNock: readonly [number, number, number];
+}
+
 interface CachedCharacterAssetSet {
   hero: CachedSubMesh | null;
   sets: Record<ArmorSetTier, CachedSubMesh | null>;
@@ -63,6 +80,7 @@ interface CachedCharacterAssetSet {
   elfBowAuraParts: CachedSubMesh[];
   equippedBows: Record<ArmorSetTier, CachedSubMesh[]>;
   equippedBowSpines: Partial<Record<ArmorSetTier, THREE.Vector3[]>>;
+  equippedBowStrings: Partial<Record<ArmorSetTier, EquippedBowStringMeta>>;
   mageHeroParts: CachedSubMesh[];
   mageSets: Record<ArmorSetTier, CachedSubMesh[]>;
   mageAuraParts: CachedSubMesh[];
@@ -72,6 +90,7 @@ interface CachedCharacterAssetSet {
   };
   mageOrbAuraParts: CachedSubMesh[];
   equippedOrbs: Record<ArmorSetTier, CachedSubMesh[]>;
+  equippedOrbTips: Partial<Record<ArmorSetTier, EquippedOrbTipMeta>>;
   assHeroParts: CachedSubMesh[];
   assSets: Record<ArmorSetTier, CachedSubMesh[]>;
   assAuraParts: CachedSubMesh[];
@@ -81,6 +100,7 @@ interface CachedCharacterAssetSet {
   assSkillVfxParts: CachedSubMesh[];
   bowKillSkillParts: CachedSubMesh[];
   swordAuraSkillParts: CachedSubMesh[];
+  armorAccentColors: Record<CharacterClass, Record<ArmorSetTier, THREE.Color>>;
 }
 
 // 26-bone hierarchy mirroring CharacterRig exactly (rigid lengths, unit scale at rest)
@@ -496,6 +516,8 @@ interface AnatomicalGripOptions {
   minZFilter?: number;
   /** Minimum |x| filter when armWeights is omitted (e.g., aura-v1) */
   minAbsXFilter?: number;
+  /** Measure returned socket from the deformed curled-fist cavity centroid instead of upper knuckle hinge */
+  measureCurledFistCenter?: boolean;
 }
 
 /**
@@ -831,9 +853,45 @@ function sculptAnatomicalHandGrip(
     }
 
     // 4. Record exact wrist-bone-local palm grip pocket centroid for this model
-    const sockX = THREE.MathUtils.clamp(wrapCx - sign * CANONICAL_WRIST_ABS_X, -0.11, 0.11);
-    const sockY = THREE.MathUtils.clamp(wrapCy - CANONICAL_WRIST_Y, -0.12, 0.05);
-    const sockZ = THREE.MathUtils.clamp(palmMidZ + 0.004 - CANONICAL_WRIST_Z, -0.06, 0.14);
+    let socketWorldX = wrapCx;
+    let socketWorldY = wrapCy;
+    let socketWorldZ = palmMidZ + 0.004;
+
+    if (options.measureCurledFistCenter) {
+      let fMinX = Infinity;
+      let fMaxX = -Infinity;
+      let fMinY = Infinity;
+      let fMaxY = -Infinity;
+      let fMinZ = Infinity;
+      let fMaxZ = -Infinity;
+      let fCount = 0;
+      for (let i = 0; i < count; i++) {
+        if (armWeights && armWeights[i] < 0.72) continue;
+        const px = posAttr.getX(i);
+        const py = posAttr.getY(i);
+        const pz = posAttr.getZ(i);
+        if (px * sign < minAbsXFilter) continue;
+        if (py >= wrapStartY || py < minHandY - 0.015) continue;
+        if (pz < minZFilter) continue;
+        if (pz >= thumbZLo && py >= knuckleY - 0.018) continue;
+        if (px < fMinX) fMinX = px;
+        if (px > fMaxX) fMaxX = px;
+        if (py < fMinY) fMinY = py;
+        if (py > fMaxY) fMaxY = py;
+        if (pz < fMinZ) fMinZ = pz;
+        if (pz > fMaxZ) fMaxZ = pz;
+        fCount++;
+      }
+      if (fCount >= 16 && Number.isFinite(fMinX) && Number.isFinite(fMinY)) {
+        socketWorldX = (fMinX + fMaxX) * 0.5;
+        socketWorldY = (fMinY + fMaxY) * 0.5;
+        socketWorldZ = (fMinZ + fMaxZ) * 0.5;
+      }
+    }
+
+    const sockX = THREE.MathUtils.clamp(socketWorldX - sign * CANONICAL_WRIST_ABS_X, -0.11, 0.11);
+    const sockY = THREE.MathUtils.clamp(socketWorldY - CANONICAL_WRIST_Y, -0.12, 0.05);
+    const sockZ = THREE.MathUtils.clamp(socketWorldZ - CANONICAL_WRIST_Z, -0.06, 0.14);
     if (sign < 0) {
       leftSocket = [sockX, sockY, sockZ];
     } else {
@@ -893,8 +951,70 @@ function curlStandingHeroFists(
     }
   }
 
-  // Pass 2: Full anatomical 5-finger + opposing thumb grip sculpting & palm socket measurement
-  return sculptAnatomicalHandGrip(geometry, armWeights, { isArmoredGauntlet: false });
+  // Pass 2: hero-v2.glb already has a sculpted closed fist with opposing thumb.
+  // Measure the exact natural thumb-palm hollow centroid directly instead of crushing the fist
+  // (which previously mistook the thumb for the inner palm wall and shifted the sword 5cm medially).
+  let leftSocket: [number, number, number] | null = null;
+  let rightSocket: [number, number, number] | null = null;
+  for (const sign of [-1, 1] as const) {
+    let minAbsX = Infinity;
+    let maxAbsX = -Infinity;
+    let zSum = 0;
+    let zCnt = 0;
+    for (let i = 0; i < count; i++) {
+      if (armWeights[i] < 0.72) continue;
+      const xs = posAttr.getX(i) * sign;
+      const py = posAttr.getY(i);
+      if (xs < 0.19 || py < 0.81 || py > 0.865) continue;
+      if (xs < minAbsX) minAbsX = xs;
+      if (xs > maxAbsX) maxAbsX = xs;
+      zSum += posAttr.getZ(i);
+      zCnt++;
+    }
+    if (zCnt < 16 || !Number.isFinite(minAbsX) || !Number.isFinite(maxAbsX)) continue;
+    const splitX = (minAbsX + maxAbsX) * 0.48;
+    let thumbOuterX = -Infinity;
+    let palmInnerX = Infinity;
+    let holeYLo = Infinity;
+    let holeYHi = -Infinity;
+    for (let i = 0; i < count; i++) {
+      if (armWeights[i] < 0.72) continue;
+      const xs = posAttr.getX(i) * sign;
+      const py = posAttr.getY(i);
+      if (xs < 0.19 || py < 0.83 || py > 0.865) continue;
+      if (xs < splitX) {
+        if (xs > thumbOuterX) thumbOuterX = xs;
+      } else {
+        if (xs < palmInnerX) palmInnerX = xs;
+      }
+      if (py < holeYLo) holeYLo = py;
+      if (py > holeYHi) holeYHi = py;
+    }
+    const holeAbsX =
+      Number.isFinite(thumbOuterX) && Number.isFinite(palmInnerX)
+        ? (thumbOuterX + palmInnerX) * 0.5
+        : (minAbsX + maxAbsX) * 0.5;
+    const holeY =
+      Number.isFinite(holeYLo) && Number.isFinite(holeYHi) ? (holeYLo + holeYHi) * 0.5 - 0.007 : 0.840;
+    const holeZ = zSum / zCnt;
+    const sock: [number, number, number] = [
+      THREE.MathUtils.clamp(sign * holeAbsX - sign * CANONICAL_WRIST_ABS_X, -0.06, 0.06),
+      THREE.MathUtils.clamp(holeY - CANONICAL_WRIST_Y, -0.06, 0.04),
+      THREE.MathUtils.clamp(holeZ - CANONICAL_WRIST_Z, -0.04, 0.08),
+    ];
+    if (sign < 0) leftSocket = sock;
+    else rightSocket = sock;
+  }
+  if (!leftSocket && !rightSocket) {
+    return {
+      left: [-0.003, -0.005, 0.010],
+      right: [0.003, -0.005, 0.010],
+    };
+  }
+  return {
+    left: leftSocket ?? [-rightSocket![0], rightSocket![1], rightSocket![2]],
+    right: rightSocket ?? [-leftSocket![0], leftSocket![1], leftSocket![2]],
+  };
 }
 
 /**
@@ -1211,7 +1331,10 @@ function prepareFullBodyGeometry(
   }
 
   // Post-drop unified anatomical 5-finger + opposing thumb sculpting on armored gauntlets
-  const handSockets = sculptAnatomicalHandGrip(geometry, armWeights, { isArmoredGauntlet: true });
+  const handSockets = sculptAnatomicalHandGrip(geometry, armWeights, {
+    isArmoredGauntlet: true,
+    measureCurledFistCenter: true,
+  });
 
   posAttr.needsUpdate = true;
   if (normAttr) normAttr.needsUpdate = true;
@@ -1231,6 +1354,7 @@ function bakeCharacterSkinAttributes(
   armorData?: PreparedArmorData,
   heroMasks?: PreparedHeroMasks,
   isMage = false,
+  isAssassin = false,
 ): void {
   const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
   const count = posAttr.count;
@@ -1310,7 +1434,7 @@ function bakeCharacterSkinAttributes(
       }
     }
   }
-  const hasClosedLowerRobe = isMage && lowerBridgeVertCount >= 8;
+  const hasClosedLowerRobe = isMage && !isAssassin && lowerBridgeVertCount >= 8;
   const robeHemY = THREE.MathUtils.clamp(lowestBridgeY, 0.18, 0.46);
 
   // Build harmonic leg weights for unified bodies so boots/calves/knees follow legs cleanly while tunic/robe hems stay anchored
@@ -1345,6 +1469,30 @@ function bakeCharacterSkinAttributes(
           const wOuterSkirt = smoothstep(0.185, 0.245, ax) * smoothstep(bootTopY + 0.02, bootTopY + 0.18, y);
           const wRearCoat = smoothstep(-0.075, -0.140, z) * smoothstep(bootTopY + 0.02, bootTopY + 0.18, y);
           const wPel = Math.max(wCenter, wRobeHeight, wOuterSkirt, wRearCoat);
+          legMask[u] = Math.max(0, 1 - wPel);
+        }
+      } else if (isAssassin) {
+        if (
+          y >= 0.90 ||
+          (centerBridgeVert[u] && y >= 0.66) ||
+          (armMask && armMask[u]) ||
+          (y >= 0.30 && (ax >= 0.285 || z <= -0.195))
+        ) {
+          legMask[u] = 0;
+          pinLeg[u] = 1;
+        } else if (y <= 0.22 && ax >= 0.006 && ax <= 0.285 && z >= -0.21) {
+          // Complete foot/heel/toe/ankle cylinder follows ankle bone rigidly
+          legMask[u] = 1;
+          pinLeg[u] = 1;
+        } else if (y <= 0.64 && ax >= 0.010 && ax <= 0.270 && z > -0.185) {
+          // Full shin, knee, and lower-to-mid thigh move smoothly together with zero pelvis-pinning drag
+          legMask[u] = 1;
+          pinLeg[u] = 1;
+        } else {
+          const wCenter = (1 - smoothstep(0.014, 0.056, ax)) * smoothstep(0.66, 0.80, y);
+          const wOuterSkirt = smoothstep(0.24, 0.285, ax) * smoothstep(0.32, 0.56, y);
+          const wRearCoat = smoothstep(-0.155, -0.195, z) * smoothstep(0.30, 0.54, y);
+          const wPel = Math.max(wCenter, smoothstep(0.74, 0.90, y), wOuterSkirt, wRearCoat);
           legMask[u] = Math.max(0, 1 - wPel);
         }
       } else {
@@ -1542,17 +1690,17 @@ function bakeCharacterSkinAttributes(
 
         // Prevent ONLY actual centerline bridge triangles (or upper crotch/robe midline) from splitting L/R hips,
         // while keeping separated boots/ankles/calves/knees 100% attached to leg bones
-        const medialCutoffY = hasClosedLowerRobe ? Math.max(0.20, robeHemY) : 0.56;
-        if (centerBridgeVert[i]) {
+        const medialCutoffY = hasClosedLowerRobe ? Math.max(0.20, robeHemY) : isAssassin ? 0.66 : 0.56;
+        if (centerBridgeVert[i] && (!isAssassin || y >= 0.66)) {
           wLeg = 0;
         } else if (!hasClosedLowerRobe) {
           if (centerBridgeRing1[i]) {
-            wLeg *= y >= medialCutoffY ? 0.18 : 0.52;
+            wLeg *= y >= medialCutoffY ? (isAssassin ? 0.30 : 0.18) : isAssassin ? 0.72 : 0.52;
           } else if (centerBridgeRing2[i] && y >= medialCutoffY) {
-            wLeg *= 0.60;
+            wLeg *= isAssassin ? 0.72 : 0.60;
           }
           if (y >= medialCutoffY) {
-            wLeg *= smoothstep(0.010, 0.044, absX);
+            wLeg *= isAssassin ? smoothstep(0.008, 0.036, absX) : smoothstep(0.010, 0.044, absX);
           }
         }
         const wPelvisTotal = Math.max(0, 1 - wLeg);
@@ -1563,7 +1711,9 @@ function bakeCharacterSkinAttributes(
         const bAnkle = isLeft ? BONE_L_ANKLE : BONE_R_ANKLE;
 
         const wAnkle = 1 - smoothstep(0.055, 0.125, y);
-        const wBelowKnee = 1 - smoothstep(0.415, 0.515, y);
+        const wBelowKnee = isAssassin
+          ? 1 - smoothstep(0.40, 0.53, y)
+          : 1 - smoothstep(0.415, 0.515, y);
         const wKnee = Math.max(0, wBelowKnee - wAnkle);
         const wHip = Math.max(0, 1 - wBelowKnee);
 
@@ -3212,6 +3362,7 @@ function extractElfWingParts(sceneRoot: THREE.Object3D): {
 function prepareElfAPoseGeometry(
   geometry: THREE.BufferGeometry,
   isMage = false,
+  measureCurledFistCenter = false,
 ): PreparedArmorData {
   const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
   const normAttr = geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
@@ -3495,6 +3646,7 @@ function prepareElfAPoseGeometry(
   // Sculpt realistic 5-finger anatomical grip + opposing thumb lock and measure exact wrist-local palm sockets
   const handSockets = sculptAnatomicalHandGrip(geometry, armWeights, {
     isArmoredGauntlet: false,
+    measureCurledFistCenter,
   });
 
   posAttr.needsUpdate = true;
@@ -3508,6 +3660,7 @@ function extractElfBodySubMeshes(
   sceneRoot: THREE.Object3D,
   tier: MaterialProfileTier,
   isMage = false,
+  isAssassin = false,
 ): CachedSubMesh[] {
   sceneRoot.updateMatrixWorld(true);
   const pbr = resolvePbrProfile(tier);
@@ -3581,8 +3734,8 @@ function extractElfBodySubMeshes(
 
     geo.deleteAttribute('skinIndex');
     geo.deleteAttribute('skinWeight');
-    const armorData = prepareElfAPoseGeometry(geo, isMage);
-    bakeCharacterSkinAttributes(geo, 'body', armorData, undefined, isMage);
+    const armorData = prepareElfAPoseGeometry(geo, isMage, !isMage && !isAssassin);
+    bakeCharacterSkinAttributes(geo, 'body', armorData, undefined, isMage, isAssassin);
     if (!geo.getAttribute('normal')) {
       geo.computeVertexNormals();
     }
@@ -3835,6 +3988,28 @@ function extractEquippedBowParts(sceneRoot: THREE.Object3D, targetHeight = 1.38)
 
   const bowSlices = 20;
   const bandHalfY = finalSize.y * 0.095;
+  const approxScale = targetHeight / Math.max(0.1, finalSize.y);
+
+  // Exclude baked bowstring behind the riser so (0,0,0) lands dead-center inside the leather grip handle
+  let bandMinZ = Infinity;
+  let bandMaxZ = -Infinity;
+  for (const part of rawMeshes) {
+    const pos = part.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!pos) continue;
+    for (let i = 0; i < pos.count; i++) {
+      if (Math.abs(pos.getY(i) - finalCenter.y) > bandHalfY) continue;
+      if (Math.abs(pos.getX(i) - finalCenter.x) > finalSize.y * 0.032) continue;
+      const pz = pos.getZ(i);
+      if (pz < bandMinZ) bandMinZ = pz;
+      if (pz > bandMaxZ) bandMaxZ = pz;
+    }
+  }
+  const hasBakedString =
+    Number.isFinite(bandMinZ) &&
+    Number.isFinite(bandMaxZ) &&
+    (bandMaxZ - bandMinZ) * approxScale > 0.12;
+  const riserZCutoff = hasBakedString ? bandMaxZ - (bandMaxZ - bandMinZ) * 0.45 : -Infinity;
+
   let bestSliceY = finalCenter.y;
   let minRiserSpanZ = Infinity;
   let bestSliceMidZ = finalCenter.z;
@@ -3854,6 +4029,7 @@ function extractEquippedBowParts(sceneRoot: THREE.Object3D, targetHeight = 1.38)
         if (py < yLo || py > yHi) continue;
         if (Math.abs(pos.getX(i) - finalCenter.x) > finalSize.y * 0.032) continue;
         const pz = pos.getZ(i);
+        if (pz < riserZCutoff) continue;
         if (pz < sMinZ) sMinZ = pz;
         if (pz > sMaxZ) sMaxZ = pz;
         sZSum += pz;
@@ -3878,13 +4054,15 @@ function extractEquippedBowParts(sceneRoot: THREE.Object3D, targetHeight = 1.38)
     const pos = part.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
     if (!pos) continue;
     for (let i = 0; i < pos.count; i++) {
+      const pz = pos.getZ(i);
+      if (pz < riserZCutoff) continue;
       if (
         Math.abs(pos.getY(i) - bestSliceY) <= finalSize.y * 0.026 &&
         Math.abs(pos.getX(i) - finalCenter.x) <= finalSize.y * 0.032 &&
-        Math.abs(pos.getZ(i) - bestSliceMidZ) <= maxRiserDeltaZ
+        Math.abs(pz - bestSliceMidZ) <= maxRiserDeltaZ
       ) {
         gripXSum += pos.getX(i);
-        gripZSum += pos.getZ(i);
+        gripZSum += pz;
         gripCnt++;
       }
     }
@@ -3892,7 +4070,7 @@ function extractEquippedBowParts(sceneRoot: THREE.Object3D, targetHeight = 1.38)
   const gripX = gripCnt > 0 ? gripXSum / gripCnt : finalCenter.x;
   const gripZ = gripCnt > 0 ? gripZSum / gripCnt : bestSliceMidZ;
 
-  const scale = targetHeight / Math.max(0.1, finalSize.y);
+  const scale = approxScale;
   const normMat = new THREE.Matrix4()
     .makeTranslation(-gripX * scale, -bestSliceY * scale, -gripZ * scale)
     .multiply(new THREE.Matrix4().makeScale(scale, scale, scale));
@@ -3975,6 +4153,82 @@ function computeEquippedBowSpinePoints(parts: CachedSubMesh[]): THREE.Vector3[] 
     );
   });
   return smoothed;
+}
+
+function computeEquippedBowStringMeta(parts: CachedSubMesh[]): EquippedBowStringMeta | null {
+  if (!parts || parts.length === 0) return null;
+  const rearMidZ: number[] = [];
+  const rearMidX: number[] = [];
+  for (const part of parts) {
+    const pos = part.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!pos) continue;
+    const step = Math.max(1, Math.floor(pos.count / 12000));
+    for (let i = 0; i < pos.count; i += step) {
+      const py = pos.getY(i);
+      const pz = pos.getZ(i);
+      if (Math.abs(py) < 0.25 && pz < -0.10) {
+        rearMidX.push(pos.getX(i));
+        rearMidZ.push(pz);
+      }
+    }
+  }
+  if (rearMidZ.length < 12) return null;
+  rearMidZ.sort((a, b) => a - b);
+  rearMidX.sort((a, b) => a - b);
+  const medZ = rearMidZ[Math.floor(rearMidZ.length * 0.5)];
+  const medX = rearMidX[Math.floor(rearMidX.length * 0.5)];
+
+  // Fit 3D line (x(y), z(y)) across baked bowstring cluster so tilted models align to <1mm
+  let sumY = 0;
+  let sumX = 0;
+  let sumZ = 0;
+  let sumYY = 0;
+  let sumYX = 0;
+  let sumYZ = 0;
+  let cnt = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (const part of parts) {
+    const pos = part.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!pos) continue;
+    const step = Math.max(1, Math.floor(pos.count / 24000));
+    for (let i = 0; i < pos.count; i += step) {
+      const px = pos.getX(i);
+      const py = pos.getY(i);
+      const pz = pos.getZ(i);
+      if (Math.abs(pz - medZ) > 0.014 || Math.abs(px - medX) > 0.020) continue;
+      sumY += py;
+      sumX += px;
+      sumZ += pz;
+      sumYY += py * py;
+      sumYX += py * px;
+      sumYZ += py * pz;
+      cnt++;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+  }
+
+  if (cnt < 20 || !Number.isFinite(minY) || !Number.isFinite(maxY) || maxY - minY < 0.7) {
+    return null;
+  }
+
+  const denom = cnt * sumYY - sumY * sumY;
+  const slopeX = Math.abs(denom) > 1e-6 ? THREE.MathUtils.clamp((cnt * sumYX - sumY * sumX) / denom, -0.05, 0.05) : 0;
+  const slopeZ = Math.abs(denom) > 1e-6 ? THREE.MathUtils.clamp((cnt * sumYZ - sumY * sumZ) / denom, -0.06, 0.06) : 0;
+  const baseX = (sumX - slopeX * sumY) / cnt;
+  const baseZ = (sumZ - slopeZ * sumY) / cnt;
+
+  // Trim 5mm inside extreme tips so cylinder caps sit cleanly inside the bow horn notches
+  const topY = maxY - 0.005;
+  const botY = minY + 0.005;
+
+  return {
+    top: [baseX + slopeX * topY, topY, baseZ + slopeZ * topY],
+    bot: [baseX + slopeX * botY, botY, baseZ + slopeZ * botY],
+    restNock: [baseX, 0, baseZ],
+  };
 }
 
 function extractWeaponSubMesh(sceneRoot: THREE.Object3D): CachedSubMesh | null {
@@ -4343,6 +4597,144 @@ function extractEquippedStaffParts(sceneRoot: THREE.Object3D, targetHeight = 1.6
     part.geometry.computeBoundingSphere();
   }
   return rawMeshes;
+}
+
+function computeEquippedOrbTipMeta(parts: readonly CachedSubMesh[]): EquippedOrbTipMeta | undefined {
+  if (!parts || parts.length === 0) return undefined;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const part of parts) {
+    const bb = part.geometry.boundingBox;
+    if (bb) {
+      if (bb.min.y < minY) minY = bb.min.y;
+      if (bb.max.y > maxY) maxY = bb.max.y;
+    }
+  }
+  if (!Number.isFinite(maxY) || !Number.isFinite(minY)) return undefined;
+  const span = Math.max(0.4, maxY - minY);
+  const headThreshold = maxY - Math.min(0.42, span * 0.25);
+
+  let weightedY = 0;
+  let weightSum = 0;
+  let rSqSum = 0;
+  let rCnt = 0;
+  let maxHeadR = 0;
+  for (const part of parts) {
+    const pos = part.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!pos) continue;
+    const step = Math.max(1, Math.floor(pos.count / 480));
+    for (let i = 0; i < pos.count; i += step) {
+      const py = pos.getY(i);
+      if (py >= headThreshold) {
+        const r = Math.hypot(pos.getX(i), pos.getZ(i));
+        const w = 0.25 + r * 3.0;
+        weightedY += py * w;
+        weightSum += w;
+        if (r > 0.025) {
+          rSqSum += r * r;
+          rCnt++;
+        }
+        if (r > maxHeadR) maxHeadR = r;
+      }
+    }
+  }
+  const tipY = weightSum > 0.001 ? weightedY / weightSum : maxY - span * 0.11;
+  const rmsR = rCnt > 0 ? Math.sqrt(rSqSum / rCnt) : 0.11;
+  const tipRadius = THREE.MathUtils.clamp(Math.max(rmsR * 1.18, maxHeadR * 0.72), 0.125, 0.23);
+  return { tipY, tipRadius };
+}
+
+const ARMOR_CLASS_TIER_FALLBACK_HEX: Record<CharacterClass, Record<ArmorSetTier, number>> = {
+  knight: {
+    lv1: 0x93c5fd,
+    lv10: 0x4ade80,
+    lv20: 0x38bdf8,
+    lv30: 0xc084fc,
+    lv40: 0xfbbf24,
+    lv50: 0xf43f5e,
+  },
+  elf: {
+    lv1: 0x86efac,
+    lv10: 0x34d399,
+    lv20: 0x38bdf8,
+    lv30: 0xd8b4fe,
+    lv40: 0xfde047,
+    lv50: 0xfb7185,
+  },
+  mage: {
+    lv1: 0x93c5fd,
+    lv10: 0x67e8f9,
+    lv20: 0x818cf8,
+    lv30: 0xc084fc,
+    lv40: 0xf472b6,
+    lv50: 0xe879f9,
+  },
+  assassin: {
+    lv1: 0x94a3b8,
+    lv10: 0x475569,
+    lv20: 0x38bdf8,
+    lv30: 0xa855f7,
+    lv40: 0xf59e0b,
+    lv50: 0xe11d48,
+  },
+};
+
+function sampleSubMeshesAccentColor(
+  parts: readonly (CachedSubMesh | null)[],
+  fallbackHex: number,
+): THREE.Color {
+  const fallback = new THREE.Color(fallbackHex);
+  if (typeof document === 'undefined') return fallback;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 24;
+    canvas.height = 24;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return fallback;
+
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    let wSum = 0;
+    for (const part of parts) {
+      if (!part) continue;
+      const img = part.material.map?.image as CanvasImageSource | undefined;
+      if (!img) continue;
+      ctx.clearRect(0, 0, 24, 24);
+      ctx.drawImage(img, 0, 0, 24, 24);
+      const data = ctx.getImageData(0, 0, 24, 24).data;
+      for (let i = 0; i < data.length; i += 4) {
+        const a = data[i + 3];
+        if (a < 64) continue;
+        const r = data[i] / 255;
+        const g = data[i + 1] / 255;
+        const b = data[i + 2] / 255;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (luma < 0.08 || luma > 0.94) continue;
+        const sat = maxC > 0.01 ? (maxC - minC) / maxC : 0;
+        const w = 0.18 + sat * 3.2;
+        rSum += r * w;
+        gSum += g * w;
+        bSum += b * w;
+        wSum += w;
+      }
+    }
+    if (wSum > 0.2) {
+      const sampled = new THREE.Color(rSum / wSum, gSum / wSum, bSum / wSum);
+      // Keep healthy luminance & vividness while honoring exact armor palette
+      const hsl = { h: 0, s: 0, l: 0 };
+      sampled.getHSL(hsl);
+      hsl.l = THREE.MathUtils.clamp(hsl.l, 0.48, 0.76);
+      hsl.s = THREE.MathUtils.clamp(Math.max(hsl.s, 0.42), 0.35, 0.92);
+      sampled.setHSL(hsl.h, hsl.s, hsl.l);
+      return sampled.lerp(fallback, 0.22);
+    }
+  } catch {
+    // Ignore CORS / Canvas taint fallback gracefully
+  }
+  return fallback;
 }
 
 function splitTriangleSubset(
@@ -4718,6 +5110,611 @@ function extractNormalizedSwordAuraParts(sceneRoot: THREE.Object3D | null): Cach
 let cachedAssets: CachedCharacterAssetSet | null = null;
 let loadPromise: Promise<CachedCharacterAssetSet> | null = null;
 const readyListeners = new Set<() => void>();
+const loadedCharUrls = new Set<string>();
+const inFlightCharUrlPromises = new Map<string, Promise<void>>();
+
+const KNIGHT_CHARACTER_URLS: readonly string[] = [
+  '/models/hero-v2.glb',
+  '/models/setlv1-v1.glb',
+  '/models/setlv10-v1.glb',
+  '/models/setlv20-v1.glb',
+  '/models/setlv30-v1.glb',
+  '/models/setlv40-v1.glb',
+  '/models/setlv50-v1.glb',
+  '/models/aura-v1.glb',
+  '/models/flyaura-v1.glb',
+  '/models/swordaura.glb',
+  '/models/bowaura.glb',
+  '/models/sword1.glb',
+  '/models/sword10.glb',
+  '/models/sword20.glb',
+  '/models/sword30.glb',
+  '/models/sword40.glb',
+  '/models/sword50.glb',
+];
+const ELF_CHARACTER_URLS: readonly string[] = [
+  '/models/hero-eff-v1.glb',
+  '/models/elflv1-v1.glb',
+  '/models/elflv10-v1.glb',
+  '/models/elflv20-v1.glb',
+  '/models/elflv30-v1.glb',
+  '/models/elflv40-v1.glb',
+  '/models/elflv50-v1.glb',
+  '/models/effaura-v1.glb',
+  '/models/effaurafly-v1.glb',
+  '/models/effbow-v1.glb',
+  '/models/bowkill.glb',
+  '/models/bow1.glb',
+  '/models/bow10.glb',
+  '/models/bow20.glb',
+  '/models/bow30.glb',
+  '/models/bow40.glb',
+  '/models/bow50.glb',
+];
+const MAGE_CHARACTER_URLS: readonly string[] = [
+  '/models/mage-hero-v1.glb',
+  '/models/magelv1-v1.glb',
+  '/models/magelv10-v1.glb',
+  '/models/magelv20-v1.glb',
+  '/models/magelv30-v1.glb',
+  '/models/magelv40-v1.glb',
+  '/models/magelv50-v1.glb',
+  '/models/mageaura-v1.glb',
+  '/models/mageorb-v1.glb',
+  '/models/orblv1.glb',
+  '/models/orblv10.glb',
+  '/models/orblv20.glb',
+  '/models/orblv30.glb',
+  '/models/orblv40.glb',
+  '/models/orblv50.glb',
+];
+const ASSASSIN_CHARACTER_URLS: readonly string[] = [
+  '/models/ass-hero-v1.glb',
+  '/models/asslv1-v1.glb',
+  '/models/asslv10-v1.glb',
+  '/models/asslv20-v1.glb',
+  '/models/asslv30-v1.glb',
+  '/models/asslv40-v1.glb',
+  '/models/asslv50-v1.glb',
+  '/models/assaura-v1.glb',
+  '/models/asssword-v1.glb',
+  '/models/skillass-v2.glb',
+  '/models/kitlv1.glb',
+  '/models/kitlv10.glb',
+  '/models/kitlv20.glb',
+  '/models/kitlv30.glb',
+  '/models/kitlv40.glb',
+  '/models/kitlv50.glb',
+];
+
+export const ALL_CHARACTER_GLB_URLS: readonly string[] = [
+  ...KNIGHT_CHARACTER_URLS,
+  ...ELF_CHARACTER_URLS,
+  ...MAGE_CHARACTER_URLS,
+  ...ASSASSIN_CHARACTER_URLS,
+];
+
+export const ESSENTIAL_MOBILE_CHARACTER_URLS: readonly string[] = [
+  '/models/hero-v2.glb',
+  '/models/setlv1-v1.glb',
+  '/models/sword1.glb',
+  '/models/hero-eff-v1.glb',
+  '/models/elflv1-v1.glb',
+  '/models/bow1.glb',
+  '/models/mage-hero-v1.glb',
+  '/models/magelv1-v1.glb',
+  '/models/orblv1.glb',
+  '/models/ass-hero-v1.glb',
+  '/models/asslv1-v1.glb',
+  '/models/kitlv1.glb',
+];
+
+const CHAR_URL_LABELS: Record<string, string> = {
+  '/models/hero-v2.glb': 'โหลดโมเดลฮีโร่เริ่มต้น (hero-v2)...',
+  '/models/setlv1-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.1...',
+  '/models/setlv10-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.10...',
+  '/models/setlv20-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.20...',
+  '/models/setlv30-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.30...',
+  '/models/setlv40-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.40...',
+  '/models/setlv50-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.50...',
+  '/models/aura-v1.glb': 'โหลดร่างแปลงพลังออร่า...',
+  '/models/flyaura-v1.glb': 'โหลดปีกออร่าแปลงร่าง...',
+  '/models/swordaura.glb': 'โหลดดาบแสงออร่าแปลงร่าง...',
+  '/models/bowaura.glb': 'โหลดธนูแสงออร่าแปลงร่าง...',
+  '/models/sword1.glb': 'โหลดดาบคู่ Lv.1...',
+  '/models/sword10.glb': 'โหลดดาบคู่ Lv.10...',
+  '/models/sword20.glb': 'โหลดดาบคู่ Lv.20...',
+  '/models/sword30.glb': 'โหลดดาบคู่ Lv.30...',
+  '/models/sword40.glb': 'โหลดดาบคู่ Lv.40...',
+  '/models/sword50.glb': 'โหลดดาบคู่ Lv.50...',
+  '/models/hero-eff-v1.glb': 'โหลดโมเดลเอลฟ์เริ่มต้น...',
+  '/models/elflv1-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.1...',
+  '/models/elflv10-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.10...',
+  '/models/elflv20-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.20...',
+  '/models/elflv30-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.30...',
+  '/models/elflv40-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.40...',
+  '/models/elflv50-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.50...',
+  '/models/effaura-v1.glb': 'โหลดร่างแปลงเอลฟ์...',
+  '/models/effaurafly-v1.glb': 'โหลดปีกเอลฟ์...',
+  '/models/effbow-v1.glb': 'โหลดธนูออร่าเอลฟ์...',
+  '/models/bowkill.glb': 'โหลดเอฟเฟกต์ลูกศร (bowkill)...',
+  '/models/bow1.glb': 'โหลดธนู Lv.1...',
+  '/models/bow10.glb': 'โหลดธนู Lv.10...',
+  '/models/bow20.glb': 'โหลดธนู Lv.20...',
+  '/models/bow30.glb': 'โหลดธนู Lv.30...',
+  '/models/bow40.glb': 'โหลดธนู Lv.40...',
+  '/models/bow50.glb': 'โหลดธนู Lv.50...',
+  '/models/mage-hero-v1.glb': 'โหลดโมเดลจอมเวทเริ่มต้น...',
+  '/models/magelv1-v1.glb': 'โหลดชุดจอมเวท Lv.1...',
+  '/models/magelv10-v1.glb': 'โหลดชุดจอมเวท Lv.10...',
+  '/models/magelv20-v1.glb': 'โหลดชุดจอมเวท Lv.20...',
+  '/models/magelv30-v1.glb': 'โหลดชุดจอมเวท Lv.30...',
+  '/models/magelv40-v1.glb': 'โหลดชุดจอมเวท Lv.40...',
+  '/models/magelv50-v1.glb': 'โหลดชุดจอมเวท Lv.50...',
+  '/models/mageaura-v1.glb': 'โหลดร่างแปลงจอมเวท...',
+  '/models/mageorb-v1.glb': 'โหลดลูกแก้วเวทแปลงร่าง...',
+  '/models/orblv1.glb': 'โหลดคฑาเวท Lv.1...',
+  '/models/orblv10.glb': 'โหลดคฑาเวท Lv.10...',
+  '/models/orblv20.glb': 'โหลดคฑาเวท Lv.20...',
+  '/models/orblv30.glb': 'โหลดคฑาเวท Lv.30...',
+  '/models/orblv40.glb': 'โหลดคฑาเวท Lv.40...',
+  '/models/orblv50.glb': 'โหลดคฑาเวท Lv.50...',
+  '/models/ass-hero-v1.glb': 'โหลดโมเดลนักฆ่าเริ่มต้น...',
+  '/models/asslv1-v1.glb': 'โหลดชุดนักฆ่า Lv.1...',
+  '/models/asslv10-v1.glb': 'โหลดชุดนักฆ่า Lv.10...',
+  '/models/asslv20-v1.glb': 'โหลดชุดนักฆ่า Lv.20...',
+  '/models/asslv30-v1.glb': 'โหลดชุดนักฆ่า Lv.30...',
+  '/models/asslv40-v1.glb': 'โหลดชุดนักฆ่า Lv.40...',
+  '/models/asslv50-v1.glb': 'โหลดชุดนักฆ่า Lv.50...',
+  '/models/assaura-v1.glb': 'โหลดร่างแปลงเงาหมาป่าทมิฬ...',
+  '/models/asssword-v1.glb': 'โหลดอาวุธร่างแปลงนักฆ่า (asssword-v1)...',
+  '/models/skillass-v2.glb': 'โหลดเอฟเฟกต์สกิล 3 มิติ Assassin (skillass-v2)...',
+  '/models/kitlv1.glb': 'โหลดกริชคู่ Lv.1...',
+  '/models/kitlv10.glb': 'โหลดกริชคู่ Lv.10...',
+  '/models/kitlv20.glb': 'โหลดกริชคู่ Lv.20...',
+  '/models/kitlv30.glb': 'โหลดกริชคู่ Lv.30...',
+  '/models/kitlv40.glb': 'โหลดกริชคู่ Lv.40...',
+  '/models/kitlv50.glb': 'โหลดกริชคู่ Lv.50...',
+};
+
+const TIER_NUM_STR: Record<ArmorSetTier, string> = {
+  lv1: '1',
+  lv10: '10',
+  lv20: '20',
+  lv30: '30',
+  lv40: '40',
+  lv50: '50',
+};
+
+const ORB_STAFF_SCALE_BY_TIER: Record<ArmorSetTier, number> = {
+  lv1: 1.58,
+  lv10: 1.62,
+  lv20: 1.65,
+  lv30: 1.68,
+  lv40: 1.7,
+  lv50: 1.72,
+};
+
+const DAGGER_SCALE_BY_TIER: Record<ArmorSetTier, number> = {
+  lv1: 0.52,
+  lv10: 0.54,
+  lv20: 0.56,
+  lv30: 0.58,
+  lv40: 0.6,
+  lv50: 0.62,
+};
+
+function createEmptyCharacterAssetSet(): CachedCharacterAssetSet {
+  const buildAccentRow = (cls: CharacterClass): Record<ArmorSetTier, THREE.Color> => ({
+    lv1: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv1),
+    lv10: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv10),
+    lv20: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv20),
+    lv30: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv30),
+    lv40: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv40),
+    lv50: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv50),
+  });
+  return {
+    hero: null,
+    sets: { lv1: null, lv10: null, lv20: null, lv30: null, lv40: null, lv50: null },
+    auraBody: null,
+    wings: { left: null, right: null },
+    swordAura: null,
+    bowAura: null,
+    equippedSwords: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    elfHeroParts: [],
+    elfSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    effAuraParts: [],
+    elfWings: { left: null, right: null },
+    elfBowAuraParts: [],
+    equippedBows: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    equippedBowSpines: {},
+    equippedBowStrings: {},
+    mageHeroParts: [],
+    mageSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    mageAuraParts: [],
+    mageWings: { left: null, right: null },
+    mageOrbAuraParts: [],
+    equippedOrbs: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    equippedOrbTips: {},
+    assHeroParts: [],
+    assSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    assAuraParts: [],
+    assAuraShadowVfxParts: [],
+    equippedDaggers: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    assTransformSwordParts: [],
+    assSkillVfxParts: [],
+    bowKillSkillParts: [],
+    swordAuraSkillParts: [],
+    armorAccentColors: {
+      knight: buildAccentRow('knight'),
+      elf: buildAccentRow('elf'),
+      mage: buildAccentRow('mage'),
+      assassin: buildAccentRow('assassin'),
+    },
+  };
+}
+
+function collectSubMeshTextures(
+  items: readonly (CachedSubMesh | null | undefined)[],
+  out: Set<THREE.Texture>,
+): void {
+  for (let i = 0; i < items.length; i++) {
+    const sub = items[i];
+    if (sub) collectMaterialTextures(sub.material, out);
+  }
+}
+
+function notifyCharacterGlbReadyListeners(): void {
+  for (const cb of [...readyListeners]) {
+    try {
+      cb();
+    } catch {
+      // Never let a listener break hydration of sibling characters
+    }
+  }
+}
+
+const sharedCharacterGlbLoader = new GLTFLoader();
+
+function extractCharacterUrlIntoCache(
+  url: string,
+  gltfScene: THREE.Object3D,
+  animations: THREE.AnimationClip[],
+  assets: CachedCharacterAssetSet,
+): { retainedTextures: Set<THREE.Texture>; keepRawScene: boolean } {
+  const retainedTextures = new Set<THREE.Texture>();
+  let keepRawScene = false;
+
+  switch (url) {
+    case '/models/hero-v2.glb': {
+      assets.hero = extractSingleBodySubMesh(gltfScene, 'hero', 'hero');
+      collectSubMeshTextures([assets.hero], retainedTextures);
+      break;
+    }
+    case '/models/aura-v1.glb': {
+      const auraParts = extractSubMeshes(gltfScene, 'character', 'aura');
+      assets.auraBody = auraParts.body ?? Object.values(auraParts)[0] ?? null;
+      collectSubMeshTextures([assets.auraBody], retainedTextures);
+      break;
+    }
+    case '/models/flyaura-v1.glb': {
+      const wingParts = extractSubMeshes(gltfScene, 'wing', 'wing');
+      assets.wings = {
+        left: wingParts.leftWing ?? null,
+        right: wingParts.rightWing ?? null,
+      };
+      collectSubMeshTextures([assets.wings.left, assets.wings.right], retainedTextures);
+      break;
+    }
+    case '/models/swordaura.glb': {
+      assets.swordAura = extractWeaponSubMesh(gltfScene);
+      assets.swordAuraSkillParts = extractNormalizedSwordAuraParts(gltfScene);
+      collectSubMeshTextures(
+        [assets.swordAura, ...assets.swordAuraSkillParts],
+        retainedTextures,
+      );
+      break;
+    }
+    case '/models/bowaura.glb': {
+      assets.bowAura = extractWeaponSubMesh(gltfScene);
+      collectSubMeshTextures([assets.bowAura], retainedTextures);
+      break;
+    }
+    case '/models/hero-eff-v1.glb': {
+      assets.elfHeroParts = extractElfBodySubMeshes(gltfScene, 'hero');
+      collectSubMeshTextures(assets.elfHeroParts, retainedTextures);
+      break;
+    }
+    case '/models/effaura-v1.glb': {
+      assets.effAuraParts = extractElfBodySubMeshes(gltfScene, 'aura');
+      collectSubMeshTextures(assets.effAuraParts, retainedTextures);
+      break;
+    }
+    case '/models/effaurafly-v1.glb': {
+      assets.elfWings = extractElfWingParts(gltfScene);
+      collectSubMeshTextures([assets.elfWings.left, assets.elfWings.right], retainedTextures);
+      break;
+    }
+    case '/models/effbow-v1.glb': {
+      assets.elfBowAuraParts = extractEquippedCrossbowParts(gltfScene, 1.45);
+      collectSubMeshTextures(assets.elfBowAuraParts, retainedTextures);
+      break;
+    }
+    case '/models/bowkill.glb': {
+      assets.bowKillSkillParts = extractNormalizedBowKillParts(gltfScene);
+      collectSubMeshTextures(assets.bowKillSkillParts, retainedTextures);
+      break;
+    }
+    case '/models/mage-hero-v1.glb': {
+      assets.mageHeroParts = extractElfBodySubMeshes(gltfScene, 'hero', true);
+      collectSubMeshTextures(assets.mageHeroParts, retainedTextures);
+      break;
+    }
+    case '/models/mageaura-v1.glb': {
+      const mageAuraExtracted = extractMageAuraAndWingParts(gltfScene);
+      assets.mageAuraParts = mageAuraExtracted.bodyParts;
+      assets.mageWings = mageAuraExtracted.wings;
+      collectSubMeshTextures(
+        [
+          ...assets.mageAuraParts,
+          assets.mageWings.left,
+          assets.mageWings.right,
+        ],
+        retainedTextures,
+      );
+      break;
+    }
+    case '/models/mageorb-v1.glb': {
+      assets.mageOrbAuraParts = extractEquippedOrbParts(gltfScene, 0.28);
+      collectSubMeshTextures(assets.mageOrbAuraParts, retainedTextures);
+      break;
+    }
+    case '/models/ass-hero-v1.glb': {
+      assets.assHeroParts = extractElfBodySubMeshes(gltfScene, 'hero', true, true);
+      collectSubMeshTextures(assets.assHeroParts, retainedTextures);
+      break;
+    }
+    case '/models/assaura-v1.glb': {
+      assets.assAuraParts = extractAssassinAuraParts(gltfScene);
+      assets.assAuraShadowVfxParts = extractAssAuraVfxShadowParts(gltfScene);
+      collectSubMeshTextures(
+        [...assets.assAuraParts, ...assets.assAuraShadowVfxParts],
+        retainedTextures,
+      );
+      break;
+    }
+    case '/models/asssword-v1.glb': {
+      assets.assTransformSwordParts = extractAssassinTransformSwordParts(gltfScene, 0.84);
+      collectSubMeshTextures(assets.assTransformSwordParts, retainedTextures);
+      break;
+    }
+    case '/models/skillass-v2.glb': {
+      const parts = extractNormalizedAssSkillParts(gltfScene);
+      assets.assSkillVfxParts = parts;
+      if (!cachedAssSkillRawAsset) {
+        cachedAssSkillRawAsset = buildAssSkillRawGltfAsset(gltfScene, animations, parts);
+        keepRawScene = true;
+      }
+      collectSubMeshTextures(assets.assSkillVfxParts, retainedTextures);
+      break;
+    }
+    default: {
+      for (const tier of ARMOR_SET_ORDER) {
+        const n = TIER_NUM_STR[tier];
+        if (url === `/models/setlv${n}-v1.glb`) {
+          const sub = extractSingleBodySubMesh(gltfScene, tier, 'armor_tpose');
+          assets.sets[tier] = sub;
+          assets.armorAccentColors.knight[tier] = sampleSubMeshesAccentColor(
+            [sub],
+            ARMOR_CLASS_TIER_FALLBACK_HEX.knight[tier],
+          );
+          collectSubMeshTextures([sub], retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+        if (url === `/models/sword${n}.glb`) {
+          const parts = extractEquippedSwordParts(
+            gltfScene,
+            tier === 'lv50' ? 'lv50' : undefined,
+          );
+          assets.equippedSwords[tier] = parts;
+          collectSubMeshTextures(parts, retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+        if (url === `/models/elflv${n}-v1.glb`) {
+          const parts = extractElfBodySubMeshes(gltfScene, tier);
+          assets.elfSets[tier] = parts;
+          assets.armorAccentColors.elf[tier] = sampleSubMeshesAccentColor(
+            parts,
+            ARMOR_CLASS_TIER_FALLBACK_HEX.elf[tier],
+          );
+          collectSubMeshTextures(parts, retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+        if (url === `/models/bow${n}.glb`) {
+          const parts = extractEquippedBowParts(gltfScene);
+          assets.equippedBows[tier] = parts;
+          assets.equippedBowSpines[tier] = computeEquippedBowSpinePoints(parts) ?? undefined;
+          assets.equippedBowStrings[tier] = computeEquippedBowStringMeta(parts) ?? undefined;
+          collectSubMeshTextures(parts, retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+        if (url === `/models/magelv${n}-v1.glb`) {
+          const parts = extractElfBodySubMeshes(gltfScene, tier, true);
+          assets.mageSets[tier] = parts;
+          assets.armorAccentColors.mage[tier] = sampleSubMeshesAccentColor(
+            parts,
+            ARMOR_CLASS_TIER_FALLBACK_HEX.mage[tier],
+          );
+          collectSubMeshTextures(parts, retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+        if (url === `/models/orblv${n}.glb`) {
+          const parts = extractEquippedStaffParts(gltfScene, ORB_STAFF_SCALE_BY_TIER[tier]);
+          assets.equippedOrbs[tier] = parts;
+          assets.equippedOrbTips[tier] = computeEquippedOrbTipMeta(parts);
+          collectSubMeshTextures(parts, retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+        if (url === `/models/asslv${n}-v1.glb`) {
+          const parts = extractElfBodySubMeshes(gltfScene, tier, true, true);
+          assets.assSets[tier] = parts;
+          assets.armorAccentColors.assassin[tier] = sampleSubMeshesAccentColor(
+            parts,
+            ARMOR_CLASS_TIER_FALLBACK_HEX.assassin[tier],
+          );
+          collectSubMeshTextures(parts, retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+        if (url === `/models/kitlv${n}.glb`) {
+          const parts = extractEquippedDaggerParts(gltfScene, DAGGER_SCALE_BY_TIER[tier]);
+          assets.equippedDaggers[tier] = parts;
+          collectSubMeshTextures(parts, retainedTextures);
+          return { retainedTextures, keepRawScene };
+        }
+      }
+      break;
+    }
+  }
+
+  return { retainedTextures, keepRawScene };
+}
+
+async function loadCharacterUrlAndExtract(
+  url: string,
+  onBytes?: (url: string, loaded: number, total: number, meta?: AssetFetchMeta) => void,
+  notifyOnDone = true,
+): Promise<void> {
+  if (!cachedAssets) {
+    cachedAssets = createEmptyCharacterAssetSet();
+  }
+  if (loadedCharUrls.has(url)) {
+    const b = getKnownModelBytes(url);
+    onBytes?.(url, b, b, { fromCache: true });
+    return;
+  }
+  const existingPromise = inFlightCharUrlPromises.get(url);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const p = (async () => {
+    try {
+      const buffer = await fetchArrayBufferWithProgress(url, (loaded, total, meta) => {
+        onBytes?.(url, loaded, total, meta);
+      });
+      const gltf = await parseGlbArrayBuffer(sharedCharacterGlbLoader, buffer);
+      if (shouldUseLowMemoryAssetMode()) {
+        capObjectTexturesResolution(gltf.scene, 512, 256);
+      }
+      const { retainedTextures, keepRawScene } = extractCharacterUrlIntoCache(
+        url,
+        gltf.scene,
+        gltf.animations ?? [],
+        cachedAssets!,
+      );
+      if (!keepRawScene) {
+        disposeUnusedGltfScene(gltf.scene, retainedTextures);
+      }
+      loadedCharUrls.add(url);
+      if (notifyOnDone) {
+        notifyCharacterGlbReadyListeners();
+      }
+    } catch (err) {
+      const b = getKnownModelBytes(url);
+      onBytes?.(url, b, b, { fromCache: true });
+      loadedCharUrls.add(url);
+      console.warn(`Optional GLB load skipped (${url}):`, err);
+    } finally {
+      inFlightCharUrlPromises.delete(url);
+    }
+  })();
+
+  inFlightCharUrlPromises.set(url, p);
+  return p;
+}
+
+export function getCharacterUrlsForAppearance(options: {
+  characterClass: CharacterClass;
+  armorTiers?: readonly ArmorSetTier[];
+  weaponTiers?: readonly ArmorSetTier[];
+  includeTransform?: boolean;
+}): string[] {
+  const cls = options.characterClass;
+  const armorTiers: readonly ArmorSetTier[] =
+    options.armorTiers && options.armorTiers.length > 0 ? options.armorTiers : ['lv1'];
+  const weaponTiers: readonly ArmorSetTier[] =
+    options.weaponTiers && options.weaponTiers.length > 0 ? options.weaponTiers : armorTiers;
+  const out: string[] = [];
+  const push = (u: string) => {
+    if (!out.includes(u)) out.push(u);
+  };
+
+  if (cls === 'knight') {
+    push('/models/hero-v2.glb');
+    for (const t of armorTiers) push(`/models/setlv${TIER_NUM_STR[t]}-v1.glb`);
+    for (const t of weaponTiers) push(`/models/sword${TIER_NUM_STR[t]}.glb`);
+    if (options.includeTransform) {
+      push('/models/aura-v1.glb');
+      push('/models/flyaura-v1.glb');
+      push('/models/swordaura.glb');
+      push('/models/bowaura.glb');
+    }
+  } else if (cls === 'elf') {
+    push('/models/hero-eff-v1.glb');
+    for (const t of armorTiers) push(`/models/elflv${TIER_NUM_STR[t]}-v1.glb`);
+    for (const t of weaponTiers) push(`/models/bow${TIER_NUM_STR[t]}.glb`);
+    if (options.includeTransform) {
+      push('/models/effaura-v1.glb');
+      push('/models/effaurafly-v1.glb');
+      push('/models/effbow-v1.glb');
+      push('/models/bowkill.glb');
+    }
+  } else if (cls === 'mage') {
+    push('/models/mage-hero-v1.glb');
+    for (const t of armorTiers) push(`/models/magelv${TIER_NUM_STR[t]}-v1.glb`);
+    for (const t of weaponTiers) push(`/models/orblv${TIER_NUM_STR[t]}.glb`);
+    if (options.includeTransform) {
+      push('/models/mageaura-v1.glb');
+      push('/models/mageorb-v1.glb');
+    }
+  } else {
+    push('/models/ass-hero-v1.glb');
+    for (const t of armorTiers) push(`/models/asslv${TIER_NUM_STR[t]}-v1.glb`);
+    for (const t of weaponTiers) push(`/models/kitlv${TIER_NUM_STR[t]}.glb`);
+    if (options.includeTransform) {
+      push('/models/assaura-v1.glb');
+      push('/models/asssword-v1.glb');
+      push('/models/skillass-v2.glb');
+    }
+  }
+  return out;
+}
+
+export function getCharacterPreloadUrls(extraUrls?: readonly string[]): string[] {
+  const base = shouldUseLowMemoryAssetMode()
+    ? [...ESSENTIAL_MOBILE_CHARACTER_URLS]
+    : [...ALL_CHARACTER_GLB_URLS];
+  if (extraUrls) {
+    for (const u of extraUrls) {
+      if (u && !base.includes(u)) base.push(u);
+    }
+  }
+  return base;
+}
+
+export async function ensureCharacterSliceLoaded(options: {
+  characterClass: CharacterClass;
+  armorTiers?: readonly ArmorSetTier[];
+  weaponTiers?: readonly ArmorSetTier[];
+  includeTransform?: boolean;
+}): Promise<void> {
+  const urls = getCharacterUrlsForAppearance(options);
+  const missing = urls.filter((u) => !loadedCharUrls.has(u));
+  if (missing.length === 0) return;
+  for (const url of missing) {
+    await loadCharacterUrlAndExtract(url, undefined, true);
+  }
+}
 
 export function areCharacterGlbModelsLoaded(): boolean {
   return cachedAssets !== null;
@@ -4726,6 +5723,8 @@ export function areCharacterGlbModelsLoaded(): boolean {
 export function onCharacterGlbModelsReady(listener: () => void): () => void {
   if (cachedAssets) {
     listener();
+  }
+  if (loadedCharUrls.size >= ALL_CHARACTER_GLB_URLS.length) {
     return () => {};
   }
   readyListeners.add(listener);
@@ -4737,477 +5736,68 @@ export function onCharacterGlbModelsReady(listener: () => void): () => void {
 export async function preloadCharacterGlbModels(
   onProgress?: (pctFraction: number, label: string) => void,
   onBytes?: (url: string, loaded: number, total: number, meta?: AssetFetchMeta) => void,
+  extraUrls?: readonly string[],
 ): Promise<CachedCharacterAssetSet> {
-  const knightUrls = [
-    '/models/hero-v2.glb',
-    '/models/setlv1-v1.glb',
-    '/models/setlv10-v1.glb',
-    '/models/setlv20-v1.glb',
-    '/models/setlv30-v1.glb',
-    '/models/setlv40-v1.glb',
-    '/models/setlv50-v1.glb',
-    '/models/aura-v1.glb',
-    '/models/flyaura-v1.glb',
-    '/models/swordaura.glb',
-    '/models/bowaura.glb',
-    '/models/sword1.glb',
-    '/models/sword10.glb',
-    '/models/sword20.glb',
-    '/models/sword30.glb',
-    '/models/sword40.glb',
-    '/models/sword50.glb',
-  ];
-  const elfAndBowUrls = [
-    '/models/hero-eff-v1.glb',
-    '/models/elflv1-v1.glb',
-    '/models/elflv10-v1.glb',
-    '/models/elflv20-v1.glb',
-    '/models/elflv30-v1.glb',
-    '/models/elflv40-v1.glb',
-    '/models/elflv50-v1.glb',
-    '/models/effaura-v1.glb',
-    '/models/effaurafly-v1.glb',
-    '/models/effbow-v1.glb',
-    '/models/bowkill.glb',
-    '/models/bow1.glb',
-    '/models/bow10.glb',
-    '/models/bow20.glb',
-    '/models/bow30.glb',
-    '/models/bow40.glb',
-    '/models/bow50.glb',
-  ];
-  const mageAndOrbUrls = [
-    '/models/mage-hero-v1.glb',
-    '/models/magelv1-v1.glb',
-    '/models/magelv10-v1.glb',
-    '/models/magelv20-v1.glb',
-    '/models/magelv30-v1.glb',
-    '/models/magelv40-v1.glb',
-    '/models/magelv50-v1.glb',
-    '/models/mageaura-v1.glb',
-    '/models/mageorb-v1.glb',
-    '/models/orblv1.glb',
-    '/models/orblv10.glb',
-    '/models/orblv20.glb',
-    '/models/orblv30.glb',
-    '/models/orblv40.glb',
-    '/models/orblv50.glb',
-  ];
-  const assassinUrls = [
-    '/models/ass-hero-v1.glb',
-    '/models/asslv1-v1.glb',
-    '/models/asslv10-v1.glb',
-    '/models/asslv20-v1.glb',
-    '/models/asslv30-v1.glb',
-    '/models/asslv40-v1.glb',
-    '/models/asslv50-v1.glb',
-    '/models/assaura-v1.glb',
-    '/models/asssword-v1.glb',
-    '/models/skillass-v2.glb',
-    '/models/kitlv1.glb',
-    '/models/kitlv10.glb',
-    '/models/kitlv20.glb',
-    '/models/kitlv30.glb',
-    '/models/kitlv40.glb',
-    '/models/kitlv50.glb',
-  ];
-  const allUrls = [...knightUrls, ...elfAndBowUrls, ...mageAndOrbUrls, ...assassinUrls];
+  const targetUrls = getCharacterPreloadUrls(extraUrls);
+  if (!cachedAssets) {
+    cachedAssets = createEmptyCharacterAssetSet();
+  }
 
-  if (cachedAssets) {
-    void preloadOptionalOrbAuraModel();
-    for (const u of allUrls) {
+  const allAlreadyLoaded = targetUrls.every((u) => loadedCharUrls.has(u));
+  if (allAlreadyLoaded) {
+    if (!shouldUseLowMemoryAssetMode()) {
+      void preloadOptionalOrbAuraModel();
+    }
+    for (const u of targetUrls) {
       const b = getKnownModelBytes(u);
       onBytes?.(u, b, b, { fromCache: true });
     }
     onProgress?.(1, 'โหลดโมเดลตัวละคร ชุดเกราะ และอาวุธทั้งหมดเรียบร้อย');
     return cachedAssets;
   }
-  if (loadPromise) return loadPromise;
 
-  void preloadOptionalOrbAuraModel();
-
-  const loader = new GLTFLoader();
-  const loadOne = async (url: string) => {
-    const buffer = await fetchArrayBufferWithProgress(url, (loaded, total, meta) => {
-      onBytes?.(url, loaded, total, meta);
-    });
-    const gltf = await parseGlbArrayBuffer(loader, buffer);
-    return gltf.scene;
-  };
-
-  let completed = 0;
-  const total = allUrls.length;
-  const track = async (url: string, label: string) => {
-    const res = await loadOne(url);
-    completed += 1;
-    onProgress?.(completed / total, label);
-    return res;
-  };
-  const trackOptional = async (url: string, label: string): Promise<THREE.Object3D | null> => {
-    try {
-      const res = await loadOne(url);
-      completed += 1;
-      onProgress?.(completed / total, label);
-      return res;
-    } catch (err) {
-      completed += 1;
-      const b = getKnownModelBytes(url);
-      onBytes?.(url, b, b, { fromCache: true });
-      onProgress?.(completed / total, label);
-      console.warn(`Optional GLB load skipped (${url}):`, err);
-      return null;
-    }
-  };
-
-  loadPromise = (async () => {
-    const knightPromise = Promise.all([
-      track('/models/hero-v2.glb', 'โหลดโมเดลฮีโร่เริ่มต้น (hero-v2)...'),
-      track('/models/setlv1-v1.glb', 'โหลดโมเดลชุดเกราะ Lv.1...'),
-      track('/models/setlv10-v1.glb', 'โหลดโมเดลชุดเกราะ Lv.10...'),
-      track('/models/setlv20-v1.glb', 'โหลดโมเดลชุดเกราะ Lv.20...'),
-      track('/models/setlv30-v1.glb', 'โหลดโมเดลชุดเกราะ Lv.30...'),
-      track('/models/setlv40-v1.glb', 'โหลดโมเดลชุดเกราะ Lv.40...'),
-      track('/models/setlv50-v1.glb', 'โหลดโมเดลชุดเกราะ Lv.50...'),
-      track('/models/aura-v1.glb', 'โหลดร่างแปลงพลังออร่า...'),
-      track('/models/flyaura-v1.glb', 'โหลดปีกออร่าแปลงร่าง...'),
-      track('/models/swordaura.glb', 'โหลดดาบแสงออร่าแปลงร่าง...'),
-      track('/models/bowaura.glb', 'โหลดธนูแสงออร่าแปลงร่าง...'),
-      track('/models/sword1.glb', 'โหลดดาบคู่ Lv.1...'),
-      track('/models/sword10.glb', 'โหลดดาบคู่ Lv.10...'),
-      track('/models/sword20.glb', 'โหลดดาบคู่ Lv.20...'),
-      track('/models/sword30.glb', 'โหลดดาบคู่ Lv.30...'),
-      track('/models/sword40.glb', 'โหลดดาบคู่ Lv.40...'),
-      track('/models/sword50.glb', 'โหลดดาบคู่ Lv.50...'),
-    ]);
-
-    const elfPromise = Promise.all([
-      trackOptional('/models/hero-eff-v1.glb', 'โหลดโมเดลเอลฟ์เริ่มต้น...'),
-      trackOptional('/models/elflv1-v1.glb', 'โหลดชุดเกราะเอลฟ์ Lv.1...'),
-      trackOptional('/models/elflv10-v1.glb', 'โหลดชุดเกราะเอลฟ์ Lv.10...'),
-      trackOptional('/models/elflv20-v1.glb', 'โหลดชุดเกราะเอลฟ์ Lv.20...'),
-      trackOptional('/models/elflv30-v1.glb', 'โหลดชุดเกราะเอลฟ์ Lv.30...'),
-      trackOptional('/models/elflv40-v1.glb', 'โหลดชุดเกราะเอลฟ์ Lv.40...'),
-      trackOptional('/models/elflv50-v1.glb', 'โหลดชุดเกราะเอลฟ์ Lv.50...'),
-      trackOptional('/models/effaura-v1.glb', 'โหลดร่างแปลงเอลฟ์...'),
-      trackOptional('/models/effaurafly-v1.glb', 'โหลดปีกเอลฟ์...'),
-      trackOptional('/models/effbow-v1.glb', 'โหลดธนูออร่าเอลฟ์...'),
-      trackOptional('/models/bowkill.glb', 'โหลดเอฟเฟกต์ลูกศร (bowkill)...'),
-      trackOptional('/models/bow1.glb', 'โหลดธนู Lv.1...'),
-      trackOptional('/models/bow10.glb', 'โหลดธนู Lv.10...'),
-      trackOptional('/models/bow20.glb', 'โหลดธนู Lv.20...'),
-      trackOptional('/models/bow30.glb', 'โหลดธนู Lv.30...'),
-      trackOptional('/models/bow40.glb', 'โหลดธนู Lv.40...'),
-      trackOptional('/models/bow50.glb', 'โหลดธนู Lv.50...'),
-    ]);
-
-    const magePromise = Promise.all([
-      trackOptional('/models/mage-hero-v1.glb', 'โหลดโมเดลจอมเวทเริ่มต้น...'),
-      trackOptional('/models/magelv1-v1.glb', 'โหลดชุดจอมเวท Lv.1...'),
-      trackOptional('/models/magelv10-v1.glb', 'โหลดชุดจอมเวท Lv.10...'),
-      trackOptional('/models/magelv20-v1.glb', 'โหลดชุดจอมเวท Lv.20...'),
-      trackOptional('/models/magelv30-v1.glb', 'โหลดชุดจอมเวท Lv.30...'),
-      trackOptional('/models/magelv40-v1.glb', 'โหลดชุดจอมเวท Lv.40...'),
-      trackOptional('/models/magelv50-v1.glb', 'โหลดชุดจอมเวท Lv.50...'),
-      trackOptional('/models/mageaura-v1.glb', 'โหลดร่างแปลงจอมเวท...'),
-      trackOptional('/models/mageorb-v1.glb', 'โหลดลูกแก้วเวทแปลงร่าง...'),
-      trackOptional('/models/orblv1.glb', 'โหลดคฑาเวท Lv.1...'),
-      trackOptional('/models/orblv10.glb', 'โหลดคฑาเวท Lv.10...'),
-      trackOptional('/models/orblv20.glb', 'โหลดคฑาเวท Lv.20...'),
-      trackOptional('/models/orblv30.glb', 'โหลดคฑาเวท Lv.30...'),
-      trackOptional('/models/orblv40.glb', 'โหลดคฑาเวท Lv.40...'),
-      trackOptional('/models/orblv50.glb', 'โหลดคฑาเวท Lv.50...'),
-    ]);
-
-    let capturedAssSkillAnims: THREE.AnimationClip[] = [];
-    const assassinPromise = Promise.all([
-      trackOptional('/models/ass-hero-v1.glb', 'โหลดโมเดลนักฆ่าเริ่มต้น...'),
-      trackOptional('/models/asslv1-v1.glb', 'โหลดชุดนักฆ่า Lv.1...'),
-      trackOptional('/models/asslv10-v1.glb', 'โหลดชุดนักฆ่า Lv.10...'),
-      trackOptional('/models/asslv20-v1.glb', 'โหลดชุดนักฆ่า Lv.20...'),
-      trackOptional('/models/asslv30-v1.glb', 'โหลดชุดนักฆ่า Lv.30...'),
-      trackOptional('/models/asslv40-v1.glb', 'โหลดชุดนักฆ่า Lv.40...'),
-      trackOptional('/models/asslv50-v1.glb', 'โหลดชุดนักฆ่า Lv.50...'),
-      trackOptional('/models/assaura-v1.glb', 'โหลดร่างแปลงเงาหมาป่าทมิฬ...'),
-      trackOptional('/models/asssword-v1.glb', 'โหลดอาวุธร่างแปลงนักฆ่า (asssword-v1)...'),
-      (async (): Promise<THREE.Object3D | null> => {
-        try {
-          const url = '/models/skillass-v2.glb';
-          const buffer = await fetchArrayBufferWithProgress(url, (loaded, totalBytes, meta) => {
-            onBytes?.(url, loaded, totalBytes, meta);
-          });
-          const gltf = await parseGlbArrayBuffer(loader, buffer);
-          capturedAssSkillAnims = gltf.animations ?? [];
-          completed += 1;
-          onProgress?.(completed / total, 'โหลดเอฟเฟกต์สกิล 3 มิติ Assassin (skillass-v2)...');
-          return gltf.scene;
-        } catch (err) {
-          completed += 1;
-          const b = getKnownModelBytes('/models/skillass-v2.glb');
-          onBytes?.('/models/skillass-v2.glb', b, b, { fromCache: true });
-          onProgress?.(completed / total, 'โหลดเอฟเฟกต์สกิล 3 มิติ Assassin (skillass-v2)...');
-          console.warn('Optional GLB load skipped (/models/skillass-v2.glb):', err);
-          return null;
-        }
-      })(),
-      trackOptional('/models/kitlv1.glb', 'โหลดกริชคู่ Lv.1...'),
-      trackOptional('/models/kitlv10.glb', 'โหลดกริชคู่ Lv.10...'),
-      trackOptional('/models/kitlv20.glb', 'โหลดกริชคู่ Lv.20...'),
-      trackOptional('/models/kitlv30.glb', 'โหลดกริชคู่ Lv.30...'),
-      trackOptional('/models/kitlv40.glb', 'โหลดกริชคู่ Lv.40...'),
-      trackOptional('/models/kitlv50.glb', 'โหลดกริชคู่ Lv.50...'),
-    ]);
-
-    const [
-      [
-        heroScene,
-        lv1Scene,
-        lv10Scene,
-        lv20Scene,
-        lv30Scene,
-        lv40Scene,
-        lv50Scene,
-        auraScene,
-        wingScene,
-        swordAuraScene,
-        bowAuraScene,
-        sword1Scene,
-        sword10Scene,
-        sword20Scene,
-        sword30Scene,
-        sword40Scene,
-        sword50Scene,
-      ],
-      [
-        elfHeroScene,
-        effLv1Scene,
-        effLv10Scene,
-        effLv20Scene,
-        effLv30Scene,
-        effLv40Scene,
-        effLv50Scene,
-        effAuraScene,
-        effWingScene,
-        effBowScene,
-        bowKillScene,
-        bow1Scene,
-        bow10Scene,
-        bow20Scene,
-        bow30Scene,
-        bow40Scene,
-        bow50Scene,
-      ],
-      [
-        mageHeroScene,
-        mageLv1Scene,
-        mageLv10Scene,
-        mageLv20Scene,
-        mageLv30Scene,
-        mageLv40Scene,
-        mageLv50Scene,
-        mageAuraScene,
-        mageOrbScene,
-        orb1Scene,
-        orb10Scene,
-        orb20Scene,
-        orb30Scene,
-        orb40Scene,
-        orb50Scene,
-      ],
-      [
-        assHeroScene,
-        assLv1Scene,
-        assLv10Scene,
-        assLv20Scene,
-        assLv30Scene,
-        assLv40Scene,
-        assLv50Scene,
-        assAuraScene,
-        assSwordScene,
-        assSkillVfxScene,
-        kit1Scene,
-        kit10Scene,
-        kit20Scene,
-        kit30Scene,
-        kit40Scene,
-        kit50Scene,
-      ],
-    ] = await Promise.all([knightPromise, elfPromise, magePromise, assassinPromise]);
-
-    const yieldTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-    const auraParts = extractSubMeshes(auraScene, 'character', 'aura');
-    await yieldTick();
-    const wingParts = extractSubMeshes(wingScene, 'wing', 'wing');
-    await yieldTick();
-    const heroSub = extractSingleBodySubMesh(heroScene, 'hero', 'hero');
-    await yieldTick();
-    const lv1Sub = extractSingleBodySubMesh(lv1Scene, 'lv1', 'armor_tpose');
-    await yieldTick();
-    const lv10Sub = extractSingleBodySubMesh(lv10Scene, 'lv10', 'armor_tpose');
-    await yieldTick();
-    const lv20Sub = extractSingleBodySubMesh(lv20Scene, 'lv20', 'armor_tpose');
-    await yieldTick();
-    const lv30Sub = extractSingleBodySubMesh(lv30Scene, 'lv30', 'armor_tpose');
-    await yieldTick();
-    const lv40Sub = extractSingleBodySubMesh(lv40Scene, 'lv40', 'armor_tpose');
-    await yieldTick();
-    const lv50Sub = extractSingleBodySubMesh(lv50Scene, 'lv50', 'armor_tpose');
-    await yieldTick();
-
-    const elfHeroParts = elfHeroScene ? extractElfBodySubMeshes(elfHeroScene, 'hero') : [];
-    const effLv1Parts = effLv1Scene ? extractElfBodySubMeshes(effLv1Scene, 'lv1') : [];
-    const effLv10Parts = effLv10Scene ? extractElfBodySubMeshes(effLv10Scene, 'lv10') : [];
-    const effLv20Parts = effLv20Scene ? extractElfBodySubMeshes(effLv20Scene, 'lv20') : [];
-    const effLv30Parts = effLv30Scene ? extractElfBodySubMeshes(effLv30Scene, 'lv30') : [];
-    const effLv40Parts = effLv40Scene ? extractElfBodySubMeshes(effLv40Scene, 'lv40') : [];
-    const effLv50Parts = effLv50Scene ? extractElfBodySubMeshes(effLv50Scene, 'lv50') : [];
-    const effAuraParts = effAuraScene ? extractElfBodySubMeshes(effAuraScene, 'aura') : [];
-    const effWingParts = effWingScene ? extractElfWingParts(effWingScene) : { left: null, right: null };
-
-    const mageHeroParts = mageHeroScene ? extractElfBodySubMeshes(mageHeroScene, 'hero', true) : [];
-    const mageLv1Parts = mageLv1Scene ? extractElfBodySubMeshes(mageLv1Scene, 'lv1', true) : [];
-    const mageLv10Parts = mageLv10Scene ? extractElfBodySubMeshes(mageLv10Scene, 'lv10', true) : [];
-    const mageLv20Parts = mageLv20Scene ? extractElfBodySubMeshes(mageLv20Scene, 'lv20', true) : [];
-    const mageLv30Parts = mageLv30Scene ? extractElfBodySubMeshes(mageLv30Scene, 'lv30', true) : [];
-    const mageLv40Parts = mageLv40Scene ? extractElfBodySubMeshes(mageLv40Scene, 'lv40', true) : [];
-    const mageLv50Parts = mageLv50Scene ? extractElfBodySubMeshes(mageLv50Scene, 'lv50', true) : [];
-    const mageAuraExtracted = mageAuraScene
-      ? extractMageAuraAndWingParts(mageAuraScene)
-      : { bodyParts: [], wings: { left: null, right: null } };
-
-    const assHeroParts = assHeroScene ? extractElfBodySubMeshes(assHeroScene, 'hero', true) : [];
-    const assLv1Parts = assLv1Scene ? extractElfBodySubMeshes(assLv1Scene, 'lv1', true) : [];
-    const assLv10Parts = assLv10Scene ? extractElfBodySubMeshes(assLv10Scene, 'lv10', true) : [];
-    const assLv20Parts = assLv20Scene ? extractElfBodySubMeshes(assLv20Scene, 'lv20', true) : [];
-    const assLv30Parts = assLv30Scene ? extractElfBodySubMeshes(assLv30Scene, 'lv30', true) : [];
-    const assLv40Parts = assLv40Scene ? extractElfBodySubMeshes(assLv40Scene, 'lv40', true) : [];
-    const assLv50Parts = assLv50Scene ? extractElfBodySubMeshes(assLv50Scene, 'lv50', true) : [];
-    const assAuraParts = assAuraScene ? extractAssassinAuraParts(assAuraScene) : [];
-    const assAuraShadowVfxParts = assAuraScene ? extractAssAuraVfxShadowParts(assAuraScene) : [];
-
-    const bow1Parts = bow1Scene ? extractEquippedBowParts(bow1Scene) : [];
-    const bow10Parts = bow10Scene ? extractEquippedBowParts(bow10Scene) : [];
-    const bow20Parts = bow20Scene ? extractEquippedBowParts(bow20Scene) : [];
-    const bow30Parts = bow30Scene ? extractEquippedBowParts(bow30Scene) : [];
-    const bow40Parts = bow40Scene ? extractEquippedBowParts(bow40Scene) : [];
-    const bow50Parts = bow50Scene ? extractEquippedBowParts(bow50Scene) : [];
-
-    cachedAssets = {
-      hero: heroSub,
-      sets: {
-        lv1: lv1Sub,
-        lv10: lv10Sub,
-        lv20: lv20Sub,
-        lv30: lv30Sub,
-        lv40: lv40Sub,
-        lv50: lv50Sub,
-      },
-      auraBody: auraParts.body ?? Object.values(auraParts)[0] ?? null,
-      wings: {
-        left: wingParts.leftWing ?? null,
-        right: wingParts.rightWing ?? null,
-      },
-      swordAura: extractWeaponSubMesh(swordAuraScene),
-      bowAura: extractWeaponSubMesh(bowAuraScene),
-      equippedSwords: {
-        lv1: extractEquippedSwordParts(sword1Scene),
-        lv10: extractEquippedSwordParts(sword10Scene),
-        lv20: extractEquippedSwordParts(sword20Scene),
-        lv30: extractEquippedSwordParts(sword30Scene),
-        lv40: extractEquippedSwordParts(sword40Scene),
-        lv50: extractEquippedSwordParts(sword50Scene, 'lv50'),
-      },
-      elfHeroParts,
-      elfSets: {
-        lv1: effLv1Parts,
-        lv10: effLv10Parts,
-        lv20: effLv20Parts,
-        lv30: effLv30Parts,
-        lv40: effLv40Parts,
-        lv50: effLv50Parts,
-      },
-      effAuraParts,
-      elfWings: effWingParts,
-      elfBowAuraParts: effBowScene ? extractEquippedCrossbowParts(effBowScene, 1.45) : [],
-      equippedBows: {
-        lv1: bow1Parts,
-        lv10: bow10Parts,
-        lv20: bow20Parts,
-        lv30: bow30Parts,
-        lv40: bow40Parts,
-        lv50: bow50Parts,
-      },
-      equippedBowSpines: {
-        lv1: computeEquippedBowSpinePoints(bow1Parts) ?? undefined,
-        lv10: computeEquippedBowSpinePoints(bow10Parts) ?? undefined,
-        lv20: computeEquippedBowSpinePoints(bow20Parts) ?? undefined,
-        lv30: computeEquippedBowSpinePoints(bow30Parts) ?? undefined,
-        lv40: computeEquippedBowSpinePoints(bow40Parts) ?? undefined,
-        lv50: computeEquippedBowSpinePoints(bow50Parts) ?? undefined,
-      },
-      mageHeroParts,
-      mageSets: {
-        lv1: mageLv1Parts,
-        lv10: mageLv10Parts,
-        lv20: mageLv20Parts,
-        lv30: mageLv30Parts,
-        lv40: mageLv40Parts,
-        lv50: mageLv50Parts,
-      },
-      mageAuraParts: mageAuraExtracted.bodyParts,
-      mageWings: mageAuraExtracted.wings,
-      mageOrbAuraParts: mageOrbScene ? extractEquippedOrbParts(mageOrbScene, 0.28) : [],
-      equippedOrbs: {
-        lv1: orb1Scene ? extractEquippedStaffParts(orb1Scene, 1.58) : [],
-        lv10: orb10Scene ? extractEquippedStaffParts(orb10Scene, 1.62) : [],
-        lv20: orb20Scene ? extractEquippedStaffParts(orb20Scene, 1.65) : [],
-        lv30: orb30Scene ? extractEquippedStaffParts(orb30Scene, 1.68) : [],
-        lv40: orb40Scene ? extractEquippedStaffParts(orb40Scene, 1.70) : [],
-        lv50: orb50Scene ? extractEquippedStaffParts(orb50Scene, 1.72) : [],
-      },
-      assHeroParts,
-      assSets: {
-        lv1: assLv1Parts,
-        lv10: assLv10Parts,
-        lv20: assLv20Parts,
-        lv30: assLv30Parts,
-        lv40: assLv40Parts,
-        lv50: assLv50Parts,
-      },
-      assAuraParts,
-      assAuraShadowVfxParts,
-      assTransformSwordParts: extractAssassinTransformSwordParts(assSwordScene, 0.84),
-      assSkillVfxParts: (() => {
-        const parts = extractNormalizedAssSkillParts(assSkillVfxScene);
-        if (assSkillVfxScene && !cachedAssSkillRawAsset) {
-          cachedAssSkillRawAsset = buildAssSkillRawGltfAsset(
-            assSkillVfxScene,
-            capturedAssSkillAnims,
-            parts,
-          );
-        }
-        return parts;
-      })(),
-      equippedDaggers: {
-        lv1: kit1Scene ? extractEquippedDaggerParts(kit1Scene, 0.52) : [],
-        lv10: kit10Scene ? extractEquippedDaggerParts(kit10Scene, 0.54) : [],
-        lv20: kit20Scene ? extractEquippedDaggerParts(kit20Scene, 0.56) : [],
-        lv30: kit30Scene ? extractEquippedDaggerParts(kit30Scene, 0.58) : [],
-        lv40: kit40Scene ? extractEquippedDaggerParts(kit40Scene, 0.60) : [],
-        lv50: kit50Scene ? extractEquippedDaggerParts(kit50Scene, 0.62) : [],
-      },
-      bowKillSkillParts: extractNormalizedBowKillParts(bowKillScene),
-      swordAuraSkillParts: extractNormalizedSwordAuraParts(swordAuraScene),
-    };
-
-    for (const cb of [...readyListeners]) {
-      readyListeners.delete(cb);
-      cb();
+  if (loadPromise) {
+    await loadPromise;
+    // If extra URLs were added after initial boot, ensure they load too
+    const remaining = targetUrls.filter((u) => !loadedCharUrls.has(u));
+    for (const url of remaining) {
+      await loadCharacterUrlAndExtract(url, onBytes, true);
     }
     return cachedAssets;
-  })().catch((err) => {
+  }
+
+  if (!shouldUseLowMemoryAssetMode()) {
+    void preloadOptionalOrbAuraModel();
+  }
+
+  const total = targetUrls.length;
+  let completed = 0;
+  let cursor = 0;
+  const concurrency = shouldUseLowMemoryAssetMode() ? 1 : 3;
+
+  loadPromise = (async () => {
+    const worker = async () => {
+      while (cursor < targetUrls.length) {
+        const idx = cursor++;
+        const url = targetUrls[idx];
+        await loadCharacterUrlAndExtract(url, onBytes, false);
+        completed += 1;
+        onProgress?.(
+          completed / total,
+          CHAR_URL_LABELS[url] ?? 'กำลังโหลดโมเดลตัวละคร 3D...',
+        );
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, targetUrls.length) }, () => worker()),
+    );
+
+    notifyCharacterGlbReadyListeners();
+    return cachedAssets!;
+  })().finally(() => {
     loadPromise = null;
-    throw err;
   });
 
   return loadPromise;
@@ -5359,6 +5949,14 @@ export function createEquippedBowGlbInstance(tier: ArmorSetTier): {
 
 export function getEquippedBowSpinePoints(tier: ArmorSetTier): THREE.Vector3[] | null {
   return cachedAssets?.equippedBowSpines[tier] ?? null;
+}
+
+export function getEquippedBowStringMeta(tier: ArmorSetTier): EquippedBowStringMeta | null {
+  return cachedAssets?.equippedBowStrings[tier] ?? null;
+}
+
+export function getEquippedOrbTipMeta(tier: ArmorSetTier): EquippedOrbTipMeta | null {
+  return cachedAssets?.equippedOrbTips[tier] ?? null;
 }
 
 export function createElfBowAuraGlbInstance(): {
@@ -5594,7 +6192,13 @@ export async function preloadOptionalOrbAuraModel(): Promise<readonly CachedSubM
       if (buffer) {
         const loader = new GLTFLoader();
         const gltf = await parseGlbArrayBuffer(loader, buffer);
+        if (shouldUseLowMemoryAssetMode()) {
+          capObjectTexturesResolution(gltf.scene, 512, 256);
+        }
         const extracted = extractNormalizedOrbAuraParts(gltf.scene);
+        const retained = new Set<THREE.Texture>();
+        collectSubMeshTextures(extracted, retained);
+        disposeUnusedGltfScene(gltf.scene, retained);
         if (extracted.length > 0) {
           cachedOrbAuraSkillParts = extracted;
           return extracted;
@@ -5705,7 +6309,13 @@ export async function preloadOptionalAssSwordModel(): Promise<readonly CachedSub
       const buffer = await fetchArrayBufferWithProgress('/models/asssword-v1.glb');
       const loader = new GLTFLoader();
       const gltf = await parseGlbArrayBuffer(loader, buffer);
+      if (shouldUseLowMemoryAssetMode()) {
+        capObjectTexturesResolution(gltf.scene, 512, 256);
+      }
       const parts = extractAssassinTransformSwordParts(gltf.scene, 0.84);
+      const retained = new Set<THREE.Texture>();
+      collectSubMeshTextures(parts, retained);
+      disposeUnusedGltfScene(gltf.scene, retained);
       if (parts.length > 0) {
         fallbackAssTransformSwordParts = parts;
         if (cachedAssets) cachedAssets.assTransformSwordParts = parts;
@@ -5742,6 +6352,9 @@ export async function preloadOptionalAssSkillVfxModel(): Promise<readonly Cached
         buffer = await res.arrayBuffer();
       }
       const gltf = await parseGlbArrayBuffer(loader, buffer);
+      if (shouldUseLowMemoryAssetMode()) {
+        capObjectTexturesResolution(gltf.scene, 512, 256);
+      }
       const parts = extractNormalizedAssSkillParts(gltf.scene);
       if (!cachedAssSkillRawAsset) {
         cachedAssSkillRawAsset = buildAssSkillRawGltfAsset(
@@ -5872,7 +6485,12 @@ export async function preloadOptionalAssAuraModel(): Promise<readonly CachedSubM
         buffer = await res.arrayBuffer();
       }
       const gltf = await parseGlbArrayBuffer(loader, buffer);
+      if (shouldUseLowMemoryAssetMode()) {
+        capObjectTexturesResolution(gltf.scene, 512, 256);
+      }
       const shadowParts = extractAssAuraVfxShadowParts(gltf.scene);
+      const retained = new Set<THREE.Texture>();
+      collectSubMeshTextures(shadowParts, retained);
       if (shadowParts.length > 0) {
         fallbackAssAuraShadowVfxParts = shadowParts;
         if (cachedAssets) {
@@ -5880,8 +6498,10 @@ export async function preloadOptionalAssAuraModel(): Promise<readonly CachedSubM
           if (!cachedAssets.assAuraParts || cachedAssets.assAuraParts.length === 0) {
             cachedAssets.assAuraParts = extractAssassinAuraParts(gltf.scene);
           }
+          collectSubMeshTextures(cachedAssets.assAuraParts, retained);
         }
       }
+      disposeUnusedGltfScene(gltf.scene, retained);
       return shadowParts;
     } catch {
       return fallbackAssAuraShadowVfxParts ?? [];
@@ -6144,11 +6764,21 @@ function getActiveBodyArmorTier(
 export interface GlbCharacterVisualsHandle {
   skinnedGroup: THREE.Group;
   syncFromRig: (rig: CharacterRig, showWings: boolean, characterClass?: CharacterClass) => void;
+  syncMissingMeshes: () => boolean;
   applyVisibility: (
     armorEquipped: boolean,
     equippedGear: EquippedGearMap,
     transformed: boolean,
     characterClass?: CharacterClass,
+  ) => void;
+  updateArmorUpgradeVisuals: (
+    armorEquipped: boolean,
+    equippedGear: EquippedGearMap,
+    armorUpgradeLevel: number,
+    transformed: boolean,
+    time: number,
+    characterClass?: CharacterClass,
+    outAccentColor?: THREE.Color,
   ) => void;
   getActiveGripSockets: (
     armorEquipped: boolean,
@@ -6314,57 +6944,157 @@ export function createGlbCharacterVisuals(
     return out;
   };
 
-  const heroMesh = makeSkinnedSlot(cachedAssets.hero);
+  const armorUpgradeUniforms = {
+    uUpgTime: { value: 0 },
+    uUpgLevel: { value: 0 },
+    uUpgColor: { value: new THREE.Color(0x93c5fd) },
+  };
+
+  interface ArmorTrackedMat {
+    mat: THREE.MeshStandardMaterial;
+    baseMetalness: number;
+    baseRoughness: number;
+    baseEnvMapIntensity: number;
+  }
+  const trackedArmorMats: ArmorTrackedMat[] = [];
+
+  const cloneArmorUpgradeMaterial = (sub: CachedSubMesh): THREE.MeshStandardMaterial => {
+    const m = sub.material.clone();
+    const baseMetalness = m.metalness;
+    const baseRoughness = m.roughness;
+    const baseEnvMapIntensity = m.envMapIntensity;
+    m.customProgramCacheKey = () => 'armor-upgrade-pbr-v1';
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uUpgTime = armorUpgradeUniforms.uUpgTime;
+      shader.uniforms.uUpgLevel = armorUpgradeUniforms.uUpgLevel;
+      shader.uniforms.uUpgColor = armorUpgradeUniforms.uUpgColor;
+
+      shader.vertexShader =
+        `varying vec3 vArmorUpgPos;\nvarying vec3 vArmorUpgNorm;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+           vArmorUpgPos = position;
+           vArmorUpgNorm = objectNormal;`,
+        );
+
+      shader.fragmentShader =
+        `uniform float uUpgTime;\nuniform float uUpgLevel;\nuniform vec3 uUpgColor;\nvarying vec3 vArmorUpgPos;\nvarying vec3 vArmorUpgNorm;\n` +
+        shader.fragmentShader
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+             if (uUpgLevel >= 0.5 && uUpgLevel < 5.5) {
+               diffuseColor.rgb *= 0.90;
+             }`,
+          )
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+             if (uUpgLevel >= 5.5) {
+               vec3 upgN = dot(vArmorUpgNorm, vArmorUpgNorm) > 1e-5 ? normalize(vArmorUpgNorm) : vec3(0.0, 1.0, 0.0);
+               vec3 upgV = normalize(vViewPosition);
+               float ndv = clamp(abs(dot(normalize(vNormal), upgV)), 0.0, 1.0);
+               float fres = pow(1.0 - ndv, 2.35);
+
+               if (uUpgLevel < 6.5) {
+                 // +6: clean glossy contour polish without concealing textures
+                 totalEmissiveRadiance += vec3(0.055, 0.06, 0.07) * fres;
+               } else {
+                 // +7..+15: glossy + sparkling crystalline micro-glints on the armor surface
+                 vec3 cell = floor(vArmorUpgPos * 24.0 + upgN * 1.4);
+                 float h1 = fract(sin(dot(cell, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+                 float h2 = fract(sin(dot(cell + 7.3, vec3(269.5, 183.3, 246.1))) * 28461.3719);
+                 vec3 f = fract(vArmorUpgPos * 24.0 + upgN * 1.4) - 0.5;
+                 float dotSpot = smoothstep(0.42, 0.06, length(f));
+                 float slowTwinkle = pow(max(0.0, sin(uUpgTime * 1.55 + h1 * 6.28318)), 7.0);
+                 float glintMask = step(0.845, h2) * dotSpot * slowTwinkle;
+
+                 float waveBand = pow(0.5 + 0.5 * sin(vArmorUpgPos.y * 5.2 - uUpgTime * 1.35 + vArmorUpgPos.x * 2.8), 6.0);
+                 vec3 sparkTint = mix(vec3(1.0), clamp(uUpgColor, vec3(0.15), vec3(1.0)), 0.36);
+                 float plus15Boost = uUpgLevel >= 14.5 ? 1.18 : 1.0;
+
+                 totalEmissiveRadiance += sparkTint * (glintMask * 0.48 + waveBand * fres * 0.14 + fres * 0.05) * plus15Boost;
+                 if (uUpgLevel >= 14.5) {
+                   float slowBreath = 0.45 + 0.55 * (0.5 + 0.5 * sin(uUpgTime * 1.35));
+                   float rimEdge = pow(1.0 - ndv, 3.2) * slowBreath;
+                   totalEmissiveRadiance += clamp(uUpgColor, vec3(0.12), vec3(1.0)) * rimEdge * 0.24;
+                 }
+               }
+             }`,
+          );
+    };
+    perInstanceMaterials.push(m);
+    trackedArmorMats.push({ mat: m, baseMetalness, baseRoughness, baseEnvMapIntensity });
+    return m;
+  };
+
+  const makeArmorSkinnedSlot = (sub: CachedSubMesh | null): THREE.SkinnedMesh | null => {
+    if (!sub) return null;
+    return makeSkinnedSlot(sub, cloneArmorUpgradeMaterial(sub));
+  };
+
+  const makeArmorSkinnedSlotGroup = (parts: CachedSubMesh[]): THREE.SkinnedMesh[] => {
+    const out: THREE.SkinnedMesh[] = [];
+    for (const part of parts) {
+      const sm = makeSkinnedSlot(part, cloneArmorUpgradeMaterial(part));
+      if (sm) out.push(sm);
+    }
+    return out;
+  };
+
+  let heroMesh = makeSkinnedSlot(cachedAssets.hero);
   const setMeshes: Record<ArmorSetTier, THREE.SkinnedMesh | null> = {
-    lv1: makeSkinnedSlot(cachedAssets.sets.lv1),
-    lv10: makeSkinnedSlot(cachedAssets.sets.lv10),
-    lv20: makeSkinnedSlot(cachedAssets.sets.lv20),
-    lv30: makeSkinnedSlot(cachedAssets.sets.lv30),
-    lv40: makeSkinnedSlot(cachedAssets.sets.lv40),
-    lv50: makeSkinnedSlot(cachedAssets.sets.lv50),
+    lv1: makeArmorSkinnedSlot(cachedAssets.sets.lv1),
+    lv10: makeArmorSkinnedSlot(cachedAssets.sets.lv10),
+    lv20: makeArmorSkinnedSlot(cachedAssets.sets.lv20),
+    lv30: makeArmorSkinnedSlot(cachedAssets.sets.lv30),
+    lv40: makeArmorSkinnedSlot(cachedAssets.sets.lv40),
+    lv50: makeArmorSkinnedSlot(cachedAssets.sets.lv50),
   };
 
   const elfHeroMeshes = makeSkinnedSlotGroup(cachedAssets.elfHeroParts);
   const elfSetMeshes: Record<ArmorSetTier, THREE.SkinnedMesh[]> = {
-    lv1: makeSkinnedSlotGroup(cachedAssets.elfSets.lv1),
-    lv10: makeSkinnedSlotGroup(cachedAssets.elfSets.lv10),
-    lv20: makeSkinnedSlotGroup(cachedAssets.elfSets.lv20),
-    lv30: makeSkinnedSlotGroup(cachedAssets.elfSets.lv30),
-    lv40: makeSkinnedSlotGroup(cachedAssets.elfSets.lv40),
-    lv50: makeSkinnedSlotGroup(cachedAssets.elfSets.lv50),
+    lv1: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv1),
+    lv10: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv10),
+    lv20: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv20),
+    lv30: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv30),
+    lv40: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv40),
+    lv50: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv50),
   };
 
-  let auraMat: THREE.MeshStandardMaterial | undefined;
-  if (cachedAssets.auraBody) {
-    auraMat = cachedAssets.auraBody.material.clone();
+  const makeAuraBodyMesh = (): THREE.SkinnedMesh | null => {
+    if (!cachedAssets?.auraBody) return null;
+    const auraMat = cachedAssets.auraBody.material.clone();
     auraMat.color.setHex(0xffffff);
     auraMat.emissive.setHex(0x000000);
     auraMat.emissiveIntensity = 0;
     perInstanceMaterials.push(auraMat);
-  }
-  const auraMesh = makeSkinnedSlot(cachedAssets.auraBody, auraMat);
+    return makeSkinnedSlot(cachedAssets.auraBody, auraMat);
+  };
+  let auraMesh = makeAuraBodyMesh();
 
   const elfAuraMeshes = makeSkinnedSlotGroup(cachedAssets.effAuraParts, true);
 
   const mageHeroMeshes = makeSkinnedSlotGroup(cachedAssets.mageHeroParts);
   const mageSetMeshes: Record<ArmorSetTier, THREE.SkinnedMesh[]> = {
-    lv1: makeSkinnedSlotGroup(cachedAssets.mageSets.lv1),
-    lv10: makeSkinnedSlotGroup(cachedAssets.mageSets.lv10),
-    lv20: makeSkinnedSlotGroup(cachedAssets.mageSets.lv20),
-    lv30: makeSkinnedSlotGroup(cachedAssets.mageSets.lv30),
-    lv40: makeSkinnedSlotGroup(cachedAssets.mageSets.lv40),
-    lv50: makeSkinnedSlotGroup(cachedAssets.mageSets.lv50),
+    lv1: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv1),
+    lv10: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv10),
+    lv20: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv20),
+    lv30: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv30),
+    lv40: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv40),
+    lv50: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv50),
   };
   const mageAuraMeshes = makeSkinnedSlotGroup(cachedAssets.mageAuraParts, true);
 
   const assHeroMeshes = makeSkinnedSlotGroup(cachedAssets.assHeroParts);
   const assSetMeshes: Record<ArmorSetTier, THREE.SkinnedMesh[]> = {
-    lv1: makeSkinnedSlotGroup(cachedAssets.assSets.lv1),
-    lv10: makeSkinnedSlotGroup(cachedAssets.assSets.lv10),
-    lv20: makeSkinnedSlotGroup(cachedAssets.assSets.lv20),
-    lv30: makeSkinnedSlotGroup(cachedAssets.assSets.lv30),
-    lv40: makeSkinnedSlotGroup(cachedAssets.assSets.lv40),
-    lv50: makeSkinnedSlotGroup(cachedAssets.assSets.lv50),
+    lv1: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv1),
+    lv10: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv10),
+    lv20: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv20),
+    lv30: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv30),
+    lv40: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv40),
+    lv50: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv50),
   };
   const assAuraMeshes = makeSkinnedSlotGroup(cachedAssets.assAuraParts, true);
 
@@ -6396,7 +7126,7 @@ export function createGlbCharacterVisuals(
   const leftWingBindMatrix = new THREE.Matrix4().makeTranslation(-WING_MOUNT_X, wingWorldY, WING_MOUNT_Z);
   const rightWingBindMatrix = new THREE.Matrix4().makeTranslation(WING_MOUNT_X, wingWorldY, WING_MOUNT_Z);
 
-  const leftWingMesh = cachedAssets.wings.left
+  let leftWingMesh = cachedAssets.wings.left
     ? makeSkinnedSlot(
         cachedAssets.wings.left,
         makeWingMaterial(cachedAssets.wings.left),
@@ -6404,7 +7134,7 @@ export function createGlbCharacterVisuals(
         false,
       )
     : null;
-  const rightWingMesh = cachedAssets.wings.right
+  let rightWingMesh = cachedAssets.wings.right
     ? makeSkinnedSlot(
         cachedAssets.wings.right,
         makeWingMaterial(cachedAssets.wings.right),
@@ -6425,7 +7155,7 @@ export function createGlbCharacterVisuals(
     ELF_WING_MOUNT_Z,
   );
 
-  const elfLeftWingMesh = cachedAssets.elfWings.left
+  let elfLeftWingMesh = cachedAssets.elfWings.left
     ? makeSkinnedSlot(
         cachedAssets.elfWings.left,
         makeWingMaterial(cachedAssets.elfWings.left),
@@ -6433,7 +7163,7 @@ export function createGlbCharacterVisuals(
         false,
       )
     : null;
-  const elfRightWingMesh = cachedAssets.elfWings.right
+  let elfRightWingMesh = cachedAssets.elfWings.right
     ? makeSkinnedSlot(
         cachedAssets.elfWings.right,
         makeWingMaterial(cachedAssets.elfWings.right),
@@ -6442,7 +7172,7 @@ export function createGlbCharacterVisuals(
       )
     : null;
 
-  const mageLeftWingMesh = cachedAssets.mageWings.left
+  let mageLeftWingMesh = cachedAssets.mageWings.left
     ? makeSkinnedSlot(
         cachedAssets.mageWings.left,
         makeWingMaterial(cachedAssets.mageWings.left),
@@ -6450,7 +7180,7 @@ export function createGlbCharacterVisuals(
         false,
       )
     : null;
-  const mageRightWingMesh = cachedAssets.mageWings.right
+  let mageRightWingMesh = cachedAssets.mageWings.right
     ? makeSkinnedSlot(
         cachedAssets.mageWings.right,
         makeWingMaterial(cachedAssets.mageWings.right),
@@ -6458,6 +7188,117 @@ export function createGlbCharacterVisuals(
         false,
       )
     : null;
+
+  const syncMissingMeshes = (): boolean => {
+    if (!cachedAssets) return false;
+    let added = false;
+
+    if (!heroMesh && cachedAssets.hero) {
+      heroMesh = makeSkinnedSlot(cachedAssets.hero);
+      if (heroMesh) added = true;
+    }
+    for (const tier of ARMOR_SET_ORDER) {
+      if (!setMeshes[tier] && cachedAssets.sets[tier]) {
+        setMeshes[tier] = makeArmorSkinnedSlot(cachedAssets.sets[tier]);
+        if (setMeshes[tier]) added = true;
+      }
+      if (elfSetMeshes[tier].length === 0 && cachedAssets.elfSets[tier].length > 0) {
+        elfSetMeshes[tier].push(...makeArmorSkinnedSlotGroup(cachedAssets.elfSets[tier]));
+        added = true;
+      }
+      if (mageSetMeshes[tier].length === 0 && cachedAssets.mageSets[tier].length > 0) {
+        mageSetMeshes[tier].push(...makeArmorSkinnedSlotGroup(cachedAssets.mageSets[tier]));
+        added = true;
+      }
+      if (assSetMeshes[tier].length === 0 && cachedAssets.assSets[tier].length > 0) {
+        assSetMeshes[tier].push(...makeArmorSkinnedSlotGroup(cachedAssets.assSets[tier]));
+        added = true;
+      }
+    }
+    if (elfHeroMeshes.length === 0 && cachedAssets.elfHeroParts.length > 0) {
+      elfHeroMeshes.push(...makeSkinnedSlotGroup(cachedAssets.elfHeroParts));
+      added = true;
+    }
+    if (mageHeroMeshes.length === 0 && cachedAssets.mageHeroParts.length > 0) {
+      mageHeroMeshes.push(...makeSkinnedSlotGroup(cachedAssets.mageHeroParts));
+      added = true;
+    }
+    if (assHeroMeshes.length === 0 && cachedAssets.assHeroParts.length > 0) {
+      assHeroMeshes.push(...makeSkinnedSlotGroup(cachedAssets.assHeroParts));
+      added = true;
+    }
+    if (!auraMesh && cachedAssets.auraBody) {
+      auraMesh = makeAuraBodyMesh();
+      if (auraMesh) added = true;
+    }
+    if (elfAuraMeshes.length === 0 && cachedAssets.effAuraParts.length > 0) {
+      elfAuraMeshes.push(...makeSkinnedSlotGroup(cachedAssets.effAuraParts, true));
+      added = true;
+    }
+    if (mageAuraMeshes.length === 0 && cachedAssets.mageAuraParts.length > 0) {
+      mageAuraMeshes.push(...makeSkinnedSlotGroup(cachedAssets.mageAuraParts, true));
+      added = true;
+    }
+    if (assAuraMeshes.length === 0 && cachedAssets.assAuraParts.length > 0) {
+      assAuraMeshes.push(...makeSkinnedSlotGroup(cachedAssets.assAuraParts, true));
+      added = true;
+    }
+    if (!leftWingMesh && cachedAssets.wings.left) {
+      leftWingMesh = makeSkinnedSlot(
+        cachedAssets.wings.left,
+        makeWingMaterial(cachedAssets.wings.left),
+        leftWingBindMatrix,
+        false,
+      );
+      if (leftWingMesh) added = true;
+    }
+    if (!rightWingMesh && cachedAssets.wings.right) {
+      rightWingMesh = makeSkinnedSlot(
+        cachedAssets.wings.right,
+        makeWingMaterial(cachedAssets.wings.right),
+        rightWingBindMatrix,
+        false,
+      );
+      if (rightWingMesh) added = true;
+    }
+    if (!elfLeftWingMesh && cachedAssets.elfWings.left) {
+      elfLeftWingMesh = makeSkinnedSlot(
+        cachedAssets.elfWings.left,
+        makeWingMaterial(cachedAssets.elfWings.left),
+        elfLeftWingBindMatrix,
+        false,
+      );
+      if (elfLeftWingMesh) added = true;
+    }
+    if (!elfRightWingMesh && cachedAssets.elfWings.right) {
+      elfRightWingMesh = makeSkinnedSlot(
+        cachedAssets.elfWings.right,
+        makeWingMaterial(cachedAssets.elfWings.right),
+        elfRightWingBindMatrix,
+        false,
+      );
+      if (elfRightWingMesh) added = true;
+    }
+    if (!mageLeftWingMesh && cachedAssets.mageWings.left) {
+      mageLeftWingMesh = makeSkinnedSlot(
+        cachedAssets.mageWings.left,
+        makeWingMaterial(cachedAssets.mageWings.left),
+        elfLeftWingBindMatrix,
+        false,
+      );
+      if (mageLeftWingMesh) added = true;
+    }
+    if (!mageRightWingMesh && cachedAssets.mageWings.right) {
+      mageRightWingMesh = makeSkinnedSlot(
+        cachedAssets.mageWings.right,
+        makeWingMaterial(cachedAssets.mageWings.right),
+        elfRightWingBindMatrix,
+        false,
+      );
+      if (mageRightWingMesh) added = true;
+    }
+    return added;
+  };
 
   const identityQuat = new THREE.Quaternion();
   const capeCounterQuat = new THREE.Quaternion();
@@ -6708,6 +7549,61 @@ export function createGlbCharacterVisuals(
     };
   };
 
+  const updateArmorUpgradeVisuals = (
+    armorEquipped: boolean,
+    equippedGear: EquippedGearMap,
+    armorUpgradeLevel: number,
+    transformed: boolean,
+    time: number,
+    characterClass: CharacterClass = 'knight',
+    outAccentColor?: THREE.Color,
+  ) => {
+    const activeTier = getActiveBodyArmorTier(armorEquipped, equippedGear) ?? 'lv1';
+    const accent = cachedAssets?.armorAccentColors[characterClass]?.[activeTier];
+    if (accent) {
+      armorUpgradeUniforms.uUpgColor.value.copy(accent);
+      outAccentColor?.copy(accent);
+    } else if (outAccentColor) {
+      outAccentColor.setHex(ARMOR_CLASS_TIER_FALLBACK_HEX[characterClass][activeTier]);
+      armorUpgradeUniforms.uUpgColor.value.copy(outAccentColor);
+    }
+
+    // Never alter transformed mode body/armor visuals or shaders
+    if (transformed || !armorEquipped) {
+      armorUpgradeUniforms.uUpgLevel.value = 0;
+      armorUpgradeUniforms.uUpgTime.value = time;
+      return;
+    }
+
+    const lv = Math.max(0, Math.min(15, Math.floor(armorUpgradeLevel || 0)));
+    armorUpgradeUniforms.uUpgLevel.value = lv;
+    armorUpgradeUniforms.uUpgTime.value = time;
+
+    for (let i = 0; i < trackedArmorMats.length; i++) {
+      const entry = trackedArmorMats[i];
+      if (lv >= 1 && lv <= 5) {
+        // +1 to +5: dull matte surface, no shine
+        entry.mat.metalness = 0.05;
+        entry.mat.roughness = 0.88;
+        entry.mat.envMapIntensity = 0.42;
+      } else if (lv === 6) {
+        // +6: crisp glossy polish following the armor surface
+        entry.mat.metalness = Math.max(entry.baseMetalness, 0.72);
+        entry.mat.roughness = 0.22;
+        entry.mat.envMapIntensity = 1.66;
+      } else if (lv >= 7) {
+        // +7..+15: lustrous mirror-gloss sheen + crystalline sparkle glints
+        entry.mat.metalness = Math.max(entry.baseMetalness, lv >= 15 ? 0.82 : 0.78);
+        entry.mat.roughness = lv >= 15 ? 0.14 : 0.17;
+        entry.mat.envMapIntensity = lv >= 15 ? 1.92 : lv >= 13 ? 1.82 : 1.74;
+      } else {
+        entry.mat.metalness = entry.baseMetalness;
+        entry.mat.roughness = entry.baseRoughness;
+        entry.mat.envMapIntensity = entry.baseEnvMapIntensity;
+      }
+    }
+  };
+
   const dispose = () => {
     skeleton.dispose();
     for (const m of perInstanceMaterials) m.dispose();
@@ -6717,9 +7613,470 @@ export function createGlbCharacterVisuals(
   return {
     skinnedGroup,
     syncFromRig,
+    syncMissingMeshes,
     applyVisibility,
+    updateArmorUpgradeVisuals,
     getActiveGripSockets,
     getAssTransformWristSockets,
     dispose,
   };
 }
+
+export interface AuraKnightBossPoseInput {
+  dt: number;
+  animTime: number;
+  gaitPhase: number;
+  walkAmp: number;
+  state: 'patrol' | 'chase' | 'windup' | 'attack' | 'hitstun' | 'dead';
+  stateTimer: number;
+  windupDur: number;
+  attackDur: number;
+  activeSkill: string;
+  swingSide: 1 | -1;
+  hitRecoil: number;
+}
+
+export interface AuraKnightBossGlbHandle {
+  root: THREE.Group;
+  meshes: THREE.Mesh[];
+  materials: THREE.MeshStandardMaterial[];
+  swordRoots: THREE.Group[];
+  hoverOffsetY: number;
+  updatePose: (input: AuraKnightBossPoseInput) => void;
+  dispose: () => void;
+}
+
+/**
+ * Instantiates the Wingless Aura Knight God Boss (`aura-v1.glb` WITHOUT wings)
+ * wielding dual `swordaura.glb` blades across BOTH hands on the full 26-bone skeleton.
+ */
+export function createAuraKnightBossGlbInstance(
+  targetHeight: number,
+  trackDisposable?: <T extends { dispose: () => void }>(item: T) => T,
+): AuraKnightBossGlbHandle | null {
+  if (!cachedAssets?.auraBody) return null;
+
+  const track = <T extends { dispose: () => void }>(item: T): T =>
+    trackDisposable ? trackDisposable(item) : item;
+
+  const root = new THREE.Group();
+  root.name = 'SummitAuraKnightBossGlb';
+  // Canonical auraBody standing height is ~1.98m; compute uniformScale now, but apply to root ONLY AFTER binding skeleton at unit scale!
+  const uniformScale = targetHeight / 1.98;
+
+  const rigRoot = new THREE.Group();
+  rigRoot.name = 'SummitAuraKnightBossRigRoot';
+  root.add(rigRoot);
+
+  const bones: THREE.Bone[] = Array.from({ length: 26 }, () => new THREE.Bone());
+  bones[BONE_PELVIS].position.set(0, 0.94, 0);
+  bones[BONE_WAIST].position.set(0, 0.14, 0);
+  bones[BONE_CHEST].position.set(0, 0.2, 0);
+  bones[BONE_NECK].position.set(0, 0.305, 0.005);
+  bones[BONE_HEAD].position.set(0, 0.092, 0.01);
+  bones[BONE_L_SHOULDER].position.set(-0.24, 0.18, -0.01);
+  bones[BONE_L_ELBOW].position.set(0, -0.265, 0);
+  bones[BONE_L_WRIST].position.set(0, -0.35, 0.025);
+  bones[BONE_R_SHOULDER].position.set(0.24, 0.18, -0.01);
+  bones[BONE_R_ELBOW].position.set(0, -0.265, 0);
+  bones[BONE_R_WRIST].position.set(0, -0.35, 0.025);
+  bones[BONE_L_HIP].position.set(-0.104, -0.02, 0);
+  bones[BONE_L_KNEE].position.set(0, -0.46, 0);
+  bones[BONE_L_ANKLE].position.set(0, -0.4, 0);
+  bones[BONE_R_HIP].position.set(0.104, -0.02, 0);
+  bones[BONE_R_KNEE].position.set(0, -0.46, 0);
+  bones[BONE_R_ANKLE].position.set(0, -0.4, 0);
+  bones[BONE_L_WING_ROOT].position.set(-WING_MOUNT_X, WING_MOUNT_Y_CHEST, WING_MOUNT_Z);
+  bones[BONE_L_WING_MID].position.set(-WING_MID_DX, WING_MID_DY, WING_MID_DZ);
+  bones[BONE_L_WING_TIP].position.set(-WING_TIP_DX, WING_TIP_DY, 0);
+  bones[BONE_R_WING_ROOT].position.set(WING_MOUNT_X, WING_MOUNT_Y_CHEST, WING_MOUNT_Z);
+  bones[BONE_R_WING_MID].position.set(WING_MID_DX, WING_MID_DY, WING_MID_DZ);
+  bones[BONE_R_WING_TIP].position.set(WING_TIP_DX, WING_TIP_DY, 0);
+  bones[BONE_CAPE_UPPER].position.set(0, 0.272, -0.184);
+  bones[BONE_CAPE_MID].position.set(0, -0.34, -0.01);
+  bones[BONE_CAPE_LOWER].position.set(0, -0.36, 0);
+
+  rigRoot.add(bones[BONE_PELVIS]);
+  bones[BONE_PELVIS].add(bones[BONE_WAIST]);
+  bones[BONE_WAIST].add(bones[BONE_CHEST]);
+  bones[BONE_CHEST].add(bones[BONE_NECK]);
+  bones[BONE_NECK].add(bones[BONE_HEAD]);
+  bones[BONE_CHEST].add(bones[BONE_L_SHOULDER]);
+  bones[BONE_L_SHOULDER].add(bones[BONE_L_ELBOW]);
+  bones[BONE_L_ELBOW].add(bones[BONE_L_WRIST]);
+  bones[BONE_CHEST].add(bones[BONE_R_SHOULDER]);
+  bones[BONE_R_SHOULDER].add(bones[BONE_R_ELBOW]);
+  bones[BONE_R_ELBOW].add(bones[BONE_R_WRIST]);
+  bones[BONE_PELVIS].add(bones[BONE_L_HIP]);
+  bones[BONE_L_HIP].add(bones[BONE_L_KNEE]);
+  bones[BONE_L_KNEE].add(bones[BONE_L_ANKLE]);
+  bones[BONE_PELVIS].add(bones[BONE_R_HIP]);
+  bones[BONE_R_HIP].add(bones[BONE_R_KNEE]);
+  bones[BONE_R_KNEE].add(bones[BONE_R_ANKLE]);
+  bones[BONE_CHEST].add(bones[BONE_L_WING_ROOT]);
+  bones[BONE_L_WING_ROOT].add(bones[BONE_L_WING_MID]);
+  bones[BONE_L_WING_MID].add(bones[BONE_L_WING_TIP]);
+  bones[BONE_CHEST].add(bones[BONE_R_WING_ROOT]);
+  bones[BONE_R_WING_ROOT].add(bones[BONE_R_WING_MID]);
+  bones[BONE_R_WING_MID].add(bones[BONE_R_WING_TIP]);
+  bones[BONE_CHEST].add(bones[BONE_CAPE_UPPER]);
+  bones[BONE_CAPE_UPPER].add(bones[BONE_CAPE_MID]);
+  bones[BONE_CAPE_MID].add(bones[BONE_CAPE_LOWER]);
+
+  // Compute rest-pose boneInverses strictly at unit scale (1,1,1) to prevent skinning collapse & stretching
+  rigRoot.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton(bones);
+  skeleton.calculateInverses();
+
+  const materials: THREE.MeshStandardMaterial[] = [];
+  const meshes: THREE.Mesh[] = [];
+  const swordRoots: THREE.Group[] = [];
+
+  const auraShaderTime = { value: 0 };
+  const armorMat = track(cachedAssets.auraBody.material.clone());
+  armorMat.color.setHex(0xbbe6ff);
+  armorMat.roughness = 0.22;
+  armorMat.metalness = 0.44;
+  armorMat.emissive.setHex(0x0b4a7a);
+  armorMat.emissiveIntensity = 0.34;
+  armorMat.customProgramCacheKey = () => 'summit_aura_knight_boss_armor_v1';
+  armorMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uBossAuraTime = auraShaderTime;
+    shader.fragmentShader =
+      `uniform float uBossAuraTime;\n` +
+      shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          vec3 _bn = normalize(vNormal);
+          vec3 _bv = normalize(vViewPosition);
+          float _bRim = pow(clamp(1.0 - max(dot(_bn, _bv), 0.0), 0.0, 1.0), 2.1);
+          float _bPulse = 0.78 + 0.22 * sin(uBossAuraTime * 4.2 + vViewPosition.y * 2.5);
+          vec3 _demonIceRim = mix(vec3(0.08, 0.45, 0.96), vec3(0.55, 0.92, 1.00), _bRim);
+          vec3 _spiritTint = mix(_demonIceRim, vec3(0.45, 0.32, 0.95), 0.32);
+          totalEmissiveRadiance += _spiritTint * (_bRim * 0.95 * _bPulse + 0.08);
+        }`,
+      );
+  };
+  materials.push(armorMat);
+
+  const bodyMesh = new THREE.SkinnedMesh(cachedAssets.auraBody.geometry, armorMat);
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = false;
+  bodyMesh.frustumCulled = false;
+  bodyMesh.bindMode = THREE.AttachedBindMode;
+  bodyMesh.bind(skeleton, new THREE.Matrix4());
+  rigRoot.add(bodyMesh);
+  meshes.push(bodyMesh);
+
+  // Apply uniform boss scale AFTER skeleton binding so SkinnedMesh & dual swords scale together seamlessly
+  root.scale.setScalar(uniformScale);
+  root.updateMatrixWorld(true);
+
+  // Mount dual `swordaura.glb` blades onto BOTH left and right wrists (zero wings!)
+  const sockets = cachedAssets.auraBody.handSockets ?? DEFAULT_HAND_GRIP_SOCKETS;
+  const attachBossHandSword = (wristBone: THREE.Bone, socketPos: readonly [number, number, number], isLeft: boolean) => {
+    const mount = new THREE.Group();
+    mount.position.set(socketPos[0], socketPos[1], socketPos[2]);
+    mount.rotation.set(Math.PI * 0.695, 0, isLeft ? 0.05 : -0.05);
+    mount.scale.setScalar(0.95);
+    wristBone.add(mount);
+    const swordGlb = createSwordAuraGlbInstance();
+    if (swordGlb) {
+      swordGlb.root.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          m.frustumCulled = false;
+          meshes.push(m);
+          const sm = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
+          if (sm) {
+            sm.color.setHex(0xd4f4ff);
+            sm.emissive.setHex(0x1d8cf8);
+            sm.emissiveIntensity = 0.85;
+            materials.push(sm);
+          }
+        }
+      });
+      mount.add(swordGlb.root);
+      swordRoots.push(swordGlb.root);
+    }
+    return swordGlb;
+  };
+  const rightSwordInst = attachBossHandSword(bones[BONE_R_WRIST], sockets.right, false);
+  const leftSwordInst = attachBossHandSword(bones[BONE_L_WRIST], sockets.left, true);
+
+  // Helper smoothing angles (euler targets per bone)
+  const boneCur = Array.from({ length: 26 }, () => new THREE.Vector3(0, 0, 0));
+  const boneTarget = Array.from({ length: 26 }, () => new THREE.Vector3(0, 0, 0));
+  let curPelvisY = 0.94;
+  let curPelvisZ = 0;
+
+  const setT = (idx: number, rx: number, ry: number, rz: number) => {
+    boneTarget[idx].set(rx, ry, rz);
+  };
+
+  const handle: AuraKnightBossGlbHandle = {
+    root,
+    meshes,
+    materials,
+    swordRoots,
+    hoverOffsetY: 0,
+    updatePose: (input: AuraKnightBossPoseInput) => {
+      const { dt, animTime, gaitPhase, walkAmp, state, stateTimer, windupDur, attackDur, activeSkill, swingSide, hitRecoil } = input;
+      auraShaderTime.value = animTime;
+      for (let i = 0; i < 26; i++) boneTarget[i].set(0, 0, 0);
+
+      let targetPelvisY = 0.94;
+      let targetPelvisZ = 0;
+
+      const idleAmt = Math.max(0, 1 - walkAmp);
+      const breath = Math.sin(animTime * 2.1);
+      const sway = Math.sin(animTime * 1.05);
+
+      if (state === 'dead') {
+        targetPelvisY = 0.50;
+        setT(BONE_PELVIS, 0.45, 0, 0);
+        setT(BONE_WAIST, 0.25, 0, 0);
+        setT(BONE_CHEST, 0.28, 0, 0);
+        setT(BONE_HEAD, 0.35, 0, 0);
+        setT(BONE_L_HIP, -0.75, 0, -0.14);
+        setT(BONE_L_KNEE, 1.45, 0, 0);
+        setT(BONE_R_HIP, -0.68, 0, 0.14);
+        setT(BONE_R_KNEE, 1.38, 0, 0);
+        setT(BONE_L_SHOULDER, 0.32, 0, -0.42);
+        setT(BONE_R_SHOULDER, 0.32, 0, 0.42);
+        handle.hoverOffsetY = THREE.MathUtils.damp(handle.hoverOffsetY, 0, 12, dt);
+      } else if (state === 'windup' || state === 'attack') {
+        const isWindup = state === 'windup';
+        const dur = Math.max(0.08, isWindup ? windupDur : attackDur);
+        const p = THREE.MathUtils.clamp(stateTimer / dur, 0, 1);
+
+        if (activeSkill === 'summit_jump_plunge') {
+          // Beat 1: Deep crouch -> leap high -> plunge both swordaura blades straight into ground!
+          if (isWindup) {
+            const leapT = smoothstep(0.18, 0.88, p);
+            const crouchT = Math.sin(Math.min(1, p / 0.28) * Math.PI) * (p < 0.28 ? 1 : 0);
+            handle.hoverOffsetY = leapT * 5.6;
+            targetPelvisY = 0.94 - crouchT * 0.18 + leapT * 0.04;
+            setT(BONE_PELVIS, 0.18 * leapT + 0.16 * crouchT, 0, 0);
+            setT(BONE_WAIST, -0.14 * leapT + 0.18 * crouchT, 0, 0);
+            setT(BONE_CHEST, -0.22 * leapT + 0.15 * crouchT, 0, 0);
+            setT(BONE_NECK, 0.18 * leapT, 0, 0);
+            // Legs crouch -> tuck athletically in mid-air
+            setT(BONE_L_HIP, -0.58 * leapT - 0.55 * crouchT, 0, -0.12);
+            setT(BONE_L_KNEE, 0.95 * leapT + 1.05 * crouchT, 0, 0);
+            setT(BONE_R_HIP, -0.44 * leapT - 0.48 * crouchT, 0, 0.12);
+            setT(BONE_R_KNEE, 0.82 * leapT + 0.98 * crouchT, 0, 0);
+            // Raise arms up & angle wrists so BOTH blades aim downward ready to impale!
+            setT(BONE_L_SHOULDER, -1.95 * leapT, -0.18 * leapT, -0.32 * leapT);
+            setT(BONE_L_ELBOW, -0.68 * leapT, 0, 0);
+            setT(BONE_L_WRIST, 0.55 * leapT, 0, 0);
+            setT(BONE_R_SHOULDER, -1.95 * leapT, 0.18 * leapT, 0.32 * leapT);
+            setT(BONE_R_ELBOW, -0.68 * leapT, 0, 0);
+            setT(BONE_R_WRIST, 0.55 * leapT, 0, 0);
+          } else {
+            // Plunge slam down onto the earth!
+            const dropFrac = Math.min(1, p / 0.24);
+            const dropEase = dropFrac * dropFrac;
+            const settle = smoothstep(0.24, 0.95, p);
+            handle.hoverOffsetY = (1 - dropEase) * 5.6;
+            targetPelvisY = 0.94 - (dropEase * 0.28) * (1 - settle * 0.65);
+            targetPelvisZ = 0.14 * (1 - settle * 0.5);
+            const slamHold = Math.sin(Math.min(1, p / 0.55) * Math.PI * 0.5) * (1 - settle * 0.45);
+            setT(BONE_WAIST, 0.36 * slamHold, 0, 0);
+            setT(BONE_CHEST, 0.32 * slamHold, 0, 0);
+            setT(BONE_NECK, -0.28 * slamHold, 0, 0);
+            setT(BONE_L_HIP, -0.78 * slamHold, 0, -0.18);
+            setT(BONE_L_KNEE, 1.25 * slamHold, 0, 0);
+            setT(BONE_R_HIP, 0.38 * slamHold, 0, 0.14);
+            setT(BONE_R_KNEE, 0.55 * slamHold, 0, 0);
+            // Both swords thrust straight down at the floor!
+            setT(BONE_L_SHOULDER, -0.58 * slamHold, 0.25 * slamHold, -0.18);
+            setT(BONE_L_ELBOW, -0.35 * slamHold, 0, 0);
+            setT(BONE_L_WRIST, 0.78 * slamHold, 0, 0);
+            setT(BONE_R_SHOULDER, -0.58 * slamHold, -0.25 * slamHold, 0.18);
+            setT(BONE_R_ELBOW, -0.35 * slamHold, 0, 0);
+            setT(BONE_R_WRIST, 0.78 * slamHold, 0, 0);
+          }
+        } else if (activeSkill === 'summit_ice_wave_slash') {
+          // Beat 2: Coil BOTH swords back -> unleash twin sweeping crescent frost-aura slashes!
+          handle.hoverOffsetY = THREE.MathUtils.damp(handle.hoverOffsetY, 0, 12, dt);
+          if (isWindup) {
+            const w = smoothstep(0, 1, p);
+            targetPelvisY = 0.94 - 0.10 * w;
+            setT(BONE_WAIST, -0.10 * w, -0.46 * w, 0);
+            setT(BONE_CHEST, -0.12 * w, -0.56 * w, 0);
+            setT(BONE_HEAD, 0, 0.48 * w, 0);
+            setT(BONE_L_HIP, -0.24 * w, 0, -0.12);
+            setT(BONE_L_KNEE, 0.38 * w, 0, 0);
+            setT(BONE_R_HIP, 0.22 * w, 0, 0.12);
+            setT(BONE_R_KNEE, 0.34 * w, 0, 0);
+            // Draw both swords back cleanly for massive sweeping arc
+            setT(BONE_L_SHOULDER, -0.95 * w, 0.62 * w, -0.78 * w);
+            setT(BONE_L_ELBOW, -0.78 * w, 0, 0);
+            setT(BONE_L_WRIST, 0.32 * w, 0, 0);
+            setT(BONE_R_SHOULDER, -0.95 * w, -0.62 * w, 0.78 * w);
+            setT(BONE_R_ELBOW, -0.72 * w, 0, 0);
+            setT(BONE_R_WRIST, 0.35 * w, 0, 0);
+          } else {
+            const s = p < 0.34 ? smoothstep(0, 0.34, p) : Math.max(0, 1 - (p - 0.34) / 0.66);
+            targetPelvisY = 0.94 - 0.12 * s;
+            targetPelvisZ = 0.16 * s;
+            setT(BONE_WAIST, 0.22 * s, 0.52 * s, 0);
+            setT(BONE_CHEST, 0.18 * s, 0.62 * s, 0);
+            setT(BONE_HEAD, -0.14 * s, -0.45 * s, 0);
+            setT(BONE_L_HIP, 0.28 * s, 0, -0.14);
+            setT(BONE_L_KNEE, 0.42 * s, 0, 0);
+            setT(BONE_R_HIP, -0.48 * s, 0, 0.14);
+            setT(BONE_R_KNEE, 0.68 * s, 0, 0);
+            // Twin horizontal-cross wave cleave!
+            setT(BONE_L_SHOULDER, -1.25 * s, -0.95 * s, -0.35 * s);
+            setT(BONE_L_ELBOW, -0.22, 0, 0);
+            setT(BONE_L_WRIST, 0.48 * s, 0.32 * s, 0);
+            setT(BONE_R_SHOULDER, -1.28 * s, 0.95 * s, 0.35 * s);
+            setT(BONE_R_ELBOW, -0.22, 0, 0);
+            setT(BONE_R_WRIST, 0.48 * s, -0.32 * s, 0);
+          }
+        } else if (activeSkill === 'summit_divine_sword_rain') {
+          // Beat 3: Raise BOTH swordaura blades skyward -> drive down to summon divine swords from the sky!
+          if (isWindup) {
+            const w = smoothstep(0, 0.85, p);
+            handle.hoverOffsetY = w * 0.85;
+            targetPelvisY = 0.94 + 0.02 * w;
+            setT(BONE_WAIST, -0.14 * w, 0, 0);
+            setT(BONE_CHEST, -0.20 * w, 0, 0);
+            setT(BONE_NECK, -0.22 * w, 0, 0);
+            setT(BONE_L_HIP, -0.10 * w, 0, -0.12);
+            setT(BONE_L_KNEE, 0.16 * w, 0, 0);
+            setT(BONE_R_HIP, 0.08 * w, 0, 0.12);
+            setT(BONE_R_KNEE, 0.14 * w, 0, 0);
+            // Raise BOTH blades cleanly overhead toward heaven!
+            setT(BONE_L_SHOULDER, -2.42 * w, -0.15 * w, -0.26 * w);
+            setT(BONE_L_ELBOW, -0.24 * w, 0, 0);
+            setT(BONE_L_WRIST, -0.18 * w, 0, 0);
+            setT(BONE_R_SHOULDER, -2.42 * w, 0.15 * w, 0.26 * w);
+            setT(BONE_R_ELBOW, -0.24 * w, 0, 0);
+            setT(BONE_R_WRIST, -0.18 * w, 0, 0);
+          } else {
+            const snap = p < 0.28 ? smoothstep(0, 0.28, p) : Math.max(0, 1 - (p - 0.28) / 0.72);
+            handle.hoverOffsetY = (1 - smoothstep(0, 0.22, p)) * 0.85;
+            targetPelvisY = 0.94 - 0.14 * snap;
+            setT(BONE_WAIST, 0.26 * snap, 0, 0);
+            setT(BONE_CHEST, 0.24 * snap, 0, 0);
+            setT(BONE_L_HIP, -0.38 * snap, 0, -0.14);
+            setT(BONE_L_KNEE, 0.65 * snap, 0, 0);
+            setT(BONE_R_HIP, 0.28 * snap, 0, 0.14);
+            setT(BONE_R_KNEE, 0.42 * snap, 0, 0);
+            // Command downward thrust of both blades!
+            setT(BONE_L_SHOULDER, -0.45 * snap, 0.12 * snap, -0.32);
+            setT(BONE_L_ELBOW, -0.34, 0, 0);
+            setT(BONE_L_WRIST, 0.56 * snap, 0, 0);
+            setT(BONE_R_SHOULDER, -0.45 * snap, -0.12 * snap, 0.32);
+            setT(BONE_R_ELBOW, -0.34, 0, 0);
+            setT(BONE_R_WRIST, 0.56 * snap, 0, 0);
+          }
+        } else {
+          // Standard melee dual-sword cleave
+          handle.hoverOffsetY = THREE.MathUtils.damp(handle.hoverOffsetY, 0, 12, dt);
+          if (isWindup) {
+            const w = smoothstep(0, 1, p);
+            targetPelvisY = 0.94 - 0.08 * w;
+            setT(BONE_WAIST, -0.08 * w, -0.38 * swingSide * w, 0);
+            setT(BONE_CHEST, -0.10 * w, -0.42 * swingSide * w, 0);
+            setT(BONE_L_SHOULDER, (swingSide < 0 ? -1.45 : -0.42) * w, 0, -0.24);
+            setT(BONE_L_ELBOW, -0.65 * w, 0, 0);
+            setT(BONE_R_SHOULDER, (swingSide > 0 ? -1.45 : -0.42) * w, 0, 0.24);
+            setT(BONE_R_ELBOW, -0.65 * w, 0, 0);
+          } else {
+            const s = p < 0.35 ? smoothstep(0, 0.35, p) : Math.max(0, 1 - (p - 0.35) / 0.65);
+            targetPelvisY = 0.94 - 0.10 * s;
+            targetPelvisZ = 0.14 * s;
+            setT(BONE_WAIST, 0.20 * s, 0.44 * swingSide * s, 0);
+            setT(BONE_CHEST, 0.20 * s, 0.48 * swingSide * s, 0);
+            setT(BONE_L_HIP, -0.32 * s, 0, -0.12);
+            setT(BONE_L_KNEE, 0.48 * s, 0, 0);
+            setT(BONE_R_HIP, 0.26 * s, 0, 0.12);
+            setT(BONE_R_KNEE, 0.36 * s, 0, 0);
+            setT(BONE_L_SHOULDER, (swingSide < 0 ? -0.35 : -0.58) * s, swingSide < 0 ? -0.55 * s : 0.18 * s, -0.18);
+            setT(BONE_L_ELBOW, -0.30, 0, 0);
+            setT(BONE_L_WRIST, 0.42 * s, 0, 0);
+            setT(BONE_R_SHOULDER, (swingSide > 0 ? -0.35 : -0.58) * s, swingSide > 0 ? 0.55 * s : -0.18 * s, 0.18);
+            setT(BONE_R_ELBOW, -0.30, 0, 0);
+            setT(BONE_R_WRIST, 0.42 * s, 0, 0);
+          }
+        }
+      } else {
+        // Patrol / Chase / Idle: fluid natural skeletal gait + menacing dual-sword poise
+        handle.hoverOffsetY = THREE.MathUtils.damp(handle.hoverOffsetY, 0, 12, dt);
+        const legSwing = Math.sin(gaitPhase) * walkAmp;
+        const leftLift = Math.max(0, Math.cos(gaitPhase)) * walkAmp;
+        const rightLift = Math.max(0, -Math.cos(gaitPhase)) * walkAmp;
+        const bob = (0.5 - 0.5 * Math.cos(gaitPhase * 2)) * 0.042 * walkAmp + breath * 0.012 * idleAmt;
+        targetPelvisY = 0.94 + bob;
+        setT(BONE_PELVIS, 0.03 * walkAmp - 0.06 * hitRecoil, sway * 0.03 * idleAmt, Math.sin(gaitPhase) * 0.035 * walkAmp);
+        setT(BONE_WAIST, 0.08 * walkAmp + breath * 0.025 * idleAmt - 0.08 * hitRecoil, -Math.sin(gaitPhase) * 0.09 * walkAmp, 0);
+        setT(BONE_CHEST, 0.06 * walkAmp + breath * 0.03 * idleAmt - 0.08 * hitRecoil, -Math.sin(gaitPhase) * 0.11 * walkAmp, 0);
+        setT(BONE_NECK, -0.04 * walkAmp, sway * 0.08 * idleAmt, 0);
+        setT(BONE_HEAD, -0.02, sway * 0.09 * idleAmt, 0);
+
+        // Articulated hips, knees, and ankles
+        setT(BONE_L_HIP, -legSwing * 0.62 - 0.06 * idleAmt, 0, -0.08);
+        setT(BONE_L_KNEE, 0.14 + leftLift * 0.72 + Math.max(0, legSwing) * 0.24, 0, 0);
+        setT(BONE_L_ANKLE, -0.06 - leftLift * 0.26, 0, 0);
+        setT(BONE_R_HIP, legSwing * 0.62 - 0.06 * idleAmt, 0, 0.08);
+        setT(BONE_R_KNEE, 0.14 + rightLift * 0.72 + Math.max(0, -legSwing) * 0.24, 0, 0);
+        setT(BONE_R_ANKLE, -0.06 - rightLift * 0.26, 0, 0);
+
+        // Dual sword-ready arms swinging naturally against legs
+        setT(BONE_L_SHOULDER, -0.26 + legSwing * 0.42 + breath * 0.04 * idleAmt, 0.06, -0.18 - 0.03 * breath * idleAmt);
+        setT(BONE_L_ELBOW, -0.46 - rightLift * 0.18, 0, 0);
+        setT(BONE_L_WRIST, 0.12, 0.08, 0);
+        setT(BONE_R_SHOULDER, -0.26 - legSwing * 0.42 + breath * 0.04 * idleAmt, -0.06, 0.18 + 0.03 * breath * idleAmt);
+        setT(BONE_R_ELBOW, -0.46 - leftLift * 0.18, 0, 0);
+        setT(BONE_R_WRIST, 0.12, -0.08, 0);
+
+        // Flowing cape counter-motion
+        setT(BONE_CAPE_UPPER, 0.16 * walkAmp + 0.04 * Math.sin(animTime * 2.5), 0, 0);
+        setT(BONE_CAPE_MID, 0.12 * walkAmp + 0.06 * Math.sin(animTime * 2.9 - 0.8), 0, 0);
+        setT(BONE_CAPE_LOWER, 0.08 * walkAmp + 0.08 * Math.cos(animTime * 3.1 - 1.4), 0, 0);
+      }
+
+      const dampRate = state === 'attack' ? 20 : state === 'windup' ? 14 : 12;
+      curPelvisY = THREE.MathUtils.damp(curPelvisY, targetPelvisY, dampRate, dt);
+      curPelvisZ = THREE.MathUtils.damp(curPelvisZ, targetPelvisZ, dampRate, dt);
+      bones[BONE_PELVIS].position.set(0, curPelvisY, curPelvisZ);
+
+      for (let i = 0; i < 26; i++) {
+        boneCur[i].x = THREE.MathUtils.damp(boneCur[i].x, boneTarget[i].x, dampRate, dt);
+        boneCur[i].y = THREE.MathUtils.damp(boneCur[i].y, boneTarget[i].y, dampRate, dt);
+        boneCur[i].z = THREE.MathUtils.damp(boneCur[i].z, boneTarget[i].z, dampRate, dt);
+        bones[i].rotation.set(boneCur[i].x, boneCur[i].y, boneCur[i].z);
+      }
+      lockSkeletonRestTransforms(bones, 1, 1);
+      root.updateMatrixWorld(true);
+    },
+    dispose: () => {
+      rightSwordInst?.dispose();
+      leftSwordInst?.dispose();
+      skeleton.dispose();
+      root.removeFromParent();
+    },
+  };
+
+  handle.updatePose({
+    dt: 0.016,
+    animTime: 0,
+    gaitPhase: 0,
+    walkAmp: 0,
+    state: 'patrol',
+    stateTimer: 0,
+    windupDur: 1,
+    attackDur: 1,
+    activeSkill: 'none',
+    swingSide: 1,
+    hitRecoil: 0,
+  });
+
+  return handle;
+}
+

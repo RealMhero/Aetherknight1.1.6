@@ -7,6 +7,12 @@ import {
   getKnownModelBytes,
   parseGlbArrayBuffer,
 } from '../assetDownloader';
+import {
+  capObjectTexturesResolution,
+  collectMaterialTextures,
+  disposeUnusedGltfScene,
+} from '../performanceOptimizer';
+import { shouldUseLowMemoryAssetMode } from '../settings';
 
 export interface CachedTreeGlbAsset {
   geometry: THREE.BufferGeometry;
@@ -46,6 +52,9 @@ export async function preloadTreeGlbModel(
   treeLoadPromise = (async (): Promise<CachedTreeGlbAsset | null> => {
     const buffer = await fetchArrayBufferWithProgress('/models/tonmai1-v1.glb', onBytes);
     const gltf = await parseGlbArrayBuffer(loader, buffer);
+    if (shouldUseLowMemoryAssetMode()) {
+      capObjectTexturesResolution(gltf.scene, 512, 256);
+    }
 
     const meshes: THREE.Mesh[] = [];
     gltf.scene.updateMatrixWorld(true);
@@ -78,7 +87,7 @@ export async function preloadTreeGlbModel(
     const map = (rawMat as THREE.MeshStandardMaterial | undefined)?.map ?? null;
     if (map) {
       map.colorSpace = THREE.SRGBColorSpace;
-      map.anisotropy = 8;
+      map.anisotropy = 4;
       map.needsUpdate = true;
     }
 
@@ -91,6 +100,10 @@ export async function preloadTreeGlbModel(
       alphaTest: 0.35,
       side: THREE.DoubleSide,
     });
+
+    const retainedTextures = new Set<THREE.Texture>();
+    collectMaterialTextures(material, retainedTextures);
+    disposeUnusedGltfScene(gltf.scene, retainedTextures);
 
     cachedTreeAsset = { geometry: geo, material };
     for (const cb of [...readyListeners]) {

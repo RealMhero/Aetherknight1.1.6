@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { getGoldTextColorClass } from '../../shared/gold';
 import { Maximize2, RotateCcw, Skull, Sparkles } from 'lucide-react';
 import type { HudSnapshot, LootDropPopup } from '../../game/GameEngine';
 import { makeGearPieceItemId } from '../../game/inventory';
@@ -23,15 +24,23 @@ export const DamagePopupsLayer: React.FC<{ popups: HudSnapshot['damagePopups'] }
         <span
           key={p.id}
           className={`dmg-popup font-display absolute font-extrabold tabular-nums drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)] ${
-            p.isPlayerHurt
-              ? 'text-sm text-rose-400 sm:text-base'
-              : p.isCrit
-                ? 'text-base text-amber-300 sm:text-xl'
-                : 'text-xs text-amber-50 sm:text-sm'
+            p.isMiss
+              ? p.isPlayerHurt
+                ? 'text-xs text-sky-200 tracking-wider sm:text-sm'
+                : 'text-xs text-slate-200/95 tracking-wider sm:text-sm'
+              : p.isPlayerHurt
+                ? 'text-sm text-rose-400 sm:text-base'
+                : p.isCrit
+                  ? 'text-base text-amber-300 sm:text-xl'
+                  : 'text-xs text-amber-50 sm:text-sm'
           }`}
           style={{ left: `${p.xPct}%`, top: `${p.yPct}%` }}
         >
-          {p.isCrit && !p.isPlayerHurt ? `CRIT -${p.amount}!` : `-${p.amount}`}
+          {p.isMiss
+            ? 'MISS'
+            : p.isCrit && !p.isPlayerHurt
+              ? `CRIT -${p.amount}!`
+              : `-${p.amount}`}
         </span>
       ))}
     </div>
@@ -54,6 +63,9 @@ interface PlayerStatusFrameProps {
   highestDamage: number;
   isDivine: boolean;
   isGmAccount?: boolean;
+  activeBuffs?: HudSnapshot['activeBuffs'];
+  availableStatPoints?: number;
+  onOpenCharacter?: () => void;
 }
 
 export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
@@ -71,6 +83,9 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
   highestDamage: _highestDamage,
   isDivine,
   isGmAccount = false,
+  activeBuffs = [],
+  availableStatPoints = 0,
+  onOpenCharacter,
 }) => {
   const hpPct = Math.max(0, Math.min(100, (playerHp / Math.max(1, playerMaxHp)) * 100));
   const isMaxLevel = playerLevel >= MAX_PLAYER_LEVEL;
@@ -79,6 +94,38 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
     : Math.max(0, Math.min(100, (playerExp / Math.max(1, playerExpToNext)) * 100));
   const isCriticalHp = hpPct <= 28;
   const [trailHpPct, setTrailHpPct] = useState(hpPct);
+  const [hoveredBuffKey, setHoveredBuffKey] = useState<string | null>(null);
+  const [pinnedBuffKey, setPinnedBuffKey] = useState<string | null>(null);
+  const buffBarRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!pinnedBuffKey) return;
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (buffBarRef.current && !buffBarRef.current.contains(e.target as Node)) {
+        setPinnedBuffKey(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') setPinnedBuffKey(null);
+    };
+    window.addEventListener('pointerdown', onPointerDownOutside, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDownOutside, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [pinnedBuffKey]);
+
+  const activeBuffKey = pinnedBuffKey ?? hoveredBuffKey;
+  const inspectedBuff = activeBuffKey
+    ? activeBuffs.find((b) => `${b.tier}-${b.skillId}` === activeBuffKey) ?? null
+    : null;
+
+  useEffect(() => {
+    if (pinnedBuffKey && !activeBuffs.some((b) => `${b.tier}-${b.skillId}` === pinnedBuffKey)) {
+      setPinnedBuffKey(null);
+    }
+  }, [activeBuffs, pinnedBuffKey]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setTrailHpPct(hpPct), 240);
@@ -99,7 +146,25 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
               : 'drop-shadow-[0_6px_14px_rgba(0,0,0,0.75)]'
       } w-[calc(194*var(--hud-u))]`}
     >
-      <div className="relative aspect-[1280/416] w-full">
+      <div
+        role={onOpenCharacter ? 'button' : undefined}
+        tabIndex={onOpenCharacter ? 0 : undefined}
+        onPointerDown={onOpenCharacter ? (e) => { e.stopPropagation(); } : undefined}
+        onClick={onOpenCharacter}
+        onKeyDown={onOpenCharacter ? (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onOpenCharacter();
+          }
+        } : undefined}
+        title={onOpenCharacter ? 'แตะเพื่อเปิดข้อมูลตัวละครและสเตตัส' : undefined}
+        aria-label={onOpenCharacter ? 'ข้อมูลตัวละครและสเตตัส' : undefined}
+        className={`relative aspect-[1280/416] w-full ${
+          onOpenCharacter
+            ? 'pointer-events-auto cursor-pointer transition-transform hover:brightness-110 active:scale-[0.985]'
+            : ''
+        }`}
+      >
         <img
           src={resolveAssetUrl('/ui/player-frame.webp')}
           alt=""
@@ -218,8 +283,196 @@ export const PlayerStatusFrame: React.FC<PlayerStatusFrameProps> = React.memo(({
             {isMaxLevel ? '100%' : `${expPct.toFixed(1)}%`}
           </span>
         </div>
+        {availableStatPoints > 0 && (
+          <span className="font-display pointer-events-none absolute left-[24%] top-[8%] animate-pulse rounded border border-amber-200 bg-amber-500 px-[calc(3*var(--hud-u))] text-[calc(6.8*var(--hud-u))] font-black leading-tight tabular-nums text-stone-950 shadow-[0_0_8px_rgba(251,191,36,0.9)]">
+            +{availableStatPoints}
+          </span>
+        )}
       </div>
 
+      {/* Active Class Support & Cash Potion Buff Icons directly underneath HP/EXP Bar */}
+      {activeBuffs.length > 0 && (
+        <div
+          ref={buffBarRef}
+          className="pointer-events-auto relative mt-[calc(3*var(--hud-u))] pl-[calc(10*var(--hud-u))]"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div
+            className="flex flex-wrap items-center gap-[calc(4*var(--hud-u))]"
+            aria-label="บัพและยาที่กำลังแสดงผล"
+          >
+            {activeBuffs.map((b) => {
+              const buffKey = `${b.tier}-${b.skillId}`;
+              const remSec = Math.max(0, Math.ceil(b.remainingSec));
+              const isLow = remSec <= 10;
+              const mm = Math.floor(remSec / 60);
+              const ss = String(remSec % 60).padStart(2, '0');
+              const label = mm > 0 ? `${mm}:${ss}` : `${remSec}s`;
+              const isSelected = activeBuffKey === buffKey;
+              const ringCls =
+                b.tier === 'transform'
+                  ? b.classId === 'assassin'
+                    ? 'border-rose-300 bg-rose-950/90 shadow-[0_0_11px_rgba(244,63,94,0.92)]'
+                    : 'border-sky-300 bg-sky-950/90 shadow-[0_0_11px_rgba(56,189,248,0.9)]'
+                  : b.classId === 'cash'
+                    ? 'border-sky-300/95 shadow-[0_0_9px_rgba(56,189,248,0.85)]'
+                    : b.classId === 'elf'
+                      ? 'border-emerald-300/90 shadow-[0_0_8px_rgba(52,211,153,0.75)]'
+                      : b.classId === 'mage'
+                        ? 'border-purple-300/90 shadow-[0_0_8px_rgba(192,132,252,0.75)]'
+                        : b.classId === 'assassin'
+                          ? 'border-rose-300/90 shadow-[0_0_8px_rgba(251,113,133,0.75)]'
+                          : 'border-amber-300/90 shadow-[0_0_8px_rgba(250,204,21,0.75)]';
+              return (
+                <button
+                  key={buffKey}
+                  type="button"
+                  aria-label={`${b.nameTh} · เหลือ ${label}`}
+                  aria-expanded={isSelected}
+                  onPointerEnter={(e) => {
+                    if (e.pointerType !== 'touch') {
+                      setHoveredBuffKey(buffKey);
+                    }
+                  }}
+                  onPointerLeave={(e) => {
+                    if (e.pointerType !== 'touch') {
+                      setHoveredBuffKey((cur) => (cur === buffKey ? null : cur));
+                    }
+                  }}
+                  onClick={() => {
+                    setPinnedBuffKey((cur) => (cur === buffKey ? null : buffKey));
+                  }}
+                  className={`relative flex h-[calc(24*var(--hud-u))] w-[calc(24*var(--hud-u))] cursor-pointer items-center justify-center overflow-hidden rounded-[calc(4*var(--hud-u))] border bg-stone-950/90 transition-transform active:scale-95 ${ringCls} ${
+                    isLow ? 'buff-blink-warn' : ''
+                  } ${isSelected ? 'ring-2 ring-white/90' : ''}`}
+                >
+                  {b.icon ? (
+                    <img
+                      src={resolveAssetUrl(b.icon)}
+                      alt={b.nameTh}
+                      draggable={false}
+                      className={
+                        b.classId === 'cash'
+                          ? 'h-full w-full select-none object-contain p-[1px]'
+                          : 'h-full w-full select-none object-cover'
+                      }
+                    />
+                  ) : (
+                    <Sparkles className="h-[calc(12*var(--hud-u))] w-[calc(12*var(--hud-u))] text-amber-200" />
+                  )}
+                  <span
+                    className={`font-display pointer-events-none absolute inset-x-0 bottom-0 bg-black/80 text-center text-[calc(6.5*var(--hud-u))] font-black leading-[1.1] tabular-nums ${
+                      isLow ? 'text-rose-300' : 'text-amber-100'
+                    }`}
+                  >
+                    {label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {inspectedBuff && (() => {
+            const remSec = Math.max(0, Math.ceil(inspectedBuff.remainingSec));
+            const maxSec = Math.max(1, Math.ceil(inspectedBuff.maxDurationSec));
+            const pct = Math.max(0, Math.min(100, (remSec / maxSec) * 100));
+            const isLow = remSec <= 10;
+            const hh = Math.floor(remSec / 3600);
+            const mm = Math.floor((remSec % 3600) / 60);
+            const ss = String(remSec % 60).padStart(2, '0');
+            const timeLabel = hh > 0 ? `${hh}:${String(mm).padStart(2, '0')}:${ss}` : `${mm}:${ss}`;
+            const badgeText =
+              inspectedBuff.tier === 'transform'
+                ? 'โหมดแปลงร่าง'
+                : inspectedBuff.tier === 'cash'
+                  ? 'ยาบัพ Cash'
+                  : inspectedBuff.tier === 'lv45'
+                    ? 'บัพ Lv.45'
+                    : 'บัพ Lv.5';
+            const cardBorderCls =
+              inspectedBuff.tier === 'transform'
+                ? inspectedBuff.classId === 'assassin'
+                  ? 'border-rose-400/85 shadow-[0_12px_28px_rgba(244,63,94,0.32)]'
+                  : 'border-sky-300/85 shadow-[0_12px_28px_rgba(56,189,248,0.3)]'
+                : inspectedBuff.tier === 'cash'
+                  ? 'border-sky-400/75 shadow-[0_12px_28px_rgba(14,165,233,0.28)]'
+                  : 'border-amber-400/75 shadow-[0_12px_28px_rgba(245,158,11,0.24)]';
+            const badgeCls =
+              inspectedBuff.tier === 'transform'
+                ? inspectedBuff.classId === 'assassin'
+                  ? 'border-rose-400/60 bg-rose-950/90 text-rose-200'
+                  : 'border-sky-400/60 bg-sky-950/90 text-sky-200'
+                : inspectedBuff.tier === 'cash'
+                  ? 'border-sky-400/50 bg-sky-950/85 text-sky-200'
+                  : 'border-amber-400/50 bg-amber-950/85 text-amber-200';
+            return (
+              <div
+                role="tooltip"
+                className={`absolute left-[calc(10*var(--hud-u))] top-full z-50 mt-1.5 w-[min(76vw,260px)] rounded-lg border bg-stone-950/95 p-2.5 text-left backdrop-blur-sm ${cardBorderCls}`}
+              >
+                <div className="flex items-start gap-2">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-md border border-white/20 bg-stone-900 p-0.5">
+                    {inspectedBuff.icon ? (
+                      <img
+                        src={resolveAssetUrl(inspectedBuff.icon)}
+                        alt={inspectedBuff.nameTh}
+                        draggable={false}
+                        className={
+                          inspectedBuff.classId === 'cash'
+                            ? 'h-full w-full select-none object-contain'
+                            : 'h-full w-full select-none object-cover'
+                        }
+                      />
+                    ) : (
+                      <Sparkles className="h-4 w-4 text-amber-200" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="truncate text-[11px] font-extrabold leading-tight text-amber-100">
+                        {inspectedBuff.nameTh}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-1.5">
+                      <span className={`rounded border px-1 py-0 text-[8.5px] font-bold ${badgeCls}`}>
+                        {badgeText}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold tabular-nums ${
+                          isLow ? 'text-rose-300' : 'text-emerald-300'
+                        }`}
+                      >
+                        เหลือ {timeLabel}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+                {inspectedBuff.descTh && (
+                  <p className="mt-1.5 text-[10.5px] leading-snug text-stone-200">
+                    {inspectedBuff.descTh}
+                  </p>
+                )}
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-stone-800">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      isLow
+                        ? 'bg-gradient-to-r from-rose-500 to-amber-400'
+                        : inspectedBuff.tier === 'transform'
+                          ? inspectedBuff.classId === 'assassin'
+                            ? 'bg-gradient-to-r from-rose-500 to-red-300'
+                            : 'bg-gradient-to-r from-sky-400 to-amber-200'
+                          : inspectedBuff.tier === 'cash'
+                            ? 'bg-gradient-to-r from-sky-400 to-emerald-300'
+                            : 'bg-gradient-to-r from-amber-400 to-yellow-200'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
     </div>
   );
 });
@@ -343,12 +596,23 @@ export const BossStatusFrame: React.FC<BossStatusFrameProps> = React.memo(({
               : 'drop-shadow-[0_6px_14px_rgba(0,0,0,0.78)]'
           }`}
         >
-          <MonsterPortrait3DIcon
-            kind={lockedTarget.kind}
-            name={lockedTarget.name}
-            isBoss={lockedTarget.isBoss}
-            className="h-[calc(30*var(--hud-u))] w-[calc(30*var(--hud-u))]"
-          />
+          {lockedTarget.name === 'กล่องสมบัติจอมมาร' ? (
+            <div className="relative flex h-[calc(30*var(--hud-u))] w-[calc(30*var(--hud-u))] shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-amber-300 bg-stone-950 shadow-md">
+              <img
+                src={resolveAssetUrl('/ui/drops/chest-open.webp')}
+                alt={lockedTarget.name}
+                draggable={false}
+                className="h-full w-full select-none object-contain p-1"
+              />
+            </div>
+          ) : (
+            <MonsterPortrait3DIcon
+              kind={lockedTarget.kind}
+              name={lockedTarget.name}
+              isBoss={lockedTarget.isBoss}
+              className="h-[calc(30*var(--hud-u))] w-[calc(30*var(--hud-u))]"
+            />
+          )}
 
           <div className="relative w-[calc(154*var(--hud-u))]">
             <div className="relative aspect-[670/197] w-full">
@@ -573,7 +837,7 @@ export const RespawnModal: React.FC<{
                   <span className="rounded-md border border-amber-400/35 bg-black/45 px-2.5 py-1 text-amber-200">
                     ชุบชีวิตคงเหลือ: {revivesRemaining}/{dungeonMaxRevives} ครั้ง
                   </span>
-                  <span className="rounded-md border border-amber-400/35 bg-black/45 px-2.5 py-1 text-yellow-300">
+                  <span className={`rounded-md border border-amber-400/35 bg-black/45 px-2.5 py-1 tabular-nums ${getGoldTextColorClass(playerGold, 'text-yellow-300')}`}>
                     ทอง: {Math.floor(playerGold).toLocaleString()} G
                   </span>
                 </div>

@@ -3,8 +3,11 @@ import { DEFAULT_WORLD_MAP, type MapBiome, type WorldMapData } from '../mapData'
 import type { QualityLevel } from '../settings';
 import { groundHeightAt } from '../terrain';
 import type { ProceduralTexturePack } from '../textures';
+import { preloadIceGroundTexture } from '../textures/unifiedGroundTexture';
 import { buildDemonDungeon, type DemonDungeonController } from './demonDungeon';
 import { buildFoliageAndRocks, type FoliageAndRocksController } from './foliageAndRocks';
+import { buildHeavenForestValley, type HeavenForestValleyController } from './heavenForestValley';
+import { buildIceValley, type IceValleyController } from './iceValley';
 import { preloadPharaohWorldModels } from './pharaohModels';
 import { buildPharaohTemple, type PharaohTempleController } from './pharaohTemple';
 import { buildPortalsAndLandmarks, type PortalsAndLandmarksController } from './portalsAndLandmarks';
@@ -40,8 +43,10 @@ function assembleFantasyWorld(
   sky: SkyAndCloudsController,
   foliage: FoliageAndRocksController,
   shrineAndCastle: ShrineAndCastleController,
+  heavenForestValley: HeavenForestValleyController,
   pharaohTemple: PharaohTempleController,
   demonDungeon: DemonDungeonController,
+  iceValley: IceValleyController,
   portalsAndLandmarks: PortalsAndLandmarksController,
   vfx: WorldVfxController,
   addedObjects: THREE.Object3D[],
@@ -114,6 +119,7 @@ function assembleFantasyWorld(
     },
     setQuality: (quality: QualityLevel) => {
       const shadowsEnabled = !isSoftwareGl;
+      sky.setQuality(quality);
       foliage.setQuality(quality, shadowsEnabled, isMobile);
       vfx.setQuality(quality, isMobile);
     },
@@ -124,8 +130,10 @@ function assembleFantasyWorld(
       foliage.update(sceneryClock);
       sky.update(sceneryClock);
       shrineAndCastle.update(dt, sceneryClock, freezeScenery);
+      heavenForestValley.update(sceneryClock, freezeScenery, playerPos);
       pharaohTemple.update(dt, sceneryClock, freezeScenery, playerPos);
       demonDungeon.update(dt, sceneryClock, freezeScenery, playerPos);
+      iceValley.update(dt, sceneryClock, freezeScenery);
       portalsAndLandmarks.update(dt, sceneryClock, playerPos, freezeScenery);
       vfx.update(dt, sceneryClock, freezeScenery, isMobile);
     },
@@ -175,11 +183,17 @@ export function createFantasyWorld(
   const shrineAndCastle = captureAdded(() =>
     buildShrineAndCastle(scene, textures, mapData, colliders, platforms, crystals, track),
   );
+  const heavenForestValley = captureAdded(() =>
+    buildHeavenForestValley(scene, textures, mapData, colliders, platforms, track),
+  );
   const pharaohTemple = captureAdded(() =>
     buildPharaohTemple(scene, textures, mapData, colliders, platforms, track),
   );
   const demonDungeon = captureAdded(() =>
     buildDemonDungeon(scene, textures, mapData, colliders, platforms, track),
+  );
+  const iceValley = captureAdded(() =>
+    buildIceValley(scene, textures, mapData, colliders, platforms, track),
   );
   const portalsAndLandmarks = captureAdded(() =>
     buildPortalsAndLandmarks(scene, textures, mapData, colliders, platforms, track),
@@ -195,8 +209,10 @@ export function createFantasyWorld(
     sky,
     foliage,
     shrineAndCastle,
+    heavenForestValley,
     pharaohTemple,
     demonDungeon,
+    iceValley,
     portalsAndLandmarks,
     vfx,
     addedObjects,
@@ -248,6 +264,9 @@ export async function createFantasyWorldAsync(
   if (mapData.biome === 'ghost_wasteland' || mapData.biome === 'pharaoh_temple') {
     await preloadPharaohWorldModels();
   }
+  if (mapData.biome === 'ice_valley') {
+    await preloadIceGroundTexture();
+  }
   const foliage = captureAdded(() => buildFoliageAndRocks(scene, textures, mapData, colliders, rand, track));
   await yieldFrame();
 
@@ -255,11 +274,17 @@ export async function createFantasyWorldAsync(
   const shrineAndCastle = captureAdded(() =>
     buildShrineAndCastle(scene, textures, mapData, colliders, platforms, crystals, track),
   );
+  const heavenForestValley = captureAdded(() =>
+    buildHeavenForestValley(scene, textures, mapData, colliders, platforms, track),
+  );
   const pharaohTemple = captureAdded(() =>
     buildPharaohTemple(scene, textures, mapData, colliders, platforms, track),
   );
   const demonDungeon = captureAdded(() =>
     buildDemonDungeon(scene, textures, mapData, colliders, platforms, track),
+  );
+  const iceValley = captureAdded(() =>
+    buildIceValley(scene, textures, mapData, colliders, platforms, track),
   );
   await yieldFrame();
 
@@ -281,8 +306,10 @@ export async function createFantasyWorldAsync(
     sky,
     foliage,
     shrineAndCastle,
+    heavenForestValley,
     pharaohTemple,
     demonDungeon,
+    iceValley,
     portalsAndLandmarks,
     vfx,
     addedObjects,

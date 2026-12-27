@@ -187,6 +187,7 @@ export interface NetworkPlayerState {
   equippedGear: EquippedGearMap;
   weaponUpgradeTier?: UpgradeVisualTier;
   armorButterflyTier?: UpgradeVisualTier;
+  armorUpgradeLevel?: number;
   isTransformed: boolean;
   isSliding: boolean;
   isDead: boolean;

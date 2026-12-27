@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { getGoldTextColorClass } from '../../shared/gold';
 import {
   ArrowLeftRight,
   ArrowUpCircle,
@@ -141,7 +142,7 @@ export const GuildInfoModal: React.FC<GuildInfoModalProps> = React.memo(
                     การสร้างกิลด์ทำได้เฉพาะที่{' '}
                     <strong className="text-amber-300">NPC หัวหน้าหมู่บ้าน</strong> ในหมู่บ้านสเตมิน่าเท่านั้น
                     (ค่าก่อตั้ง <strong className="text-amber-200">100,000 G</strong> · เงินปัจจุบัน{' '}
-                    <span className="tabular-nums text-emerald-300">{playerGold.toLocaleString()} G</span>)
+                    <span className={`tabular-nums font-bold ${getGoldTextColorClass(playerGold, 'text-emerald-300')}`}>{playerGold.toLocaleString()} G</span>)
                   </p>
                   <p className="text-[11px] text-amber-200/70">
                     รองรับสมาชิกสูงสุด {MAX_GUILD_MEMBERS} คน ช่วยกันฆ่ามอนสเตอร์สะสมแต้มอัพเลเวลกิลด์ Lv.1–{MAX_GUILD_LEVEL}

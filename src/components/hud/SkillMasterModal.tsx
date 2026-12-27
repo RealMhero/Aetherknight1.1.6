@@ -1,15 +1,18 @@
 import React, { useEffect, useState } from 'react';
+import { getGoldTextColorClass } from '../../shared/gold';
 import { CheckCircle2, Coins, GripVertical, Lock, RotateCcw, Sparkles, Swords } from 'lucide-react';
+import type { ActiveBuffHudItem } from '../../game/GameEngine';
 import type { CharacterClass } from '../../game/mapData';
 import type { SkillHotbarsConfig } from '../../game/settings';
-import { getSkillById, getSkillsForClassAndForm, type SkillMetadata } from '../../game/skillConfig';
+import { fromHotbarItemKey, getHotbarItemMeta } from '../../game/hotbar';
+import { BUFF_RENEW_BLINK_THRESHOLD_SEC, getSkillById, getSkillsForClassAndForm, type SkillMetadata } from '../../game/skillConfig';
 import {
   ASSASSIN_CLASS_LOGO_URL,
   ELF_CLASS_LOGO_URL,
   KNIGHT_CLASS_LOGO_URL,
   MAGE_CLASS_LOGO_URL,
 } from '../../config/assetManifest';
-import { SkillIconBadge } from './BagItemIcon';
+import { BagItemIcon, SkillIconBadge } from './BagItemIcon';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
 export interface SkillMasterModalProps {
@@ -33,6 +36,8 @@ export interface SkillMasterModalProps {
   onResetSkillHotbars?: () => void;
   onClose: () => void;
   onLearnSkill: (skillId: string) => { ok: boolean; message?: string };
+  onCastSkillById?: (skillId: string) => void;
+  activeBuffs?: ActiveBuffHudItem[];
 }
 
 type SkillMasterDragPayload =
@@ -51,6 +56,8 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
     onResetSkillHotbars,
     onClose,
     onLearnSkill,
+    onCastSkillById,
+    activeBuffs = [],
   }) => {
     const [formTab, setFormTab] = useState<'normal' | 'seraph'>('normal');
     const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -150,7 +157,7 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 rounded-md border border-amber-400/45 bg-stone-950/90 px-2.5 py-1 text-[11px] font-extrabold text-amber-300 tabular-nums">
+                <div className={`flex items-center gap-1 rounded-md border border-amber-400/45 bg-stone-950/90 px-2.5 py-1 text-[11px] font-extrabold tabular-nums ${getGoldTextColorClass(playerGold, 'text-amber-300')}`}>
                   <Coins className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                   <span>{playerGold.toLocaleString()} G</span>
                 </div>
@@ -171,7 +178,7 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                   }`}
                 >
                   <Swords className="h-3 w-3 text-amber-300" aria-hidden="true" />
-                  <span>สกิลหลัก (9)</span>
+                  <span>สกิลหลัก ({normalSkills.length})</span>
                 </button>
                 <button
                   type="button"
@@ -231,16 +238,19 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                   </div>
 
                   <div className="flex flex-wrap items-center justify-center gap-1.5 pb-1">
-                    {activeBarSlots.map((slotSkillId, idx) => {
-                      const slotSkill = getSkillById(slotSkillId);
+                    {activeBarSlots.map((slotEntryId, idx) => {
+                      const slotItemId = slotEntryId ? fromHotbarItemKey(slotEntryId) : null;
+                      const slotSkill = slotEntryId && !slotItemId ? getSkillById(slotEntryId) : undefined;
+                      const slotItemMeta = slotItemId ? getHotbarItemMeta(slotItemId) : null;
+                      const hasContent = Boolean(slotSkill || slotItemId);
                       const isTargetHighlight = Boolean(pendingSkillId);
                       return (
                         <button
                           key={idx}
                           type="button"
-                          draggable={Boolean(slotSkill)}
+                          draggable={hasContent}
                           onDragStart={(e) => {
-                            if (!slotSkill) return;
+                            if (!hasContent) return;
                             const payload: SkillMasterDragPayload = { kind: 'slot', fromIndex: idx };
                             setDragPayload(payload);
                             e.dataTransfer.setData('text/plain', JSON.stringify(payload));
@@ -268,19 +278,33 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                               onSwapHotbarSlots(characterClass, formTab, payload.fromIndex, idx);
                             }
                           }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            if (hasContent) {
+                              onAssignHotbarSlot(characterClass, formTab, idx, '');
+                            }
+                          }}
                           onClick={() => {
                             if (pendingSkillId) {
                               onAssignHotbarSlot(characterClass, formTab, idx, pendingSkillId);
                               setPendingSkillId(null);
                             }
                           }}
-                          title={slotSkill ? `[${idx + 1}] ${slotSkill.nameTh}` : `ช่องสกิลว่าง [${idx + 1}]`}
+                          title={
+                            slotSkill
+                              ? `[${idx + 1}] ${slotSkill.nameTh} (คลิกขวาเพื่อล้าง)`
+                              : slotItemMeta
+                                ? `[${idx + 1}] ${slotItemMeta.nameTh} (คลิกขวาเพื่อล้าง)`
+                                : `ช่องว่าง [${idx + 1}]`
+                          }
                           className={`knight-ornate-slot relative flex h-9 w-9 items-center justify-center rounded-[5px] p-[2px] ${
                             isTargetHighlight ? 'knight-ornate-slot-active ring-2 ring-amber-300' : ''
                           }`}
                         >
                           {slotSkill ? (
                             <SkillIconBadge icon={slotSkill.icon} alt={slotSkill.nameTh} className="h-full w-full" />
+                          ) : slotItemId ? (
+                            <BagItemIcon itemId={slotItemId} characterClass={characterClass} className="h-full w-full p-0.5" />
                           ) : (
                             <span className="text-[10px] font-bold text-amber-200/50">ว่าง</span>
                           )}
@@ -309,17 +333,28 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
 
                   const isCrimson = sk.vfxPreset.includes('crimson');
                   const isGold = sk.vfxPreset.includes('gold');
+                  const buffBorderAccent = sk.isBuff
+                    ? sk.classId === 'elf'
+                      ? 'border-emerald-400/60 bg-emerald-950/25'
+                      : sk.classId === 'mage'
+                        ? 'border-purple-400/60 bg-purple-950/25'
+                        : sk.classId === 'assassin'
+                          ? 'border-rose-400/60 bg-rose-950/25'
+                          : 'border-amber-400/65 bg-amber-950/25'
+                    : null;
                   const borderAccent = isPendingAssign
                     ? 'border-amber-300 bg-amber-950/40 ring-1 ring-amber-300/70'
-                    : isLearned
-                      ? isSeraph
-                        ? 'border-sky-400/50 bg-sky-950/20'
-                        : 'border-emerald-400/50 bg-emerald-950/25'
-                      : isCrimson
-                        ? 'border-rose-400/45 bg-stone-950/85'
-                        : isGold
-                          ? 'border-amber-400/45 bg-stone-950/85'
-                          : 'border-slate-400/35 bg-stone-950/85';
+                    : buffBorderAccent
+                      ? buffBorderAccent
+                      : isLearned
+                        ? isSeraph
+                          ? 'border-sky-400/50 bg-sky-950/20'
+                          : 'border-emerald-400/50 bg-emerald-950/25'
+                        : isCrimson
+                          ? 'border-rose-400/45 bg-stone-950/85'
+                          : isGold
+                            ? 'border-amber-400/45 bg-stone-950/85'
+                            : 'border-slate-400/35 bg-stone-950/85';
 
                   return (
                     <div
@@ -338,7 +373,7 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                         <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md border border-amber-400/45 bg-stone-950">
                           <SkillIconBadge icon={sk.icon} alt={sk.nameTh} className="h-full w-full" />
                           <span className="font-display absolute bottom-0 right-0 rounded-tl bg-stone-950/90 px-1 text-[8px] font-black text-amber-200">
-                            [{slotKey}]
+                            {sk.isBuff ? (sk.buffTier === 'lv45' ? 'B45' : 'B5') : `[${slotKey}]`}
                           </span>
                         </div>
 
@@ -355,7 +390,9 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                             )}
                           </div>
                           <div className="mt-0.5 text-[9.5px] font-semibold text-amber-300/75 leading-tight">
-                            CD {sk.cooldown}s · ATK ×{sk.damageScale.toFixed(2)} · {sk.aoeRadius}m
+                            {sk.isBuff
+                              ? `BUFF · นาน ${Math.round((sk.buffDurationSec ?? 0) / 60)} นาที · CD ${sk.cooldown}s`
+                              : `CD ${sk.cooldown}s · ATK ×${sk.damageScale.toFixed(2)} · ${sk.aoeRadius}m`}
                           </div>
                           <p className="mt-0.5 line-clamp-2 text-[9.5px] leading-snug text-amber-100/80">
                             {sk.descTh}
@@ -365,10 +402,17 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
 
                       <div className="flex items-center justify-between gap-1.5 border-t border-white/10 pt-1.5">
                         <div className="flex items-center gap-2 text-[10.5px] text-amber-200/80 tabular-nums">
-                          <span className="inline-flex items-center gap-1">
-                            <Swords className="h-3 w-3 text-amber-300" aria-hidden="true" />
-                            <span>รัศมี {sk.aoeRadius}m</span>
-                          </span>
+                          {sk.isBuff ? (
+                            <span className="inline-flex items-center gap-1 text-emerald-200/90">
+                              <Sparkles className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                              <span>{sk.buffTier === 'lv45' ? 'บัพ Lv.45' : 'บัพ Lv.5'}</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1">
+                              <Swords className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                              <span>รัศมี {sk.aoeRadius}m</span>
+                            </span>
+                          )}
                           {!isLearned && (
                             <span
                               className={`font-bold ${
@@ -386,6 +430,43 @@ export const SkillMasterModal: React.FC<SkillMasterModalProps> = React.memo(
                               <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                               <span>{isSeraph ? 'พร้อมใช้ (R)' : 'เรียนแล้ว'}</span>
                             </span>
+                            {sk.isBuff && onCastSkillById && (() => {
+                              const activeMatch = activeBuffs.find((b) => b.skillId === sk.id && b.remainingSec > 0);
+                              const lv5Locked = Boolean(
+                                sk.buffTier === 'lv5' &&
+                                  activeMatch &&
+                                  activeMatch.remainingSec > BUFF_RENEW_BLINK_THRESHOLD_SEC,
+                              );
+                              const lv5Blink = Boolean(
+                                sk.buffTier === 'lv5' &&
+                                  activeMatch &&
+                                  activeMatch.remainingSec <= BUFF_RENEW_BLINK_THRESHOLD_SEC,
+                              );
+                              const remSec = activeMatch ? Math.ceil(activeMatch.remainingSec) : 0;
+                              const mm = Math.floor(remSec / 60);
+                              const ss = String(remSec % 60).padStart(2, '0');
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={lv5Locked}
+                                  onClick={() => onCastSkillById(sk.id)}
+                                  title={
+                                    lv5Locked
+                                      ? `บัพกำลังทำงาน (${mm}:${ss}) · ใช้ซ้ำได้เมื่อกระพริบ ≤${BUFF_RENEW_BLINK_THRESHOLD_SEC} วิ`
+                                      : 'เปิดใช้งานสกิลบัพ'
+                                  }
+                                  className={`knight-btn knight-ornate-btn !min-h-[1.95rem] min-w-fit whitespace-nowrap rounded-lg px-3 py-1 text-[10.5px] font-extrabold ${
+                                    lv5Locked
+                                      ? 'opacity-55 cursor-not-allowed text-emerald-200'
+                                      : lv5Blink
+                                        ? 'buff-blink-warn text-amber-100'
+                                        : 'text-emerald-100'
+                                  }`}
+                                >
+                                  {lv5Locked ? `แสดงผล (${mm}:${ss})` : lv5Blink ? 'ต่ออายุบัพ' : 'เปิดใช้บัพ'}
+                                </button>
+                              );
+                            })()}
                             {onAssignHotbarSlot && (
                               <button
                                 type="button"
