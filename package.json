@@ -5,15 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "start": "NODE_ENV=production tsx server.ts",
-    "build": "vite build && node scripts/strip-node-modules-maps.mjs",
+    "start": "NODE_ENV=production node server.js",
+    "build": "vite build && node scripts/build-server.mjs && node scripts/strip-node-modules-maps.mjs --prune-dev",
+    "postinstall": "node scripts/strip-node-modules-maps.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
     "express": "^4.21.2",
-    "three": "^0.187.0",
     "ws": "^8.23.2"
   },
   "devDependencies": {
@@ -24,14 +24,15 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.187.0",
     "@types/ws": "^8.18.2",
-    "@vitejs/plugin-react": "^6.1.1",
+    "@vitejs/plugin-react": "^4.4.1",
     "firebase": "^13.5.1",
     "lucide-react": "^0.546.0",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "tailwindcss": "^4.3.3",
+    "three": "^0.187.0",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "vite": "^8.3.0"
+    "typescript": "~5.8.3",
+    "vite": "^6.3.5"
   }
 }

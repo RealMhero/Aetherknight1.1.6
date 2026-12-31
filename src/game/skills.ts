@@ -354,66 +354,288 @@ function createDimensionalClawRiftShader(isVoidCore: boolean): THREE.ShaderMater
   });
 }
 
+function buildFluidSwordRibbonGeo(
+  innerR: number,
+  outerR: number,
+  arcSpan: number,
+  arcSegs = 40,
+  radSegs = 6,
+  camberHeight = 0.16,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let i = 0; i <= arcSegs; i++) {
+    const u = i / arcSegs;
+    const ang = -arcSpan * 0.5 + u * arcSpan;
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    // Natural crescent belly tapering smoothly to razor-sharp wind tips
+    const taper = Math.pow(Math.max(Math.sin(u * Math.PI), 0), 0.58);
+    const curInner = THREE.MathUtils.lerp(outerR * 0.94, innerR, taper);
+    const curOuter = THREE.MathUtils.lerp(outerR * 0.97, outerR, taper * 0.92 + 0.08);
+    // Organic 3D wave camber along arc so ribbons have genuine volume from any camera angle
+    const waveY = Math.sin(u * Math.PI) * camberHeight + Math.sin(u * Math.PI * 2.0) * camberHeight * 0.25;
+
+    for (let j = 0; j <= radSegs; j++) {
+      const v = j / radSegs;
+      const r = THREE.MathUtils.lerp(curInner, curOuter, v);
+      const lift = waveY * (0.25 + v * 0.75) - (1 - v) * camberHeight * 0.35;
+      positions.push(cosA * r, lift, -sinA * r);
+      uvs.push(u, v);
+    }
+  }
+
+  const stride = radSegs + 1;
+  for (let i = 0; i < arcSegs; i++) {
+    for (let j = 0; j < radSegs; j++) {
+      const a = i * stride + j;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+let cachedStarburstCanvasTex: THREE.CanvasTexture | null = null;
+function getStarburstSpriteTexture(): THREE.CanvasTexture {
+  if (cachedStarburstCanvasTex) return cachedStarburstCanvasTex;
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const cx = size * 0.5;
+    ctx.clearRect(0, 0, size, size);
+
+    // Warm radiant halo glow
+    const halo = ctx.createRadialGradient(cx, cx, 4, cx, cx, cx);
+    halo.addColorStop(0.0, 'rgba(255, 255, 240, 1.0)');
+    halo.addColorStop(0.18, 'rgba(255, 245, 200, 0.85)');
+    halo.addColorStop(0.45, 'rgba(255, 230, 160, 0.30)');
+    halo.addColorStop(0.78, 'rgba(255, 220, 120, 0.06)');
+    halo.addColorStop(1.0, 'rgba(255, 210, 100, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, size, size);
+
+    // Sharp 4-way X-slash climax rays + 4 secondary diagonal spikes
+    const drawRay = (angleRad: number, length: number, halfWidth: number, alpha: number) => {
+      ctx.save();
+      ctx.translate(cx, cx);
+      ctx.rotate(angleRad);
+      const rg = ctx.createLinearGradient(-length, 0, length, 0);
+      rg.addColorStop(0.0, 'rgba(255,255,255,0)');
+      rg.addColorStop(0.35, `rgba(255,250,220,${alpha * 0.45})`);
+      rg.addColorStop(0.5, `rgba(255,255,255,${alpha})`);
+      rg.addColorStop(0.65, `rgba(255,250,220,${alpha * 0.45})`);
+      rg.addColorStop(1.0, 'rgba(255,255,255,0)');
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.moveTo(-length, 0);
+      ctx.quadraticCurveTo(0, -halfWidth, length, 0);
+      ctx.quadraticCurveTo(0, halfWidth, -length, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    drawRay(Math.PI * 0.25, cx * 0.98, 9, 1.0);
+    drawRay(-Math.PI * 0.25, cx * 0.98, 9, 1.0);
+    drawRay(0, cx * 0.86, 5.5, 0.78);
+    drawRay(Math.PI * 0.5, cx * 0.86, 5.5, 0.78);
+    drawRay(Math.PI * 0.125, cx * 0.62, 3.5, 0.48);
+    drawRay(-Math.PI * 0.125, cx * 0.62, 3.5, 0.48);
+    drawRay(Math.PI * 0.375, cx * 0.62, 3.5, 0.48);
+    drawRay(-Math.PI * 0.375, cx * 0.62, 3.5, 0.48);
+  }
+  cachedStarburstCanvasTex = new THREE.CanvasTexture(canvas);
+  cachedStarburstCanvasTex.colorSpace = THREE.SRGBColorSpace;
+  cachedStarburstCanvasTex.needsUpdate = true;
+  return cachedStarburstCanvasTex;
+}
+
+const DIVINE_SWORD_ASPECT = 371 / 1024;
+const divineSwordLoader = new THREE.TextureLoader();
+let cachedDivineSwordTex: THREE.Texture | null = null;
+let sharedDivineSwordGeo: THREE.PlaneGeometry | null = null;
+
+function getDivineSwordTexture(): THREE.Texture {
+  if (cachedDivineSwordTex) return cachedDivineSwordTex;
+  const tex = divineSwordLoader.load('/assets/vfx/knight_divine_sword.png');
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  cachedDivineSwordTex = tex;
+  return tex;
+}
+
+function getSharedDivineSwordUnitGeo(): THREE.PlaneGeometry {
+  if (!sharedDivineSwordGeo) {
+    // Anchor pommel precisely at y = 0 and tip straight UP at y = 1.0
+    sharedDivineSwordGeo = new THREE.PlaneGeometry(DIVINE_SWORD_ASPECT, 1.0, 1, 1);
+    sharedDivineSwordGeo.translate(0, 0.5, 0);
+  }
+  return sharedDivineSwordGeo;
+}
+
+/**
+ * Builds a true 3D dimensional assembly of the user's custom winged divine sword
+ * (`/assets/vfx/knight_divine_sword.png`) oriented pommel y=0 -> tip y=+bladeLength:
+ *  - 3 stacked depth-offset blade layers giving genuine bevel thickness from angled views
+ *  - 1 perpendicular cross-axis volume spine fin so the sword never turns paper-thin edge-on
+ *  - 1 soft additive aura glow sheath tinted dynamically to each skill's emissiveHex
+ */
+function buildDimensionalDivineSwordGroup(
+  bladeLength: number,
+  emissiveHex: number,
+  emissiveIntensity = 0.72,
+): { group: THREE.Group; mats: THREE.MeshStandardMaterial[] } {
+  const tex = getDivineSwordTexture();
+  const geo = getSharedDivineSwordUnitGeo();
+  const group = new THREE.Group();
+  group.scale.setScalar(bladeLength);
+
+  // Solid 3D multi-slice core (preserves full crisp painted runes, wings, sapphire star!)
+  const bodyMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    emissiveMap: tex,
+    emissive: new THREE.Color(emissiveHex),
+    emissiveIntensity: Math.min(0.68, emissiveIntensity * 0.42),
+    metalness: 0.42,
+    roughness: 0.28,
+    alphaTest: 0.08,
+    transparent: true,
+    opacity: 1.0,
+    side: THREE.DoubleSide,
+  });
+
+  // Soft outer luminous energy halo matching skill color
+  const auraMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    color: new THREE.Color(emissiveHex),
+    emissiveMap: tex,
+    emissive: new THREE.Color(emissiveHex),
+    emissiveIntensity: Math.max(0.85, emissiveIntensity * 0.9),
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+
+  // 3 stacked thickness planes along Z so angled views show crisp 3D blade thickness
+  const layerOffsets = [-0.014, 0, 0.014];
+  for (let i = 0; i < layerOffsets.length; i++) {
+    const slice = new THREE.Mesh(geo, bodyMat);
+    slice.position.z = layerOffsets[i];
+    slice.renderOrder = 14;
+    group.add(slice);
+  }
+
+  // Perpendicular narrow spine fin for true 3D volume when viewed straight edge-on
+  const spineFin = new THREE.Mesh(geo, bodyMat);
+  spineFin.rotation.y = Math.PI * 0.5;
+  spineFin.scale.set(0.32, 1.0, 1.0);
+  spineFin.renderOrder = 14;
+  group.add(spineFin);
+
+  // Subtle glowing rune-aura sheath sandwiching the blade
+  const auraFront = new THREE.Mesh(geo, auraMat);
+  auraFront.scale.set(1.07, 1.03, 1.0);
+  auraFront.position.z = 0.024;
+  auraFront.renderOrder = 15;
+  const auraBack = new THREE.Mesh(geo, auraMat);
+  auraBack.scale.set(1.07, 1.03, 1.0);
+  auraBack.position.z = -0.024;
+  auraBack.renderOrder = 15;
+  group.add(auraFront, auraBack);
+
+  return { group, mats: [bodyMat, auraMat] };
+}
+
 function createCrescentArcShader(
   colorHex: number,
   opacity: number,
-  innerR: number,
-  outerR: number,
-  halfArcRad: number,
-  useXZ: boolean,
+  _innerR: number,
+  _outerR: number,
+  _halfArcRad: number,
+  _useXZ: boolean,
   isCore = false,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(colorHex) },
+      uAccentColor: { value: new THREE.Color(isCore ? 0xfef08a : 0xfbbf24) },
       uOpacity: { value: opacity },
-      uInnerR: { value: innerR },
-      uOuterR: { value: outerR },
-      uHalfArc: { value: halfArcRad },
+      uProgress: { value: 0.4 },
+      uTime: { value: 0 },
     },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     vertexShader: `
-      varying vec3 vLocalPos;
+      uniform float uTime;
+      varying vec2 vUv;
       void main() {
-        vLocalPos = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vUv = uv;
+        vec3 p = position;
+        // Subtle living wind ripple along ribbon body so slashes feel airy & fluid
+        float tipMask = sin(uv.x * 3.14159265);
+        p.y += sin(uv.x * 12.566 - uTime * 22.0) * 0.045 * tipMask * uv.y;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
     `,
     fragmentShader: `
       uniform vec3 uColor;
+      uniform vec3 uAccentColor;
       uniform float uOpacity;
-      uniform float uInnerR;
-      uniform float uOuterR;
-      uniform float uHalfArc;
-      varying vec3 vLocalPos;
+      uniform float uProgress;
+      uniform float uTime;
+      varying vec2 vUv;
       void main() {
         if (uOpacity <= 0.002) discard;
-        float r = ${useXZ ? 'length(vLocalPos.xz)' : 'length(vLocalPos.xy)'};
-        float ang = ${
-          useXZ
-            ? '(abs(vLocalPos.x) + abs(vLocalPos.z) > 1e-5) ? atan(-vLocalPos.z, vLocalPos.x) : 0.0'
-            : '(abs(vLocalPos.x) + abs(vLocalPos.y) > 1e-5) ? atan(vLocalPos.y, vLocalPos.x) : 0.0'
-        };
-        float rNorm = clamp((r - uInnerR) / max(0.001, uOuterR - uInnerR), 0.0, 1.0);
-        // Smooth Gaussian bell + wider ambient halo dissolves inner/outer slash ring cutoffs completely
-        float rD = (rNorm - 0.5) * 2.55;
-        float radialBell = exp(-rD * rD * (1.72 + ${isCore ? '0.30' : '0.0'}));
-        float ambientHalo = exp(-rD * rD * 0.78) * 0.34;
-        float edgeZero = smoothstep(0.0, 0.14, rNorm) * smoothstep(1.0, 0.84, rNorm);
-        float outerEdge = smoothstep(0.40, 0.90, rNorm);
-        float angNorm = clamp(abs(ang) / max(0.001, uHalfArc), 0.0, 1.0);
-        float tipFeather = pow(max(smoothstep(1.0, 0.0, angNorm), 1e-4), 1.80);
-        float alpha = clamp((radialBell + ambientHalo) * edgeZero * tipFeather * uOpacity, 0.0, 1.0);
-        vec3 deepBody = uColor * 0.30;
-        vec3 richMid = uColor * 1.02;
-        vec3 razorHot = uColor * 1.34 + vec3(0.08, 0.09, 0.12);
-        vec3 hot = mix(deepBody, richMid, radialBell * (1.0 - angNorm * 0.35));
-        float razorMask = pow(max(radialBell, 1e-4), 2.5) * (1.0 - angNorm * 0.5) * ${isCore ? '0.68' : '0.34'} + outerEdge * 0.10;
-        hot = mix(hot, razorHot, clamp(razorMask, 0.0, 1.0));
-        gl_FragColor = vec4(clamp(hot, vec3(0.0), vec3(3.2)), alpha);
+
+        // Progressive head-to-tail wind sweep & wispy fade-out
+        float sweepHead = mix(0.18, 1.48, uProgress);
+        float behind = sweepHead - vUv.x;
+        float lead = smoothstep(-0.08, 0.09, behind);
+        float trailFade = 1.0 - smoothstep(0.18, 1.15, behind);
+
+        // Multi-strand silk wind streaks inspired by dual-tone Azure & Gold sword arcs
+        float w1 = sin(vUv.y * 24.0 - vUv.x * 10.0 + uTime * 20.0) * 0.5 + 0.5;
+        float w2 = sin(vUv.y * 40.0 + vUv.x * 14.0 - uTime * 26.0) * 0.5 + 0.5;
+        float wisps = mix(0.45, 1.24, w1 * 0.6 + w2 * 0.4);
+
+        float tipFeather = pow(max(sin(vUv.x * 3.14159265), 0.0), 0.62);
+        float radFeather = smoothstep(0.0, 0.34, vUv.y) * smoothstep(1.0, 0.66, vUv.y);
+        float razor = exp(-pow((vUv.y - 0.72) * 4.8, 2.0));
+        float innerRibbon = exp(-pow((vUv.y - 0.36) * 4.2, 2.0)) * 0.55;
+
+        // Erosion breakup during dissipation (Stage 06)
+        float erodeCutoff = smoothstep(0.35, 1.0, uProgress) * 0.68;
+        float erodeMask = smoothstep(erodeCutoff - 0.18, erodeCutoff + 0.28, w1 * 0.62 + w2 * 0.38);
+
+        float body = (radFeather * 0.58 + razor * ${isCore ? '0.95' : '0.68'} + innerRibbon * 0.42);
+        float alpha = clamp(body * tipFeather * lead * trailFade * wisps * erodeMask * uOpacity, 0.0, 0.98);
+        if (alpha <= 0.004) discard;
+
+        // Dual-tone gradient blending base energy with glowing complementary gold/azure accent strands
+        float accentMix = clamp(razor * ${isCore ? '0.86' : '0.45'} + (1.0 - vUv.y) * 0.32 * w1, 0.0, 1.0);
+        vec3 col = mix(uColor * 0.92, uAccentColor * 1.18, accentMix);
+        col += vec3(0.10, 0.12, 0.14) * razor * ${isCore ? '0.85' : '0.35'};
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.2)), alpha);
       }
     `,
   });
@@ -998,6 +1220,8 @@ export interface SkillSpawnContextOpts {
   getLeftHandPos?: (out: THREE.Vector3) => THREE.Vector3;
   getRightHandPos?: (out: THREE.Vector3) => THREE.Vector3;
   onReturned?: () => void;
+  outboundDamage?: number;
+  returnDamage?: number;
 }
 
 interface BoomerangShield {
@@ -1011,6 +1235,8 @@ interface BoomerangShield {
   age: number;
   outboundDur: number;
   returnDur: number;
+  outboundDamage: number;
+  returnDamage: number;
   outboundHitSet: Set<DemonMonster>;
   returnHitSet: Set<DemonMonster>;
   pvpOutboundHit?: boolean;
@@ -1026,6 +1252,7 @@ interface SwordEnergyWave {
   group: THREE.Group;
   origin: THREE.Vector3;
   maxRange: number;
+  damage: number;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   age: number;
@@ -1047,6 +1274,7 @@ interface SkyArrowRain {
   targetMonster: DemonMonster | null;
   center: THREE.Vector3;
   aoeRadius: number;
+  arrowDamage: number;
   age: number;
   maxAge: number;
   shotsFired: number;
@@ -1087,6 +1315,7 @@ interface GodSwordDrop {
   extraMats: THREE.MeshStandardMaterial[];
   targetPos: THREE.Vector3;
   aoeRadius: number;
+  damage: number;
   startY: number;
   age: number;
   impactAge: number;
@@ -1140,6 +1369,8 @@ interface LightningCageEffect {
   pillars: TransientBolt[];
   center: THREE.Vector3;
   maxRadius: number;
+  tickDamage: number;
+  detonateDamage: number;
   groundY: number;
   age: number;
   compressStart: number;
@@ -1333,6 +1564,20 @@ export class SkillVFXManager {
     outerMat: THREE.ShaderMaterial;
     coreMat: THREE.ShaderMaterial;
   }> = [];
+  // Pooled Stage 05 Cross-Impact Starburst plasma flares
+  private starburstFlares: Array<{
+    sprite: THREE.Sprite;
+    mat: THREE.SpriteMaterial;
+    age: number;
+    maxAge: number;
+    startScale: number;
+    endScale: number;
+    baseRot: number;
+  }> = [];
+  private starburstPool: Array<{
+    sprite: THREE.Sprite;
+    mat: THREE.SpriteMaterial;
+  }> = [];
 
   // Pooled 3D Cyclone / Tornado Vortexes
   private vortexCyclones: Array<{
@@ -1443,8 +1688,8 @@ export class SkillVFXManager {
   // Dual-Swords & Advanced Skill pooled shared geometries
   private dsRingGeo: THREE.RingGeometry;
   private dsCrossGeo: THREE.PlaneGeometry;
-  private slashCrescentOuterGeo: THREE.RingGeometry;
-  private slashCrescentCoreGeo: THREE.RingGeometry;
+  private slashCrescentOuterGeo: THREE.BufferGeometry;
+  private slashCrescentCoreGeo: THREE.BufferGeometry;
   private vortexBandGeo: THREE.CylinderGeometry;
   private fissureBeamGeo: THREE.PlaneGeometry;
   private mageOrbCoreGeo: THREE.OctahedronGeometry;
@@ -1703,10 +1948,9 @@ export class SkillVFXManager {
     this.dsRingGeo.rotateX(-Math.PI * 0.5);
     this.dsCrossGeo = new THREE.PlaneGeometry(1.8, 0.22);
 
-    this.slashCrescentOuterGeo = new THREE.RingGeometry(0.92, 1.88, 28, 1, -Math.PI * 0.52, Math.PI * 1.04);
-    this.slashCrescentOuterGeo.rotateX(-Math.PI * 0.5);
-    this.slashCrescentCoreGeo = new THREE.RingGeometry(1.16, 1.62, 28, 1, -Math.PI * 0.44, Math.PI * 0.88);
-    this.slashCrescentCoreGeo.rotateX(-Math.PI * 0.5);
+    // Sculpted cambered 3D wind-ribbon geometries (replaces stiff flat RingGeometry discs!)
+    this.slashCrescentOuterGeo = buildFluidSwordRibbonGeo(0.78, 2.02, Math.PI * 1.18, 42, 6, 0.24);
+    this.slashCrescentCoreGeo = buildFluidSwordRibbonGeo(1.06, 1.72, Math.PI * 1.04, 36, 5, 0.28);
 
     this.vortexBandGeo = new THREE.CylinderGeometry(1.08, 0.72, 0.75, 24, 1, true);
     this.fissureBeamGeo = new THREE.PlaneGeometry(2.8, 0.34);
@@ -2174,32 +2418,12 @@ export class SkillVFXManager {
     const group = new THREE.Group();
     const bladeContainer = new THREE.Group();
     const extraMats: THREE.MeshStandardMaterial[] = [];
-    const swordParts = getSwordAuraSkillParts();
-
-    if (swordParts.length > 0) {
-      const built = createSkillGlbGroup(swordParts, 0x0284c7, 1.35);
-      built.group.scale.setScalar(0.86);
-      // Normalized swordaura spans y: [0..1.85]; shift -0.92 along blade axis so it spins cleanly around its center
-      built.group.position.set(0, -0.8, 0);
-      bladeContainer.add(built.group);
-      bladeContainer.rotation.x = Math.PI * 0.5;
-      extraMats.push(...built.mats);
-    } else {
-      bladeContainer.scale.setScalar(0.16);
-      bladeContainer.rotation.x = Math.PI * 0.5;
-      bladeContainer.position.z = -0.35;
-      const blade = new THREE.Mesh(this.godBladeGeo, this.divineBladeMat);
-      blade.position.y = 3.1;
-      const coreRidge = new THREE.Mesh(this.godRidgeGeo, this.silverMat);
-      coreRidge.position.y = 3.5;
-      const guard = new THREE.Mesh(this.godGuardGeo, this.goldMat);
-      guard.position.y = 6.25;
-      const hilt = new THREE.Mesh(this.godHiltGeo, this.goldMat);
-      hilt.position.y = 7.1;
-      const pommel = new THREE.Mesh(this.godPommelGeo, this.spearHeadMat);
-      pommel.position.y = 7.95;
-      bladeContainer.add(blade, coreRidge, guard, hilt, pommel);
-    }
+    const customSword = buildDimensionalDivineSwordGroup(1.88, 0x38bdf8, 1.25);
+    // Shift -0.94 along blade axis so spinning boomerang rotates symmetrically around its center
+    customSword.group.position.set(0, -0.94, 0);
+    bladeContainer.add(customSword.group);
+    bladeContainer.rotation.x = Math.PI * 0.5;
+    extraMats.push(...customSword.mats);
 
     const spinRing = new THREE.Mesh(this.waveCoreGeo, this.waveMat);
     spinRing.rotation.x = Math.PI * 0.5;
@@ -2241,6 +2465,8 @@ export class SkillVFXManager {
       age: 0,
       outboundDur: 0.38,
       returnDur: 0.46,
+      outboundDamage: opts?.outboundDamage ?? 46,
+      returnDamage: opts?.returnDamage ?? 40,
       outboundHitSet: new Set(),
       returnHitSet: new Set(),
       crystalHitSet: new Set(),
@@ -2255,7 +2481,7 @@ export class SkillVFXManager {
   public launchSwordWave(
     origin: THREE.Vector3,
     forwardDir: THREE.Vector3,
-    opts?: { visualOnly?: boolean; outerHex?: number; coreHex?: number; maxRange?: number },
+    opts?: { visualOnly?: boolean; outerHex?: number; coreHex?: number; maxRange?: number; damage?: number },
   ): void {
     const outerHex = opts?.outerHex ?? 0x0369a1;
     const coreHex = opts?.coreHex ?? 0x0ea5e9;
@@ -2310,6 +2536,7 @@ export class SkillVFXManager {
       group,
       origin: origin.clone(),
       maxRange: Math.max(2, opts?.maxRange ?? 16),
+      damage: opts?.damage ?? 68,
       pos: origin.clone(),
       vel: dir.clone().multiplyScalar(23.5),
       age: 0,
@@ -2328,7 +2555,7 @@ export class SkillVFXManager {
   public spawnSkyArrowRain(
     center: THREE.Vector3,
     targetMonster: DemonMonster | null,
-    opts?: { visualOnly?: boolean; aoeRadius?: number },
+    opts?: { visualOnly?: boolean; aoeRadius?: number; arrowDamage?: number },
   ): void {
     const runeMat = new THREE.MeshBasicMaterial({
       map: this.textures.magicRuneRing,
@@ -2359,6 +2586,7 @@ export class SkillVFXManager {
       targetMonster,
       center: center.clone(),
       aoeRadius: Math.max(1.2, opts?.aoeRadius ?? 3.2),
+      arrowDamage: opts?.arrowDamage ?? 32,
       age: 0,
       maxAge: 1.55,
       shotsFired: 0,
@@ -2425,35 +2653,19 @@ export class SkillVFXManager {
   public spawnGodDrop(
     targetPos: THREE.Vector3,
     isArrow: boolean,
-    opts?: { visualOnly?: boolean; aoeRadius?: number },
+    opts?: { visualOnly?: boolean; aoeRadius?: number; damage?: number },
   ): void {
     const group = new THREE.Group();
     const skyY = targetPos.y + 16.5;
     const extraMats: THREE.MeshStandardMaterial[] = [];
 
     if (!isArrow) {
-      const swordParts = getSwordAuraSkillParts();
-      if (swordParts.length > 0) {
-        const built = createSkillGlbGroup(swordParts, 0x38bdf8, 1.75);
-        // Normalized swordaura has hilt at y=0 and blade tip at y=1.85; flipping PI around X puts tip down at y=0 and hilt up at y=+8.14m
-        built.group.scale.setScalar(4.4);
-        built.group.rotation.x = Math.PI;
-        built.group.position.y = 8.14;
-        group.add(built.group);
-        extraMats.push(...built.mats);
-      } else {
-        const blade = new THREE.Mesh(this.godBladeGeo, this.divineBladeMat);
-        blade.position.y = 3.1;
-        const coreRidge = new THREE.Mesh(this.godRidgeGeo, this.silverMat);
-        coreRidge.position.y = 3.5;
-        const guard = new THREE.Mesh(this.godGuardGeo, this.goldMat);
-        guard.position.y = 6.25;
-        const hilt = new THREE.Mesh(this.godHiltGeo, this.goldMat);
-        hilt.position.y = 7.1;
-        const pommel = new THREE.Mesh(this.godPommelGeo, this.spearHeadMat);
-        pommel.position.y = 7.95;
-        group.add(blade, coreRidge, guard, hilt, pommel);
-      }
+      // 3D dimensional custom winged divine greatsword: tip straight DOWN at y=0, pommel up at y=+8.2m
+      const customSword = buildDimensionalDivineSwordGroup(8.2, 0x38bdf8, 1.45);
+      customSword.group.rotation.x = Math.PI;
+      customSword.group.position.y = 8.2;
+      group.add(customSword.group);
+      extraMats.push(...customSword.mats);
     } else {
       const bowKillParts = getBowKillSkillParts();
       if (bowKillParts.length > 0) {
@@ -2527,6 +2739,7 @@ export class SkillVFXManager {
       extraMats,
       targetPos: targetPos.clone(),
       aoeRadius: Math.max(2.0, opts?.aoeRadius ?? (isArrow ? 6.5 : 7.2)),
+      damage: opts?.damage ?? (isArrow ? 112 : 126),
       startY: skyY,
       age: 0,
       impactAge: 0.28,
@@ -2732,7 +2945,7 @@ export class SkillVFXManager {
   public spawnLightningCage(
     center: THREE.Vector3,
     groundY: number,
-    opts?: { visualOnly?: boolean; maxRadius?: number },
+    opts?: { visualOnly?: boolean; maxRadius?: number; tickDamage?: number; detonateDamage?: number },
   ): void {
     const runeMat = new THREE.MeshBasicMaterial({
       map: this.textures.magicRuneRing,
@@ -2780,6 +2993,8 @@ export class SkillVFXManager {
       pillars,
       center: center.clone(),
       maxRadius: Math.max(2.5, opts?.maxRadius ?? 6.8),
+      tickDamage: opts?.tickDamage ?? 18,
+      detonateDamage: opts?.detonateDamage ?? 136,
       groundY,
       age: 0,
       compressStart: 1.02,
@@ -2908,6 +3123,47 @@ export class SkillVFXManager {
     return { group, mainMat, edgeMat, runeMesh };
   }
 
+  private createStarburstInstance() {
+    const mat = new THREE.SpriteMaterial({
+      map: getStarburstSpriteTexture(),
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 1.0,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.renderOrder = 22;
+    return { sprite, mat };
+  }
+
+  public spawnSwordStarburst(
+    origin: THREE.Vector3,
+    outerHex = 0xfbbf24,
+    _coreHex = 0xfef9c3,
+    startScale = 1.15,
+    endScale = 3.25,
+    maxAge = 0.34,
+  ): void {
+    const inst = this.starburstPool.pop() ?? this.createStarburstInstance();
+    const baseRot = Math.random() * Math.PI;
+    inst.mat.color.setHex(outerHex);
+    inst.mat.opacity = 1.0;
+    inst.mat.rotation = baseRot;
+    inst.sprite.position.copy(origin);
+    inst.sprite.scale.set(startScale, startScale, 1);
+    this.scene.add(inst.sprite);
+    this.starburstFlares.push({
+      sprite: inst.sprite,
+      mat: inst.mat,
+      age: 0,
+      maxAge,
+      startScale,
+      endScale,
+      baseRot,
+    });
+  }
+
   public spawnSlashCrescentBurst(
     origin: THREE.Vector3,
     yaw: number,
@@ -2922,14 +3178,20 @@ export class SkillVFXManager {
   ): void {
     const inst = this.slashArcPool.pop() ?? this.createSlashArcInstance();
     inst.outerMat.uniforms.uColor.value.setHex(outerHex);
+    inst.outerMat.uniforms.uAccentColor.value.setHex(coreHex);
     inst.coreMat.uniforms.uColor.value.setHex(coreHex);
-    inst.outerMat.uniforms.uOpacity.value = 0.95;
+    inst.coreMat.uniforms.uAccentColor.value.setHex(0xfef9c3);
+    inst.outerMat.uniforms.uOpacity.value = 0.96;
     inst.coreMat.uniforms.uOpacity.value = 1.0;
+    inst.outerMat.uniforms.uProgress.value = 0;
+    inst.coreMat.uniforms.uProgress.value = 0;
+    inst.outerMat.uniforms.uTime.value = 0;
+    inst.coreMat.uniforms.uTime.value = 0;
     inst.group.position.copy(origin);
     inst.group.rotation.set(pitch, yaw, roll, 'YXZ');
     inst.group.scale.setScalar(startScale);
-    inst.outerMesh.rotation.y = -0.55;
-    inst.coreMesh.rotation.y = -0.55;
+    inst.outerMesh.rotation.y = -0.62;
+    inst.coreMesh.rotation.y = -0.58;
     this.scene.add(inst.group);
 
     this.slashArcs.push({
@@ -3094,14 +3356,12 @@ export class SkillVFXManager {
     const root = new THREE.Group();
     const pivot = new THREE.Group();
     const glbGroup = new THREE.Group();
-    glbGroup.visible = false;
+    const built = buildDimensionalDivineSwordGroup(1.92, 0x38bdf8, 1.4);
+    glbGroup.add(built.group);
+    glbGroup.visible = true;
 
     const fallbackGroup = new THREE.Group();
-    const fBlade = new THREE.Mesh(this.godBladeGeo, this.divineBladeMat);
-    fBlade.scale.setScalar(0.28);
-    fBlade.rotation.x = Math.PI;
-    fBlade.position.y = 0.95;
-    fallbackGroup.add(fBlade);
+    fallbackGroup.visible = false;
 
     pivot.add(glbGroup, fallbackGroup);
     root.add(pivot);
@@ -3111,8 +3371,8 @@ export class SkillVFXManager {
       root,
       pivot,
       glbGroup,
-      glbMats: [],
-      glbBuilt: false,
+      glbMats: built.mats,
+      glbBuilt: true,
       fallbackGroup,
     };
   }
@@ -3126,27 +3386,25 @@ export class SkillVFXManager {
     slot.pivot.rotation.set(0, 0, 0);
     slot.pivot.scale.setScalar(1);
 
-    if (!slot.glbBuilt) {
-      const parts = getSwordAuraSkillParts();
-      if (parts.length > 0) {
-        const built = createSkillGlbGroup(parts, emissiveHex, intensity);
-        slot.glbGroup.add(built.group);
-        slot.glbMats = built.mats;
-        slot.glbBuilt = true;
-      }
-    }
-
-    if (slot.glbBuilt) {
-      slot.glbGroup.visible = true;
-      slot.fallbackGroup.visible = false;
+    slot.glbGroup.visible = true;
+    slot.fallbackGroup.visible = false;
+    // Update tinted body + additive aura glow materials to match the skill color cleanly
+    if (slot.glbMats.length >= 2) {
+      const bodyMat = slot.glbMats[0];
+      const auraMat = slot.glbMats[1];
+      bodyMat.emissive.setHex(emissiveHex);
+      bodyMat.emissiveIntensity = Math.min(0.68, intensity * 0.42);
+      bodyMat.opacity = 1.0;
+      auraMat.color.setHex(emissiveHex);
+      auraMat.emissive.setHex(emissiveHex);
+      auraMat.emissiveIntensity = Math.max(0.85, intensity * 0.85);
+      auraMat.opacity = 0.42;
+    } else {
       for (let i = 0; i < slot.glbMats.length; i++) {
         slot.glbMats[i].emissive.setHex(emissiveHex);
         slot.glbMats[i].emissiveIntensity = intensity;
         slot.glbMats[i].opacity = 1.0;
       }
-    } else {
-      slot.glbGroup.visible = false;
-      slot.fallbackGroup.visible = true;
     }
 
     return slot;
@@ -3372,128 +3630,240 @@ export class SkillVFXManager {
     const groundHit = _vC.set(strikePos.x, groundY, strikePos.z);
 
     if (preset === 'steel_cross_cleave') {
-      this.spawnSlashCrescentBurst(strikePos, yaw, 0.25, 0.62, 0x0369a1, 0x38bdf8, 0.72, 1.65, 0.26, 8.5);
-      this.spawnSlashCrescentBurst(strikePos, yaw, 0.25, -0.62, 0xb45309, 0xf59e0b, 0.72, 1.65, 0.26, -8.5);
-      this.spawnPhantomSwordSlash(strikePos, yaw, 0.24, 0.62, 0x0284c7, 0.88, 1.35, 0.3, 10.5);
-      this.spawnPhantomSwordSlash(strikePos, yaw, 0.24, -0.62, 0xd97706, 0.88, 1.35, 0.3, -10.5);
+      // Stage 05 Cross-Impact X-Slash: crossing Azure Blue + Radiant Gold ribbons + golden starburst flare
+      this.spawnSlashCrescentBurst(strikePos, yaw, 0.22, 0.66, 0x0284c7, 0x7dd3fc, 0.78, 1.88, 0.34, 9.2);
+      this.spawnSlashCrescentBurst(strikePos, yaw, -0.22, -0.66, 0xd97706, 0xfde68a, 0.78, 1.88, 0.34, -9.2);
+      this.spawnSwordStarburst(strikePos, 0xfbbf24, 0xfef9c3, 1.1, 2.95, 0.32);
+      this.spawnPhantomSwordSlash(strikePos, yaw, 0.24, 0.66, 0x38bdf8, 0.92, 1.42, 0.34, 10.5);
+      this.spawnPhantomSwordSlash(strikePos, yaw, -0.24, -0.66, 0xfbbf24, 0.92, 1.42, 0.34, -10.5);
+      // Stage 06 drifting gold & cyan dust wisps
+      this.spawnInstancedSparks(strikePos, 16, 0xfde68a, 5.2, 0.85);
+      this.spawnInstancedSparks(strikePos, 12, 0x7dd3fc, 6.2, 0.75);
     } else if (preset === 'gold_cyclone_ring') {
+      // Stage 04 Elevated dual-halo counter-rotating Azure & Gold wind rings
       if (beat === 'ds_spin') {
-        this.spawnVortexCyclone(origin, groundY, 0xb45309, 0xd97706, 2.25, 1.05, 1, 0.62);
-        this.spawnPhantomSwordOrbit(origin, groundY, 0xd97706, 4, 2.0, 1, 0.62, 0.88);
+        this.spawnVortexCyclone(origin, groundY, 0x0284c7, 0xfbbf24, 2.35, 1.12, 1, 0.64);
+        this.spawnPhantomSwordOrbit(origin, groundY, 0xfbbf24, 4, 2.05, 1, 0.62, 0.9);
       } else {
-        this.spawnPhantomSwordSlash(strikePos, yaw, 0.08, 0.14, 0xd97706, 1.0, 1.48, 0.32, 12.5);
+        this.spawnPhantomSwordSlash(strikePos, yaw, 0.08, 0.14, 0xfbbf24, 1.0, 1.52, 0.34, 12.5);
       }
-      this.spawnSlashCrescentBurst(strikePos, yaw, 0.08, 0.14, 0xb45309, 0xf59e0b, 0.85, 2.15, 0.32, 11.5);
+      this.spawnSlashCrescentBurst(
+        _vB.set(origin.x, groundY + 1.05, origin.z),
+        yaw,
+        0.16,
+        0.18,
+        0xd97706,
+        0xfde68a,
+        0.86,
+        2.25,
+        0.38,
+        11.2,
+      );
+      this.spawnSlashCrescentBurst(
+        _vB.set(origin.x, groundY + 1.52, origin.z),
+        yaw + Math.PI * 0.6,
+        -0.18,
+        -0.22,
+        0x0284c7,
+        0x7dd3fc,
+        0.82,
+        2.15,
+        0.38,
+        -11.8,
+      );
+      this.spawnInstancedSparks(strikePos, 18, 0xfde68a, 5.8, 0.85);
     } else if (preset === 'steel_gold_pierce') {
+      // Stage 02 Horizontal sweep ribbon + Stage 03 wide power arc
       if (beat === 'ds_lunge') {
         this.spawnLightningBolt(origin, _vB.copy(origin).addScaledVector(forwardDir, 4.2), {
-          maxAge: 0.22,
-          jag: 0.22,
-          width: 0.048,
+          maxAge: 0.24,
+          jag: 0.2,
+          width: 0.046,
           branches: 2,
-          glowHex: 0xd97706,
+          glowHex: 0x38bdf8,
         });
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.0, Math.PI * 0.5, 0x0369a1, 0x38bdf8, 0.55, 1.45, 0.22, 10.0);
-        this.spawnPhantomSwordThrust(origin, forwardDir, 0x0284c7, 5.2, 1.15, 0.3);
+        this.spawnSlashCrescentBurst(strikePos, yaw, 0.04, 0.14, 0x0284c7, 0x7dd3fc, 0.72, 1.85, 0.32, 10.6);
+        this.spawnSlashCrescentBurst(strikePos, yaw, -0.06, -0.18, 0xd97706, 0xfde68a, 0.66, 1.68, 0.3, -9.8);
+        this.spawnPhantomSwordThrust(origin, forwardDir, 0x38bdf8, 5.2, 1.18, 0.32);
       } else {
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.18, 0.45, 0xb45309, 0xf59e0b, 0.8, 1.85, 0.28, 9.0);
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.18, -0.45, 0x1e3a8a, 0x0284c7, 0.8, 1.85, 0.28, -9.0);
-        this.spawnPhantomSwordThrust(origin, forwardDir, 0xd97706, 4.4, 1.32, 0.34);
-        this.spawnPhantomSwordSlash(strikePos, yaw, 0.16, 0.42, 0xd97706, 0.95, 1.42, 0.3, 10.5);
+        this.spawnSlashCrescentBurst(strikePos, yaw, 0.18, 0.45, 0xd97706, 0xfde68a, 0.84, 2.02, 0.34, 9.8);
+        this.spawnSlashCrescentBurst(strikePos, yaw, -0.16, -0.42, 0x0284c7, 0x7dd3fc, 0.84, 1.98, 0.34, -9.8);
+        this.spawnSwordStarburst(strikePos, 0x38bdf8, 0xfef9c3, 0.9, 2.4, 0.28);
+        this.spawnPhantomSwordThrust(origin, forwardDir, 0xfbbf24, 4.4, 1.32, 0.34);
+        this.spawnPhantomSwordSlash(strikePos, yaw, 0.16, 0.42, 0xfbbf24, 0.95, 1.44, 0.32, 10.5);
       }
+      this.spawnInstancedSparks(strikePos, 16, 0xfde68a, 5.6, 0.85);
     } else if (preset === 'gold_crimson_flurry') {
       const sideSign = beatIdx % 2 === 0 ? 1 : -1;
       const isImp = beat === 'ds_impact';
+      // Alternate Azure Blue & Radiant Gold sweeping ribbons ending in golden starburst impact
       this.spawnSlashCrescentBurst(
         strikePos,
         yaw,
-        0.15,
-        sideSign * 0.55,
-        isImp ? 0x9f1239 : 0xb45309,
-        isImp ? 0xe11d48 : 0xf59e0b,
-        0.75,
-        isImp ? 2.1 : 1.55,
-        0.24,
-        sideSign * 11.0,
+        0.16,
+        sideSign * 0.56,
+        sideSign > 0 ? 0x0284c7 : 0xd97706,
+        sideSign > 0 ? 0x7dd3fc : 0xfde68a,
+        0.78,
+        isImp ? 2.25 : 1.75,
+        isImp ? 0.34 : 0.28,
+        sideSign * 11.4,
       );
       this.spawnPhantomSwordSlash(
         strikePos,
         yaw,
         0.14,
         sideSign * 0.55,
-        isImp ? 0xbe123c : 0xd97706,
-        isImp ? 1.05 : 0.84,
-        isImp ? 1.52 : 1.24,
-        0.26,
+        isImp ? 0xfbbf24 : sideSign > 0 ? 0x38bdf8 : 0xf59e0b,
+        isImp ? 1.05 : 0.86,
+        isImp ? 1.56 : 1.28,
+        0.28,
         sideSign * 12.5,
       );
       if (isImp) {
-        this.spawnPhantomSwordPlunge(groundHit, yaw, 0xbe123c, 1.25, 0.12, 0.14, 0.52);
+        this.spawnSwordStarburst(strikePos, 0xfbbf24, 0xfef9c3, 1.2, 3.2, 0.34);
+        this.spawnPhantomSwordPlunge(groundHit, yaw, 0xfbbf24, 1.28, 0.12, 0.14, 0.54);
+        this.spawnInstancedSparks(strikePos, 20, 0xfde68a, 6.2, 0.9);
       }
     } else if (preset === 'crimson_x_fissure') {
       if (beat === 'ds_charge') {
         this.spawnHandChargeAura(0.38, true);
-        this.spawnPhantomSwordOrbit(origin, groundY, 0xbe123c, 2, 1.35, -1, 0.42, 0.78);
+        this.spawnSlashCrescentBurst(
+          _vB.set(origin.x, groundY + 1.15, origin.z),
+          yaw,
+          0.25,
+          0.4,
+          0x0284c7,
+          0xfde68a,
+          0.65,
+          1.45,
+          0.42,
+          7.2,
+        );
+        this.spawnPhantomSwordOrbit(origin, groundY, 0xfbbf24, 2, 1.38, -1, 0.42, 0.8);
       } else {
-        this.spawnGroundFissure(origin, yaw, groundY, 0xbe123c, 0xd97706, 1.85, 0.65);
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.35, 0.72, 0x9f1239, 0xe11d48, 0.8, 2.15, 0.32, 9.0);
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.35, -0.72, 0xb45309, 0xf59e0b, 0.8, 2.15, 0.32, -9.0);
-        this.spawnPhantomSwordPlunge(groundHit, yaw, 0xbe123c, 1.48, 0.24, 0.36, 0.65);
-        this.spawnPhantomSwordPlunge(groundHit, yaw, 0xd97706, 1.48, 0.24, -0.36, 0.65);
-        this.spawnRadialLightningBurst(strikePos, 4.4, 6, 0xbe123c);
+        this.spawnGroundFissure(origin, yaw, groundY, 0x0284c7, 0xfbbf24, 1.92, 0.68);
+        this.spawnSlashCrescentBurst(strikePos, yaw, 0.32, 0.72, 0x0284c7, 0x7dd3fc, 0.84, 2.35, 0.38, 9.6);
+        this.spawnSlashCrescentBurst(strikePos, yaw, -0.32, -0.72, 0xd97706, 0xfde68a, 0.84, 2.35, 0.38, -9.6);
+        this.spawnSwordStarburst(strikePos, 0xfbbf24, 0xfef9c3, 1.35, 3.65, 0.38);
+        this.spawnPhantomSwordPlunge(groundHit, yaw, 0x38bdf8, 1.48, 0.24, 0.36, 0.65);
+        this.spawnPhantomSwordPlunge(groundHit, yaw, 0xfbbf24, 1.48, 0.24, -0.36, 0.65);
+        this.spawnRadialLightningBurst(strikePos, 4.4, 6, 0x38bdf8);
       }
     } else if (preset === 'gold_tempest_vortex') {
       if (beat === 'ds_vortex') {
         const sDir = beatIdx % 2 === 0 ? 1 : -1;
-        this.spawnVortexCyclone(origin, groundY, 0xb45309, 0xbe123c, 2.75, 1.25, sDir, 0.55);
-        this.spawnPhantomSwordOrbit(origin, groundY, 0xd97706, 5, 2.45, sDir, 0.62, 0.96);
+        this.spawnVortexCyclone(origin, groundY, 0x0284c7, 0xfbbf24, 2.75, 1.25, sDir, 0.56);
+        this.spawnSlashCrescentBurst(
+          _vB.set(origin.x, groundY + 1.2, origin.z),
+          yaw + beatIdx * 1.1,
+          0.18 * sDir,
+          0.26 * sDir,
+          sDir > 0 ? 0x0284c7 : 0xd97706,
+          sDir > 0 ? 0x7dd3fc : 0xfde68a,
+          0.92,
+          2.45,
+          0.4,
+          sDir * 12.2,
+        );
+        this.spawnPhantomSwordOrbit(origin, groundY, 0xfbbf24, 5, 2.45, sDir, 0.62, 0.96);
       } else {
-        this.spawnGroundFissure(origin, yaw, groundY, 0xb45309, 0xbe123c, 1.75, 0.52);
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.1, 0.12, 0xb45309, 0xf59e0b, 0.9, 2.45, 0.34, 12.0);
-        this.spawnPhantomSwordSlash(strikePos, yaw, 0.08, 0.12, 0xd97706, 1.1, 1.65, 0.36, 13.0);
+        this.spawnGroundFissure(origin, yaw, groundY, 0xd97706, 0x38bdf8, 1.8, 0.56);
+        this.spawnSlashCrescentBurst(strikePos, yaw, 0.1, 0.12, 0xd97706, 0xfde68a, 0.92, 2.52, 0.38, 12.0);
+        this.spawnSwordStarburst(strikePos, 0xfbbf24, 0xfef9c3, 1.15, 3.15, 0.34);
+        this.spawnPhantomSwordSlash(strikePos, yaw, 0.08, 0.12, 0x38bdf8, 1.1, 1.65, 0.36, 13.0);
       }
     } else if (preset === 'steel_gold_ascension') {
       if (beat === 'ds_upper') {
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.15, Math.PI * 0.48, 0x0369a1, 0x38bdf8, 0.78, 1.9, 0.28, 10.5);
-        this.spawnSlashCrescentBurst(strikePos, yaw, -0.15, -Math.PI * 0.48, 0xb45309, 0xf59e0b, 0.78, 1.9, 0.28, -10.5);
-        this.spawnPhantomSwordSlash(strikePos, yaw, 0.18, Math.PI * 0.46, 0x0284c7, 0.95, 1.45, 0.32, 12.0);
-        this.spawnPhantomSwordSlash(strikePos, yaw, -0.18, -Math.PI * 0.46, 0xd97706, 0.95, 1.45, 0.32, -12.0);
+        this.spawnSlashCrescentBurst(strikePos, yaw, 0.18, Math.PI * 0.44, 0x0284c7, 0x7dd3fc, 0.82, 2.05, 0.34, 10.8);
+        this.spawnSlashCrescentBurst(strikePos, yaw, -0.18, -Math.PI * 0.44, 0xd97706, 0xfde68a, 0.82, 2.05, 0.34, -10.8);
+        this.spawnSwordStarburst(strikePos, 0xfbbf24, 0xfef9c3, 1.1, 2.85, 0.32);
+        this.spawnPhantomSwordSlash(strikePos, yaw, 0.18, Math.PI * 0.46, 0x38bdf8, 0.95, 1.45, 0.32, 12.0);
+        this.spawnPhantomSwordSlash(strikePos, yaw, -0.18, -Math.PI * 0.46, 0xfbbf24, 0.95, 1.45, 0.32, -12.0);
       } else if (beat === 'ds_jump') {
-        this.spawnVortexCyclone(origin, groundY, 0x0369a1, 0xd97706, 1.65, 1.4, 1, 0.45);
-        this.spawnPhantomSwordOrbit(origin, groundY, 0x0284c7, 3, 1.55, 1, 0.48, 0.82);
+        this.spawnVortexCyclone(origin, groundY, 0x0284c7, 0xfbbf24, 1.75, 1.45, 1, 0.48);
+        this.spawnPhantomSwordOrbit(origin, groundY, 0x38bdf8, 3, 1.55, 1, 0.48, 0.82);
       } else {
-        this.spawnGroundFissure(origin, yaw, groundY, 0xb45309, 0x0284c7, 1.8, 0.62);
-        this.spawnPhantomSwordPlunge(groundHit, yaw, 0xd97706, 1.65, 0.08, 0.1, 0.68);
-        this.spawnRadialLightningBurst(strikePos, 4.6, 7, 0xd97706);
+        this.spawnGroundFissure(origin, yaw, groundY, 0xfbbf24, 0x38bdf8, 1.85, 0.65);
+        this.spawnSwordStarburst(strikePos, 0x38bdf8, 0xfef9c3, 1.25, 3.4, 0.36);
+        this.spawnPhantomSwordPlunge(groundHit, yaw, 0xfbbf24, 1.65, 0.08, 0.1, 0.68);
+        this.spawnRadialLightningBurst(strikePos, 4.6, 7, 0xfbbf24);
       }
     } else if (preset === 'crimson_phantom_barrage') {
       if (beat === 'ds_wave') {
         this.launchSwordWave(strikePos, forwardDir, {
           visualOnly: opts?.visualOnly,
-          outerHex: 0x9f1239,
-          coreHex: 0xd97706,
+          outerHex: 0x0284c7,
+          coreHex: 0xfde68a,
         });
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.12, 0.3, 0x9f1239, 0xd97706, 0.9, 2.15, 0.3, 9.5);
-        this.spawnPhantomSwordThrust(strikePos, forwardDir, 0xbe123c, 6.2, 1.25, 0.36);
+        this.spawnSlashCrescentBurst(strikePos, yaw, 0.12, 0.32, 0x0284c7, 0xfde68a, 0.92, 2.25, 0.34, 9.8);
+        this.spawnPhantomSwordThrust(strikePos, forwardDir, 0xfbbf24, 6.2, 1.25, 0.36);
       } else {
         const sgn = beatIdx % 2 === 0 ? 1 : -1;
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.2, sgn * 0.58, 0x9f1239, 0xe11d48, 0.72, 1.72, 0.22, sgn * 12.0);
-        this.spawnPhantomSwordSlash(strikePos, yaw, 0.18, sgn * 0.56, 0xbe123c, 0.9, 1.38, 0.26, sgn * 13.5);
+        this.spawnSlashCrescentBurst(
+          strikePos,
+          yaw,
+          0.2,
+          sgn * 0.58,
+          sgn > 0 ? 0x0284c7 : 0xd97706,
+          sgn > 0 ? 0x7dd3fc : 0xfde68a,
+          0.76,
+          1.84,
+          0.26,
+          sgn * 12.2,
+        );
+        this.spawnPhantomSwordSlash(strikePos, yaw, 0.18, sgn * 0.56, sgn > 0 ? 0x38bdf8 : 0xfbbf24, 0.9, 1.38, 0.26, sgn * 13.5);
       }
     } else if (preset === 'crimson_gold_judgement') {
       if (beat === 'ds_judgement_cast') {
-        this.spawnVortexCyclone(origin, groundY, 0x9f1239, 0xb45309, 3.0, 1.45, 1, 0.72);
-        this.spawnPhantomSwordOrbit(origin, groundY, 0xbe123c, 6, 2.65, 1, 0.76, 1.02);
+        this.spawnVortexCyclone(origin, groundY, 0x0284c7, 0xfbbf24, 3.05, 1.5, 1, 0.74);
+        this.spawnSlashCrescentBurst(
+          _vB.set(origin.x, groundY + 1.2, origin.z),
+          yaw,
+          0.16,
+          0.22,
+          0x0284c7,
+          0x7dd3fc,
+          0.95,
+          2.65,
+          0.46,
+          10.5,
+        );
+        this.spawnSlashCrescentBurst(
+          _vB.set(origin.x, groundY + 1.65, origin.z),
+          yaw + Math.PI * 0.5,
+          -0.16,
+          -0.22,
+          0xd97706,
+          0xfde68a,
+          0.92,
+          2.55,
+          0.46,
+          -10.5,
+        );
+        this.spawnPhantomSwordOrbit(origin, groundY, 0xfbbf24, 6, 2.65, 1, 0.76, 1.02);
         this.spawnHandChargeAura(0.45, true);
       } else if (beat === 'ds_judgement_flurry') {
         const sgn = beatIdx % 2 === 0 ? 1 : -1;
-        this.spawnSlashCrescentBurst(strikePos, yaw, 0.14, sgn * 0.45, 0x9f1239, 0xd97706, 0.95, 2.35, 0.28, sgn * 12.5);
-        this.spawnPhantomSwordSlash(strikePos, yaw, 0.14, sgn * 0.45, 0xbe123c, 1.12, 1.72, 0.3, sgn * 14.0);
+        this.spawnSlashCrescentBurst(
+          strikePos,
+          yaw,
+          0.14,
+          sgn * 0.48,
+          sgn > 0 ? 0x0284c7 : 0xd97706,
+          sgn > 0 ? 0x7dd3fc : 0xfde68a,
+          0.95,
+          2.45,
+          0.32,
+          sgn * 12.8,
+        );
+        this.spawnPhantomSwordSlash(strikePos, yaw, 0.14, sgn * 0.45, sgn > 0 ? 0x38bdf8 : 0xfbbf24, 1.12, 1.72, 0.3, sgn * 14.0);
       } else if (beat === 'ds_judgement_finish') {
-        this.spawnGroundFissure(origin, yaw, groundY, 0x9f1239, 0xd97706, 2.35, 0.85);
+        this.spawnGroundFissure(origin, yaw, groundY, 0x0284c7, 0xfbbf24, 2.4, 0.88);
+        this.spawnSwordStarburst(strikePos, 0xfbbf24, 0xfef9c3, 1.5, 4.2, 0.44);
         this.spawnGodDrop(_vB.set(origin.x, groundY, origin.z), false, { visualOnly: true });
-        this.spawnRadialLightningBurst(strikePos, 6.2, 10, 0xbe123c);
-        this.spawnInstancedSparks(strikePos, 44, 0xd97706, 11.4, 1.55);
+        this.spawnRadialLightningBurst(strikePos, 6.2, 10, 0x38bdf8);
+        this.spawnInstancedSparks(strikePos, 44, 0xfde68a, 11.4, 1.55);
       }
     }
 
@@ -4148,7 +4518,7 @@ export class SkillVFXManager {
     const groundY = opts?.groundY ?? targetPos.y;
     const beatIdx = opts?.beatIndex ?? 0;
     const visualOnly = Boolean(opts?.visualOnly);
-    const baseDmg = opts?.baseDamage ?? Math.round(48 * (opts?.damageScale ?? 1.0));
+    const baseDmg = opts?.baseDamage ?? Math.round(36 * (opts?.damageScale ?? 1.0));
     const aoeRadius = opts?.aoeRadius ?? 4.8;
 
     const skillRange = Math.max(2, opts?.range ?? 17);
@@ -5592,7 +5962,7 @@ export class SkillVFXManager {
           hitSet.add(m);
           if (!bm.visualOnly) {
             _vDir.subVectors(m.position, playerPos).normalize();
-            cb.onMonsterHit(m, isReturning ? 44 : 50, bm.pos, _vDir);
+            cb.onMonsterHit(m, isReturning ? bm.returnDamage : bm.outboundDamage, bm.pos, _vDir);
             cb.onPlaySound?.('lightning');
           }
           cb.spawnSparks(bm.pos, _up, 20, 0x7dd3fc);
@@ -5610,7 +5980,7 @@ export class SkillVFXManager {
           else bm.pvpOutboundHit = true;
           if (!bm.visualOnly) {
             _vDir.subVectors(pvpT.position, playerPos).normalize();
-            cb.onPvpHit(pvpT.id, isReturning ? 44 : 50, bm.pos, _vDir);
+            cb.onPvpHit(pvpT.id, isReturning ? bm.returnDamage : bm.outboundDamage, bm.pos, _vDir);
             cb.onPlaySound?.('lightning');
           }
           cb.spawnSparks(bm.pos, _up, 20, 0x7dd3fc);
@@ -5672,7 +6042,7 @@ export class SkillVFXManager {
             w.hitSet.add(m);
             if (!w.visualOnly) {
               _vDir.copy(w.vel).normalize();
-              cb.onMonsterHit(m, 76, w.pos, _vDir);
+              cb.onMonsterHit(m, w.damage, w.pos, _vDir);
               cb.onPlaySound?.('lightning');
             }
             cb.spawnSparks(w.pos, _up, 24, 0xfde047);
@@ -5689,7 +6059,7 @@ export class SkillVFXManager {
             w.pvpHit = true;
             if (!w.visualOnly) {
               _vDir.copy(w.vel).normalize();
-              cb.onPvpHit(pvpWaveT.id, 76, w.pos, _vDir);
+              cb.onPvpHit(pvpWaveT.id, w.damage, w.pos, _vDir);
               cb.onPlaySound?.('lightning');
             }
             cb.spawnSparks(w.pos, _up, 24, 0xfde047);
@@ -5876,13 +6246,13 @@ export class SkillVFXManager {
               if (m.state === 'dead') continue;
               if (Math.abs(m.position.y - fa.pos.y) > 6.2) continue;
               if (Math.hypot(m.position.x - fa.pos.x, m.position.z - fa.pos.z) <= ar.aoeRadius) {
-                cb.onMonsterHit(m, 33, fa.pos, _up);
+                cb.onMonsterHit(m, ar.arrowDamage, fa.pos, _up);
               }
             }
             const pvpRainT = cb.pvpTarget;
             if (pvpRainT && cb.onPvpHit && Math.abs(pvpRainT.position.y - fa.pos.y) <= 6.2) {
               if (Math.hypot(pvpRainT.position.x - fa.pos.x, pvpRainT.position.z - fa.pos.z) <= ar.aoeRadius) {
-                cb.onPvpHit(pvpRainT.id, 33, fa.pos, _up);
+                cb.onPvpHit(pvpRainT.id, ar.arrowDamage, fa.pos, _up);
               }
             }
           }
@@ -5970,7 +6340,7 @@ export class SkillVFXManager {
 
           if (!gd.visualOnly) {
             const radius = gd.aoeRadius;
-            const dmg = gd.isArrow ? 125 : 140;
+            const dmg = gd.damage;
             for (let mIdx = 0; mIdx < monsters.length; mIdx++) {
               const m = monsters[mIdx];
               if (m.state === 'dead') continue;
@@ -6116,14 +6486,14 @@ export class SkillVFXManager {
               const pull = m.isBoss ? 0.14 : 0.35;
               m.position.x = THREE.MathUtils.lerp(m.position.x, cg.center.x, pull);
               m.position.z = THREE.MathUtils.lerp(m.position.z, cg.center.z, pull);
-              cb.onMonsterHit(m, 20, m.position, _up);
+              cb.onMonsterHit(m, cg.tickDamage, m.position, _up);
             }
           }
           const pvpCageTick = cb.pvpTarget;
           if (pvpCageTick && cb.onPvpHit && Math.abs(pvpCageTick.position.y - cg.groundY) <= 6.2) {
             const distP = Math.hypot(pvpCageTick.position.x - cg.center.x, pvpCageTick.position.z - cg.center.z);
             if (distP <= cageRadius) {
-              cb.onPvpHit(pvpCageTick.id, 20, pvpCageTick.position, _up);
+              cb.onPvpHit(pvpCageTick.id, cg.tickDamage, pvpCageTick.position, _up);
             }
           }
         }
@@ -6150,14 +6520,14 @@ export class SkillVFXManager {
             if (Math.abs(m.position.y - cg.groundY) > 6.2) continue;
             if (Math.hypot(m.position.x - cg.center.x, m.position.z - cg.center.z) <= cg.maxRadius) {
               _vDir.subVectors(m.position, _vMid).normalize();
-              cb.onMonsterHit(m, 155, _vMid, _vDir);
+              cb.onMonsterHit(m, cg.detonateDamage, _vMid, _vDir);
             }
           }
           const pvpCageDet = cb.pvpTarget;
           if (pvpCageDet && cb.onPvpHit && Math.abs(pvpCageDet.position.y - cg.groundY) <= 6.2) {
             if (Math.hypot(pvpCageDet.position.x - cg.center.x, pvpCageDet.position.z - cg.center.z) <= cg.maxRadius) {
               _vDir.subVectors(pvpCageDet.position, _vMid).normalize();
-              cb.onPvpHit(pvpCageDet.id, 155, _vMid, _vDir);
+              cb.onPvpHit(pvpCageDet.id, cg.detonateDamage, _vMid, _vDir);
             }
           }
         }
@@ -6257,14 +6627,40 @@ export class SkillVFXManager {
         this.slashArcs.splice(i, 1);
         continue;
       }
-      const easeOut = 1 - Math.pow(1 - p, 2.3);
+      const easeOut = 1 - Math.pow(1 - p, 2.5);
       const scale = THREE.MathUtils.lerp(sa.startScale, sa.endScale, easeOut);
       sa.group.scale.setScalar(scale);
       sa.outerMesh.rotation.y += sa.sweepSpeed * dt;
       sa.coreMesh.rotation.y += sa.sweepSpeed * dt;
-      const alpha = Math.pow(1 - p, 1.35);
-      sa.outerMat.uniforms.uOpacity.value = alpha * 0.92;
+      const alpha = Math.sin(Math.min(1, p * 2.2) * Math.PI * 0.5) * Math.pow(1 - p, 1.25);
+      sa.outerMat.uniforms.uOpacity.value = alpha * 0.94;
       sa.coreMat.uniforms.uOpacity.value = alpha * 1.0;
+      sa.outerMat.uniforms.uProgress.value = easeOut;
+      sa.coreMat.uniforms.uProgress.value = easeOut;
+      sa.outerMat.uniforms.uTime.value = sa.age;
+      sa.coreMat.uniforms.uTime.value = sa.age;
+    }
+
+    // 10b-2. Pooled Stage 05 Cross-Impact Starburst Flares
+    for (let i = this.starburstFlares.length - 1; i >= 0; i--) {
+      const sf = this.starburstFlares[i];
+      sf.age += dt;
+      const p = sf.age / sf.maxAge;
+      if (p >= 1) {
+        this.scene.remove(sf.sprite);
+        if (this.starburstPool.length < 16) {
+          this.starburstPool.push({ sprite: sf.sprite, mat: sf.mat });
+        } else {
+          sf.mat.dispose();
+        }
+        this.starburstFlares.splice(i, 1);
+        continue;
+      }
+      const easeOut = 1 - Math.pow(1 - p, 2.6);
+      const sc = THREE.MathUtils.lerp(sf.startScale, sf.endScale, easeOut);
+      sf.sprite.scale.set(sc, sc, 1);
+      sf.mat.rotation = sf.baseRot + p * 0.65;
+      sf.mat.opacity = Math.pow(1 - p, 1.55) * (p < 0.14 ? p / 0.14 : 1);
     }
 
     // 10c. Pooled 3D Vortex Cyclones
@@ -6392,8 +6788,13 @@ export class SkillVFXManager {
       }
 
       if (ps.glbBuilt) {
-        for (let k = 0; k < ps.glbMats.length; k++) {
-          ps.glbMats[k].opacity = fade;
+        if (ps.glbMats.length >= 2) {
+          ps.glbMats[0].opacity = fade;
+          ps.glbMats[1].opacity = fade * 0.42;
+        } else {
+          for (let k = 0; k < ps.glbMats.length; k++) {
+            ps.glbMats[k].opacity = fade;
+          }
         }
       }
     }
@@ -7388,6 +7789,15 @@ export class SkillVFXManager {
     this.instSparkMat.dispose();
     this.dsRingGeo.dispose();
     this.dsCrossGeo.dispose();
+    for (const sf of this.starburstFlares) {
+      this.scene.remove(sf.sprite);
+      sf.mat.dispose();
+    }
+    this.starburstFlares.length = 0;
+    for (const sf of this.starburstPool) {
+      sf.mat.dispose();
+    }
+    this.starburstPool.length = 0;
     this.slashCrescentOuterGeo.dispose();
     this.slashCrescentCoreGeo.dispose();
     this.vortexBandGeo.dispose();

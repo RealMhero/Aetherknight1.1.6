@@ -1,5 +1,5 @@
 import type { MonsterKind } from './progression';
-import { getPharaohOutgoingStairSide, PHARAOH_FLOOR_SPACING } from './world/pharaohTemple';
+import { getPharaohOutgoingStairSide, PHARAOH_FLOOR_SPACING } from './world/pharaohLayout';
 
 export interface PharaohFloorSpawnConfig {
   floorIdx: 0 | 1 | 2 | 3;

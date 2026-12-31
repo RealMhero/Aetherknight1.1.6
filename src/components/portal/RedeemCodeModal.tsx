@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { User } from 'firebase/auth';
 import { CheckCircle2, Gift, Loader2, LogIn, ShieldAlert, X } from 'lucide-react';
 import type { CharacterSlotId, PlayerSaveData } from '../../game/mapData';
 import { CLASS_DISPLAY_LABELS } from '../../firebase/portalService';
 import {
-  REDEEM_CODE_MAX_USES,
+  REDEEM_CODE_EXPIRES_LABEL_TH,
   redeemItemCode,
   type RedeemCodeResult,
 } from '../../firebase/redeemService';
@@ -34,9 +35,31 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
   );
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<RedeemCodeResult | null>(null);
+  const [centerPopup, setCenterPopup] = useState<RedeemCodeResult | null>(null);
+  const popupTimerRef = useRef<number | null>(null);
 
   const availableSlots =
     characterSlots.length > 0 ? characterSlots : playerSave ? [playerSave] : [];
+
+  const showTimedPopup = (popupResult: RedeemCodeResult) => {
+    if (popupTimerRef.current !== null) {
+      window.clearTimeout(popupTimerRef.current);
+    }
+    setCenterPopup(popupResult);
+    popupTimerRef.current = window.setTimeout(() => {
+      setCenterPopup(null);
+      popupTimerRef.current = null;
+    }, 3000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (popupTimerRef.current !== null) {
+        window.clearTimeout(popupTimerRef.current);
+        popupTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setResult(null);
@@ -51,18 +74,26 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
     e.preventDefault();
     if (!user || submitting) return;
     if (!codeInput.trim()) {
-      setResult({ ok: false, codeId: '', message: 'กรุณากรอกไอเทมโค้ดก่อนกดยืนยัน' });
+      const errRes: RedeemCodeResult = {
+        ok: false,
+        codeId: '',
+        message: 'กรุณากรอกไอเทมโค้ดก่อนกดยืนยัน',
+      };
+      setResult(errRes);
+      showTimedPopup(errRes);
       return;
     }
     const targetSlot =
       availableSlots.find((s) => s.slotId === selectedSlotId)?.slotId ??
       availableSlots[0]?.slotId;
     if (!targetSlot) {
-      setResult({
+      const errRes: RedeemCodeResult = {
         ok: false,
         codeId: '',
         message: 'ไม่พบตัวละครในไอดีของคุณ กรุณากดเริ่มเกมและสร้างตัวละครอย่างน้อย 1 ตัวก่อน',
-      });
+      };
+      setResult(errRes);
+      showTimedPopup(errRes);
       return;
     }
     setSubmitting(true);
@@ -74,6 +105,7 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
         codeRaw: codeInput,
       });
       setResult(res);
+      showTimedPopup(res);
       if (res.ok) {
         setCodeInput('');
         onRedeemed?.(res);
@@ -133,8 +165,8 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
 
       <div className="rounded-md border border-[#c59b4d]/20 bg-[#131a29]/80 px-3.5 py-2.5 text-[11px] leading-relaxed text-[#c9d0df]">
         <div className="font-bold text-[#f2d084]">เงื่อนไขการใช้งาน</div>
-        <p>• ใช้ได้ 1 ไอดี / 1 ครั้ง ต่อโค้ดเท่านั้น</p>
-        <p>• จำกัดสิทธิ์การใช้งานทั้งหมด {REDEEM_CODE_MAX_USES} ไอดีต่อโค้ด</p>
+        <p>• ใช้ได้ 1 บัญชี / 1 ครั้ง ต่อโค้ดเท่านั้น</p>
+        <p>• หมดอายุการใช้งานวันที่ {REDEEM_CODE_EXPIRES_LABEL_TH}</p>
       </div>
 
       {result && (
@@ -152,14 +184,6 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
           )}
           <div className="space-y-0.5">
             <div>{result.message}</div>
-            {result.ok && typeof result.remainingUses === 'number' && (
-              <div className="mt-1 inline-flex items-center gap-1.5 rounded border border-emerald-400/45 bg-emerald-900/50 px-2 py-0.5 text-[11px] font-extrabold tabular-nums text-emerald-100">
-                <span>จำนวนโค้ดที่เหลือ:</span>
-                <span>
-                  {result.remainingUses}/{result.maxUses ?? REDEEM_CODE_MAX_USES}
-                </span>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -167,7 +191,7 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
       <button
         type="submit"
         disabled={submitting || availableSlots.length === 0}
-        className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-[#e3be72]/85 bg-gradient-to-b from-[#a81a1a] via-[#7c0c0c] to-[#470404] px-4 py-2 text-sm font-extrabold text-white shadow-[0_6px_22px_rgba(124,12,12,0.5)] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+        className="frost-gold-btn inline-flex min-h-[44px] w-full items-center justify-center gap-2 px-4 py-2 text-sm font-extrabold text-[#1c1304] disabled:cursor-not-allowed disabled:opacity-45"
       >
         {submitting ? (
           <>
@@ -176,11 +200,49 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
           </>
         ) : (
           <>
-            <Gift className="h-4 w-4 text-[#f8d78b]" />
+            <Gift className="h-4 w-4" />
             <span>ยืนยันรับโค้ด</span>
           </>
         )}
       </button>
+
+      {centerPopup &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed inset-0 z-[320] flex items-center justify-center px-4"
+          >
+            <div
+              className={`w-full max-w-sm rounded-2xl border px-6 py-5 text-center shadow-[0_18px_48px_rgba(0,0,0,0.65)] backdrop-blur-md transition-all duration-200 ${
+                centerPopup.ok
+                  ? 'border-emerald-400/60 bg-[#081f1a]/75 text-emerald-100'
+                  : 'border-rose-400/60 bg-[#250b12]/75 text-rose-100'
+              }`}
+            >
+              <div className="mx-auto mb-2.5 flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/25">
+                {centerPopup.ok ? (
+                  <CheckCircle2 className="h-7 w-7 text-emerald-300" aria-hidden="true" />
+                ) : (
+                  <ShieldAlert className="h-7 w-7 text-rose-300" aria-hidden="true" />
+                )}
+              </div>
+              <div className="font-display text-base font-extrabold tracking-wide text-white">
+                {centerPopup.ok ? 'กรอกไอเทมโค้ดสำเร็จ!' : 'กรอกไอเทมโค้ดไม่สำเร็จ'}
+              </div>
+              {centerPopup.codeId && (
+                <div className="mt-1 inline-block rounded border border-white/20 bg-black/30 px-2.5 py-0.5 text-[11px] font-bold tracking-widest text-[#ffe7a3]">
+                  {centerPopup.codeId}
+                </div>
+              )}
+              <p className="mt-2 text-xs font-semibold leading-relaxed text-white/90">
+                {centerPopup.message}
+              </p>
+            </div>
+          </div>,
+          document.body,
+        )}
     </form>
   );
 };
@@ -215,10 +277,10 @@ export const RedeemCodeModal: React.FC<RedeemCodeModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="relative max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-xl border border-[#c59b4d]/60 bg-[#0d1320] text-[#f5efe0] shadow-[0_24px_80px_rgba(0,0,0,0.9)]"
+        className="frost-ornate-card relative max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto text-[#f0f6fc]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#c59b4d]/25 bg-gradient-to-r from-[#1a140c] via-[#121928] to-[#1a140c] px-5 py-4">
+        <div className="flex items-center justify-between border-b border-[#d4af5f]/25 bg-gradient-to-r from-[#0b1c31] via-[#132944] to-[#0b1c31] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-[#e0b868]/50 bg-[#2a1f10]">
               <Gift className="h-5 w-5 text-[#f2d084]" aria-hidden="true" />
@@ -261,7 +323,7 @@ export const RedeemCodeModal: React.FC<RedeemCodeModalProps> = ({
                   onClose();
                   onOpenLogin();
                 }}
-                className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-md border border-[#e3be72]/80 bg-gradient-to-b from-[#a81a1a] via-[#7c0c0c] to-[#470404] px-4 py-2 text-sm font-extrabold text-white transition hover:brightness-110"
+                className="frost-gold-btn inline-flex min-h-[42px] w-full items-center justify-center gap-2 px-4 py-2 text-sm font-extrabold text-[#1c1304]"
               >
                 <LogIn className="h-4 w-4" aria-hidden="true" />
                 <span>เข้าสู่ระบบ / สมัครไอดี</span>

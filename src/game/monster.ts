@@ -16,6 +16,14 @@ import {
   createAuraKnightBossGlbInstance,
   onCharacterGlbModelsReady,
 } from './character/glbModels';
+import {
+  createShadowReaperBossInstance,
+  isShadowReaperBossGlbsFailed,
+  onShadowReaperBossFailed,
+  onShadowReaperBossReady,
+  preloadShadowReaperBossGlbs,
+  type ShadowReaperBossHandle,
+} from './shadowReaperBoss';
 import { createBannerNameplateTexture } from './nameplateRenderer';
 import { PHARAOH_BOSS_CONFIG } from './pharaohSpawnConfig';
 import {
@@ -141,7 +149,7 @@ const DUNGEON_BOSS_SKILL_CFG = {
   lord: {
     slam: {
       radius: 10.5,
-      colorHex: 0xff2e00,
+      colorHex: 0x6366f1,
       windupSec: 1.15,
       attackSec: 0.78,
       cooldownSec: 6.5,
@@ -150,7 +158,7 @@ const DUNGEON_BOSS_SKILL_CFG = {
     wave: {
       width: 4.4,
       range: 24,
-      colorHex: 0xff4d1a,
+      colorHex: 0x60a5fa,
       windupSec: 0.95,
       attackSec: 0.68,
       cooldownSec: 5.2,
@@ -161,8 +169,8 @@ const DUNGEON_BOSS_SKILL_CFG = {
       length: 22,
       width: 4.2,
       halfWidth: 2.1,
-      colorHex: 0xd946ef,
-      coreColorHex: 0xfef08a,
+      colorHex: 0x4f46e5,
+      coreColorHex: 0xe0f2fe,
       windupSec: 1.25,
       attackSec: 0.76,
       cooldownSec: 9.0,
@@ -274,14 +282,14 @@ function getSharedLevelLabelTexture(
   nameColorHex = '#ffffff',
   showQuestIcon = false,
 ): { texture: THREE.CanvasTexture; aspectRatio: number } {
-  const showScroll = level === 33 && showQuestIcon;
-  const key = `${isBoss ? 'boss' : 'mob'}_${name}_${level}_${nameColorHex}_${showScroll}`;
+  const showScroll = Boolean(showQuestIcon);
+  const key = `${isBoss ? 'boss' : 'mob'}_${level}_${name}_${nameColorHex}_${showScroll}_${isBoss && level >= 50}`;
   const cached = levelLabelTexCache.get(key);
   if (cached) return cached;
 
   const text = isBoss
-    ? (showScroll ? `BOSS ${name} Lv.${level} 📜` : `BOSS ${name} Lv.${level}`)
-    : (showScroll ? `${name} Lv.${level} 📜` : `${name} Lv.${level}`);
+    ? (showScroll ? `Lv.${level} BOSS ${name} 📜` : `Lv.${level} BOSS ${name}`)
+    : (showScroll ? `Lv.${level} ${name} 📜` : `Lv.${level} ${name}`);
   const accentHex = isBoss ? '#fbbf24' : nameColorHex;
   const banner = createBannerNameplateTexture({
     text,
@@ -539,6 +547,8 @@ export class DemonMonster {
 
   private currentModelRoot: THREE.Group | null = null;
   private auraBossHandle: AuraKnightBossGlbHandle | null = null;
+  private reaperBossHandle: ShadowReaperBossHandle | null = null;
+  private reaperComboBeat: 0 | 1 | 2 = 0;
   private glbMeshes: THREE.Mesh[] = [];
   private glbMaterials: THREE.MeshStandardMaterial[] = [];
   private glbBaseEmissives: THREE.Color[] = [];
@@ -782,6 +792,36 @@ export class DemonMonster {
     };
 
     const attachModel = () => {
+      if (this.kind === 'lv70_dungeon_finalboss') {
+        const handle = createShadowReaperBossInstance(this.stats.targetHeight, track);
+        if (!handle) return false;
+        if (this.mixer && this.mixerRoot) {
+          this.mixer.stopAllAction();
+          this.mixer.uncacheRoot(this.mixerRoot);
+        }
+        this.mixer = null;
+        this.mixerRoot = null;
+        this.clipActions = {};
+        this.activeClipState = null;
+        if (this.reaperBossHandle) {
+          this.yawAlignGroup.remove(this.reaperBossHandle.root);
+          this.reaperBossHandle.dispose();
+        } else if (this.currentModelRoot) {
+          this.yawAlignGroup.remove(this.currentModelRoot);
+        }
+        this.reaperBossHandle = handle;
+        this.currentModelRoot = handle.root;
+        this.yawAlignGroup.add(handle.root);
+        this.glbMeshes = handle.meshes;
+        this.glbMaterials = handle.materials;
+        this.glbBaseEmissives = handle.materials.map((m) => m.emissive.clone());
+        this.animUniforms = null;
+        this.autoRig = null;
+        for (let i = 0; i < this.glbMeshes.length; i++) {
+          this.glbMeshes[i].castShadow = this.castShadowEnabled;
+        }
+        return true;
+      }
       if (this.kind === 'lv100_summit_raid_boss') {
         const handle = createAuraKnightBossGlbInstance(this.stats.targetHeight, track);
         if (!handle) return false;
@@ -828,7 +868,22 @@ export class DemonMonster {
     };
 
     if (!attachModel()) {
-      if (this.kind === 'lv100_summit_raid_boss') {
+      if (this.kind === 'lv70_dungeon_finalboss') {
+        if (isShadowReaperBossGlbsFailed()) {
+          attachFallback();
+        } else {
+          attachFallback();
+          void preloadShadowReaperBossGlbs().catch(() => {
+            attachFallback();
+          });
+          this.glbReadyUnsub = onShadowReaperBossReady(() => {
+            attachModel();
+          });
+          this.glbFailUnsub = onShadowReaperBossFailed(() => {
+            attachFallback();
+          });
+        }
+      } else if (this.kind === 'lv100_summit_raid_boss') {
         attachFallback();
         this.glbReadyUnsub = onCharacterGlbModelsReady(() => {
           attachModel();
@@ -1055,12 +1110,16 @@ export class DemonMonster {
         color: 0x0f172a,
         transparent: true,
         opacity: 0.85,
+        depthTest: false,
+        depthWrite: false,
         side: THREE.DoubleSide,
       }),
     );
     const barFillMat = track(
       new THREE.MeshBasicMaterial({
         color: this.isBoss ? 0xf97316 : 0xef4444,
+        depthTest: false,
+        depthWrite: false,
         side: THREE.DoubleSide,
       }),
     );
@@ -1069,6 +1128,7 @@ export class DemonMonster {
       new THREE.MeshBasicMaterial({
         map: lvBanner.texture,
         transparent: true,
+        depthTest: false,
         depthWrite: false,
         toneMapped: false,
         side: THREE.DoubleSide,
@@ -1076,15 +1136,18 @@ export class DemonMonster {
     );
 
     this.hpBarBg = new THREE.Mesh(track(new THREE.PlaneGeometry(barWidth, barHeight)), barBgMat);
+    this.hpBarBg.renderOrder = 20;
     this.hpBarFill = new THREE.Mesh(track(new THREE.PlaneGeometry(barWidth - 0.06, barHeight * 0.66)), barFillMat);
     this.hpBarFill.position.z = 0.005;
+    this.hpBarFill.renderOrder = 21;
 
-    const lvH = this.isBoss ? 0.52 : 0.27;
+    const lvH = this.isBoss ? 0.68 : 0.38;
     this.lvBadgeMesh = new THREE.Mesh(
       track(new THREE.PlaneGeometry(lvH * lvBanner.aspectRatio, lvH)),
       this.lvBadgeMat,
     );
-    this.lvBadgeMesh.position.set(0, this.isBoss ? 0.42 : 0.22, 0.005);
+    this.lvBadgeMesh.position.set(0, this.isBoss ? 0.50 : 0.28, 0.005);
+    this.lvBadgeMesh.renderOrder = 22;
     this.hpBarGroup.add(this.hpBarBg, this.hpBarFill, this.lvBadgeMesh);
 
     // Ground Lock-On Reticle Ring
@@ -1117,6 +1180,7 @@ export class DemonMonster {
     ) {
       const isIceBossInit = this.kind === 'lv90_ice_titan_boss';
       const isSummitBossInit = this.kind === 'lv100_summit_raid_boss';
+      const isLordBossInit = this.kind === 'lv70_dungeon_finalboss';
       const slamCfg =
         isSummitBossInit
           ? SUMMIT_BOSS_SKILL_CFG.plunge
@@ -1132,7 +1196,7 @@ export class DemonMonster {
         new THREE.ShaderMaterial({
           uniforms: {
             uColor: { value: new THREE.Color(slamCfg.colorHex) },
-            uAccent: { value: new THREE.Color(isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a) },
+            uAccent: { value: new THREE.Color(isLordBossInit ? 0xe0f2fe : isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a) },
             uProgress: { value: 0 },
             uTime: { value: 0 },
             uOpacity: { value: 0 },
@@ -1192,7 +1256,7 @@ export class DemonMonster {
         const borderGeo = track(new THREE.RingGeometry(slamCfg.radius * 0.96, slamCfg.radius * 1.01, 64));
         this.bossSlamBorderMat = track(
           new THREE.MeshBasicMaterial({
-            color: isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a,
+            color: isLordBossInit ? 0xe0f2fe : isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a,
             transparent: true,
             opacity: 0,
             side: THREE.DoubleSide,
@@ -1224,7 +1288,7 @@ export class DemonMonster {
         new THREE.ShaderMaterial({
           uniforms: {
             uColor: { value: new THREE.Color(waveCfg.colorHex) },
-            uAccent: { value: new THREE.Color(isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a) },
+            uAccent: { value: new THREE.Color(isLordBossInit ? 0xe0f2fe : isIceBossInit || isSummitBossInit ? 0xe0f7ff : 0xfef08a) },
             uProgress: { value: 0 },
             uTime: { value: 0 },
             uOpacity: { value: 0 },
@@ -2412,6 +2476,21 @@ export class DemonMonster {
         hitRecoil: 0,
       });
     }
+    if (this.reaperBossHandle) {
+      this.reaperBossHandle.updatePose({
+        dt,
+        animTime: this.animTime,
+        gaitPhase: this.gaitPhase,
+        walkAmp: 0,
+        state: 'dead',
+        stateTimer: t,
+        windupDur: 1,
+        attackDur: 1,
+        activeSkill: 'none',
+        comboBeat: this.reaperComboBeat,
+        hitRecoil: 0,
+      });
+    }
     this.hideAttackVfx();
     this.crossFadeToClip('death', 0.14);
 
@@ -2487,7 +2566,7 @@ export class DemonMonster {
     );
     this.lvBadgeMat.map = lvBanner.texture;
     this.lvBadgeMat.needsUpdate = true;
-    const lvH = this.isBoss ? 0.52 : 0.27;
+    const lvH = this.isBoss ? 0.68 : 0.38;
     const nextW = lvH * lvBanner.aspectRatio;
     const oldGeo = this.lvBadgeMesh.geometry as THREE.PlaneGeometry;
     if (Math.abs((oldGeo.parameters?.width ?? nextW) - nextW) > 0.02) {
@@ -2497,7 +2576,6 @@ export class DemonMonster {
   }
 
   public setQuestIconVisible(visible: boolean): void {
-    if (this.level !== 33) return;
     const next = Boolean(visible);
     if (this.showQuestIcon === next) return;
     this.showQuestIcon = next;
@@ -2538,6 +2616,19 @@ export class DemonMonster {
         this.hpBarFill.position.x = -(1 - ratio) * (fillWidth * 0.5);
       }
       this.hpBarGroup.lookAt(cameraPos);
+      const distToCam = Math.hypot(
+        cameraPos.x - this.position.x,
+        cameraPos.y - (this.position.y + this.stats.hpBarHeight),
+        cameraPos.z - this.position.z,
+      );
+      const scaleMult = THREE.MathUtils.clamp(
+        distToCam / 10.5,
+        this.isBoss ? 0.72 : 0.72,
+        this.isBoss ? 2.75 : 3.0,
+      );
+      this.hpBarGroup.scale.setScalar(scaleMult);
+      this.hpBarGroup.position.y =
+        this.stats.hpBarHeight + Math.max(0, scaleMult - 1) * (this.isBoss ? 0.52 : 0.30);
     }
     this.targetLockRing.visible = this.isLocked && sameFloor;
     if (this.targetLockRing.visible) {
@@ -2727,7 +2818,17 @@ export class DemonMonster {
           this.stats.archetype === 'biped_warrior' ||
           this.stats.archetype === 'biped_colossus' ||
           this.stats.archetype === 'biped_shaman';
-        if (this.activeBossSkill === 'none') {
+        if (this.kind === 'lv70_dungeon_finalboss') {
+          this.reaperComboBeat = ((this.attackCount - 1) % 3) as 0 | 1 | 2;
+          const isHeavyBeat = this.reaperComboBeat === 2;
+          this.attackStyleNum = isHeavyBeat ? 2 : 0;
+          this.attackSwingHand = this.reaperComboBeat === 1 ? 'left' : 'right';
+          this.reaperBossHandle?.triggerSlashVfx(
+            this.activeBossSkill === 'lord_hellfire_slam' || this.activeBossSkill === 'lord_cataclysm_cross'
+              ? 2
+              : this.reaperComboBeat,
+          );
+        } else if (this.activeBossSkill === 'none') {
           if (isBipedArmed && this.attackCount % 3 === 2) {
             this.attackStyleNum = 1; // 360° spinning whirlwind sword slash
             this.attackSwingHand = 'right';
@@ -2906,6 +3007,7 @@ export class DemonMonster {
             isRanged: true,
             vfxColorHex: waveCfg.colorHex,
             projectileSpeed: waveCfg.speed,
+            monsterKind: this.stats.kind,
           });
         } else if (isSlamSkillActive) {
           const slamCfg =
@@ -2925,6 +3027,7 @@ export class DemonMonster {
             aoeRadius: slamCfg.radius,
             isRanged: false,
             vfxColorHex: slamCfg.colorHex,
+            monsterKind: this.stats.kind,
           });
         } else if (isCrossSkillActive) {
           const crossCfg = DUNGEON_BOSS_SKILL_CFG.lord.cross;
@@ -2942,6 +3045,7 @@ export class DemonMonster {
             crossHalfWidth: crossCfg.halfWidth,
             isRanged: false,
             vfxColorHex: crossCfg.colorHex,
+            monsterKind: this.stats.kind,
           });
         } else {
           const reach = (this.bossSlamMode ? this.stats.hitReach + 1.3 : this.stats.hitReach) + (this.isBoss ? 0.6 : 0.25);
@@ -3629,6 +3733,28 @@ export class DemonMonster {
         hitRecoil: this.hitRecoilAnim,
       });
     }
+    if (this.reaperBossHandle) {
+      const effectiveBeat: 0 | 1 | 2 =
+        this.state === 'windup'
+          ? ((this.attackCount % 3) as 0 | 1 | 2)
+          : this.reaperComboBeat;
+      this.reaperBossHandle.updatePose({
+        dt,
+        animTime: this.animTime,
+        gaitPhase: this.gaitPhase,
+        walkAmp: this.walkAmp,
+        state: this.state,
+        stateTimer: this.stateTimer,
+        windupDur,
+        attackDur,
+        activeSkill: this.activeBossSkill,
+        comboBeat: effectiveBeat,
+        hitRecoil: this.hitRecoilAnim,
+      });
+      // Suppress legacy flat swipeArcMesh so custom 3-hit dark scythe crescents render cleanly
+      swipeOpacity = 0;
+      groundRotY = 0;
+    }
 
     if (!this.mixer && this.autoRig) {
       const rig = this.autoRig;
@@ -4061,6 +4187,10 @@ export class DemonMonster {
     if (this.auraBossHandle) {
       this.auraBossHandle.dispose();
       this.auraBossHandle = null;
+    }
+    if (this.reaperBossHandle) {
+      this.reaperBossHandle.dispose();
+      this.reaperBossHandle = null;
     }
     this.disposables.forEach((d) => d.dispose());
     this.disposables.length = 0;

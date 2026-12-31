@@ -180,13 +180,13 @@ function createGlbPropLoader(
 
 const mapfaloLoader = createGlbPropLoader(
   '/models/mapfalo-v1.glb',
-  'ไม่สามารถโหลดโมเดลทางเข้าวิหารแห่งฟาโรได้',
+  'ไม่สามารถโหลดโมเดลทางเข้าสุสารแห่งอดูบิสได้',
   { roughness: 0.86, metalness: 0.06, envMapIntensity: 0.68 },
 );
 
 const mapaccLoader = createGlbPropLoader(
   '/models/mapacc-v1.glb',
-  'ไม่สามารถโหลดโมเดลสิ่งประกอบฉากวิหารแห่งฟาโรได้',
+  'ไม่สามารถโหลดโมเดลสิ่งประกอบฉากสุสารแห่งอดูบิสได้',
   { roughness: 0.8, metalness: 0.08, envMapIntensity: 0.82 },
 );
 

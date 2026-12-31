@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, BookOpen, ChevronLeft, ChevronRight, Clock, Crown, Eye, EyeOff, Hammer, LayoutGrid, LogOut, Navigation, Pickaxe, ScrollText, ShoppingBag, Skull, Sparkles, Swords, TrendingUp, Trophy, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookOpen, ChevronLeft, ChevronRight, Clock, CloudOff, Crown, Eye, EyeOff, Hammer, LayoutGrid, LogOut, Navigation, Pickaxe, RefreshCw, ScrollText, ShoppingBag, Skull, Sparkles, Swords, TrendingUp, Trophy, X } from 'lucide-react';
 import type { PendingRewardRecord } from '../firebase/redeemService';
 import type { AtmosphereMode, CameraPreset, HudSnapshot, QuestAutoWalkTargetKind } from '../game/GameEngine';
-import type { BagItemId, CashPotionId } from '../game/inventory';
+import type { BagItemId, CashPotionId, SavedLocationEntry, SealedOptionScrollEntry, UtilityScrollId } from '../game/inventory';
 import type { CharacterClass, MapBiome, PortalDef } from '../game/mapData';
-import type { GameSettings, SkillHotbarsConfig } from '../game/settings';
+import type { StoryNpcId } from '../game/questData';
+import { getActiveStoryQuest, getNextAvailableQuest, getStoryNpcLabel, isActiveQuestReadyToTurnIn } from '../game/questEngine';
+import { getUnlockedCutsceneIds, STORY_CUTSCENES } from '../game/storyCutscenes';
+import { isDesktopPlatform, type GameSettings, type SkillHotbarsConfig } from '../game/settings';
 import type { ArmorSetTier, GearPieceSlot, GearSlotTier, StatKey } from '../game/progression';
 import type { SkillSlot } from '../game/skills';
 import type { ChatChannel, ChatMessage, RemotePlayerSummary } from '../shared/multiplayer';
@@ -18,8 +21,10 @@ import { ComboBar } from './hud/ComboBar';
 import { CombatControls } from './hud/CombatControls';
 import { InventoryModal } from './hud/InventoryModal';
 import { KnightMenuModal, type KnightMenuTab } from './hud/KnightMenuModal';
+import { UtilityScrollModal, type UtilityScrollModalMode } from './hud/UtilityScrollModal';
 import { AutoHuntModal } from './hud/AutoHuntModal';
 import { MinimapWidget } from './hud/MinimapWidget';
+import { MiningProgressWidget } from './hud/MiningProgressWidget';
 import { PartyPanel } from './hud/PartyPanel';
 import { PerfProfilerOverlay } from './hud/PerfProfilerOverlay';
 import { PingBadge } from './hud/PingBadge';
@@ -106,8 +111,20 @@ export interface GameHUDProps {
   ) => boolean;
   onBuyShopGear: (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => { ok: boolean; message: string };
   onSellInventoryItem: (itemId: BagItemId, sellAll?: boolean, gearUid?: string, quantity?: number) => boolean;
+  onSellInventoryItemsBatch?: (
+    items: ReadonlyArray<{ itemId: BagItemId; gearUid?: string; quantity?: number; sellAll?: boolean }>,
+  ) => { ok: boolean; soldItems: number; soldQty: number; totalGold: number };
   onBuyCashShopItem?: (potionId: CashPotionId, mode: 'single' | 'bundle') => { ok: boolean; message: string };
   onBuyCashWarpScrolls?: () => { ok: boolean; message: string };
+  onBuyCashUtilityScroll?: (scrollId: UtilityScrollId) => { ok: boolean; message: string };
+  onBuyGeneralUtilityScroll?: (scrollId: 'location_save_scroll' | 'location_warp_scroll', count?: number) => { ok: boolean; message: string };
+  onUseOptionResetScroll?: (tier: ArmorSetTier, piece: GearPieceSlot, gearUid?: string) => { ok: boolean; message: string };
+  onUseStatResetScroll?: () => { ok: boolean; refundedPoints: number; message: string };
+  onSaveLocationScroll?: (name: string, overwriteId?: string) => { ok: boolean; entry?: SavedLocationEntry; message: string };
+  onDeleteSavedLocation?: (locationId: string) => { ok: boolean; message: string };
+  onWarpToSavedLocation?: (locationId: string) => { ok: boolean; message: string };
+  onSealGearOptionsScroll?: (tier: ArmorSetTier, piece: GearPieceSlot, gearUid?: string) => { ok: boolean; sealed?: SealedOptionScrollEntry; message: string };
+  onApplySealedOptionsScroll?: (sealedScrollId: string, tier: ArmorSetTier, piece: GearPieceSlot, gearUid?: string) => { ok: boolean; message: string };
   onWarpScrollSelect?: (dest: WarpDestinationOption) => void;
   openWorldMapCounter?: number;
   getMinimapObstacles?: () => Array<{ x: number; z: number; radius: number }>;
@@ -119,6 +136,12 @@ export interface GameHUDProps {
   openSkillMasterCounter?: number;
   onLearnSkill?: (skillId: string) => { ok: boolean; message?: string };
   openVillageChiefCounter?: number;
+  openWarpScrollCounter?: number;
+  onOpenNpcDialogue?: (npcId: StoryNpcId) => void;
+  onOpenStoryCodex?: () => void;
+  onAcceptStoryQuest?: (questId: string) => void;
+  onCompleteStoryQuest?: (questId: string) => void;
+  onOpenCutsceneReplay?: (cutsceneId: string) => void;
   onAcceptTransformQuest?: () => { ok: boolean; message: string };
   onCompleteTransformQuest?: () => { ok: boolean; message: string };
   onSkillTriggerById?: (skillId: string) => void;
@@ -189,8 +212,10 @@ export interface GameHUDProps {
   onToggleAutoHunt?: () => void;
   onSetAutoHuntConfig?: (cfg: {
     radius?: number;
+    skillOrderMode?: 'cooldown' | 'sequence';
     skills?: string[];
     buffs?: string[];
+    autoPotions?: import('../game/inventory').CashPotionId[];
     enabled?: boolean;
     settingsOpen?: boolean;
     autoPickup?: boolean;
@@ -205,6 +230,16 @@ export interface GameHUDProps {
   onComboEdgeExpired?: () => void;
   onStartQuestAutoWalk?: (kind: QuestAutoWalkTargetKind) => void;
   onStopQuestAutoWalk?: () => void;
+  cloudFallbackNotice?: {
+    reason: 'quota' | 'offline' | 'error';
+    pendingCount: number;
+    message: string;
+  } | null;
+  onManualSave?: () => Promise<boolean | void> | void;
+  redeemUser?: import('firebase/auth').User | null;
+  playerSave?: import('../game/mapData').PlayerSaveData | null;
+  characterSlots?: import('../game/mapData').PlayerSaveData[];
+  onRedeemCodeSuccess?: (result: import('../firebase/redeemService').RedeemCodeResult) => void;
 }
 
 type TopRightMenuItem = {
@@ -261,8 +296,18 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onBuyShopItem,
   onBuyShopGear,
   onSellInventoryItem,
+  onSellInventoryItemsBatch,
   onBuyCashShopItem,
   onBuyCashWarpScrolls,
+  onBuyCashUtilityScroll,
+  onBuyGeneralUtilityScroll,
+  onUseOptionResetScroll,
+  onUseStatResetScroll,
+  onSaveLocationScroll,
+  onDeleteSavedLocation,
+  onWarpToSavedLocation,
+  onSealGearOptionsScroll,
+  onApplySealedOptionsScroll,
   onWarpScrollSelect,
   openWorldMapCounter = 0,
   getMinimapObstacles,
@@ -274,6 +319,12 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   openSkillMasterCounter = 0,
   onLearnSkill,
   openVillageChiefCounter = 0,
+  openWarpScrollCounter = 0,
+  onOpenNpcDialogue,
+  onOpenStoryCodex,
+  onAcceptStoryQuest,
+  onCompleteStoryQuest,
+  onOpenCutsceneReplay,
   onAcceptTransformQuest,
   onCompleteTransformQuest,
   onSkillTriggerById,
@@ -338,13 +389,27 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onComboEdgeExpired,
   onStartQuestAutoWalk,
   onStopQuestAutoWalk,
+  cloudFallbackNotice = null,
+  onManualSave,
+  redeemUser = null,
+  playerSave = null,
+  characterSlots = [],
+  onRedeemCodeSuccess,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rewardOpen, setRewardOpen] = useState(false);
   const [bagOpen, setBagOpen] = useState(false);
   const [warpScrollOpen, setWarpScrollOpen] = useState(false);
+  const [utilityScrollModal, setUtilityScrollModal] = useState<UtilityScrollModalMode | null>(null);
   const [terrainMapOpen, setTerrainMapOpen] = useState(false);
   const [characterOpen, setCharacterOpen] = useState(false);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => isDesktopPlatform());
+
+  useEffect(() => {
+    const syncPlatform = () => setIsDesktop(isDesktopPlatform());
+    window.addEventListener('resize', syncPlatform);
+    return () => window.removeEventListener('resize', syncPlatform);
+  }, []);
 
   useEffect(() => {
     if (openWorldMapCounter > 0) {
@@ -363,6 +428,21 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   const [guildModalOpen, setGuildModalOpen] = useState(false);
   const [friendsModalOpen, setFriendsModalOpen] = useState(false);
   const [autoSettingsOpen, setAutoSettingsOpen] = useState(false);
+  const [showQuestTrackerHud, setShowQuestTrackerHud] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('aether_knight_show_quest_hud_v1') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const handleToggleQuestTrackerHud = useCallback((show: boolean) => {
+    setShowQuestTrackerHud(show);
+    try {
+      localStorage.setItem('aether_knight_show_quest_hud_v1', show ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [floatingChats, setFloatingChats] = useState<FloatingChatWindowState[]>([]);
   const [floorAnnouncement, setFloorAnnouncement] = useState<{
     key: number;
@@ -401,10 +481,10 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       prev === null ? 'enter' : activeTempleFloor > prev ? 'down' : 'up';
     const subtitle =
       direction === 'down'
-        ? `ลงสู่ชั้น ${activeTempleFloor} · วิหารแห่งฟาโร`
+        ? `ลงสู่ชั้น ${activeTempleFloor} · สุสารแห่งอดูบิส`
         : direction === 'up'
-          ? `กลับขึ้นมาชั้น ${activeTempleFloor} · วิหารแห่งฟาโร`
-          : `เข้าสู่ชั้น ${activeTempleFloor} · วิหารแห่งฟาโร`;
+          ? `กลับขึ้นมาชั้น ${activeTempleFloor} · สุสารแห่งอดูบิส`
+          : `เข้าสู่ชั้น ${activeTempleFloor} · สุสารแห่งอดูบิส`;
 
     const id = ++floorBannerIdRef.current;
     setFloorAnnouncement({
@@ -460,6 +540,19 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
     }
   }, [openVillageChiefCounter]);
 
+  useEffect(() => {
+    if (openWarpScrollCounter > 0) {
+      setSettingsOpen(false);
+      setRewardOpen(false);
+      setBagOpen(false);
+      setCharacterOpen(false);
+      setSkillMasterOpen(false);
+      setVillageChiefOpen(false);
+      setKnightModalTab(null);
+      setWarpScrollOpen(true);
+    }
+  }, [openWarpScrollCounter]);
+
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const closeReward = useCallback(() => setRewardOpen(false), []);
   const closeBag = useCallback(() => setBagOpen(false), []);
@@ -512,12 +605,12 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
     setFloatingChats((prev) => prev.filter((w) => w.friendId !== friendId));
   }, []);
 
-  // Keyboard shortcut: B / I = Bag & 8-Slot Equipment Window
+  // PC Keyboard shortcuts: B/I = Bag, K = Skills, L = Quests, M = World Map, Escape = Unhide UI
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat) return;
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
 
       if (e.code === 'Escape' && uiHidden) {
         e.preventDefault();
@@ -525,8 +618,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         return;
       }
 
+      if (uiHidden) return;
       if (e.code === 'KeyB' || e.code === 'KeyI') {
-        if (uiHidden) return;
         e.preventDefault();
         setSettingsOpen(false);
         setRewardOpen(false);
@@ -535,6 +628,28 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         setGuildModalOpen(false);
         setFriendsModalOpen(false);
         setBagOpen((prev) => !prev);
+      } else if (e.code === 'KeyK') {
+        e.preventDefault();
+        setSettingsOpen(false);
+        setRewardOpen(false);
+        setBagOpen(false);
+        setCharacterOpen(false);
+        setGuildModalOpen(false);
+        setFriendsModalOpen(false);
+        setKnightModalTab((prev) => (prev === 'skills' ? null : 'skills'));
+      } else if (e.code === 'KeyL') {
+        e.preventDefault();
+        setSettingsOpen(false);
+        setRewardOpen(false);
+        setBagOpen(false);
+        setCharacterOpen(false);
+        setGuildModalOpen(false);
+        setFriendsModalOpen(false);
+        setKnightModalTab((prev) => (prev === 'quests' ? null : 'quests'));
+      } else if (e.code === 'KeyM') {
+        e.preventDefault();
+        setWarpScrollOpen(false);
+        setTerrainMapOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -624,6 +739,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         visible={hud.levelUpFlash}
         playerLevel={hud.playerLevel}
         playerAtk={hud.playerAtk}
+        playerDamageType={hud.playerDamageType}
         playerDef={hud.playerDef}
         playerMaxHp={hud.playerMaxHp}
         availableStatPoints={hud.availableStatPoints}
@@ -694,9 +810,52 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         </div>
       )}
 
-      {/* Compact Asset Failure Alert (Fixed overlay, never pushes top/center HUD) */}
-      <div className="pointer-events-none fixed left-2 top-[clamp(96px,17dvh,138px)] z-30">
+      {/* GM Top-Screen Announcement (Frameless red text, no background, 5 seconds) */}
+      {hud.gmAnnouncement && (
+        <div
+          key={hud.gmAnnouncement.id}
+          role="alert"
+          aria-live="assertive"
+          className="pointer-events-none fixed inset-x-0 top-[clamp(44px,8.5dvh,82px)] z-[70] flex justify-center bg-transparent px-4"
+        >
+          <p
+            style={{
+              textShadow: '0 2px 6px rgba(0,0,0,0.88), 0 0 12px rgba(0,0,0,0.78)',
+            }}
+            className="max-w-3xl break-words bg-transparent text-center text-lg font-black tracking-wide text-red-500 sm:text-xl md:text-2xl"
+          >
+            ทีมงาน : {hud.gmAnnouncement.text}
+          </p>
+        </div>
+      )}
+
+      {/* Compact Asset Failure Alert & Cloud Sync Fallback Notice (Fixed overlay, never pushes top/center HUD) */}
+      <div className="pointer-events-none fixed left-2 top-[clamp(96px,17dvh,138px)] z-30 flex flex-col items-start gap-1.5">
         <AssetFailureBanner compact />
+        {cloudFallbackNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-auto flex max-w-[320px] items-center gap-1.5 rounded-lg border border-amber-400/65 bg-stone-950/90 px-2.5 py-1 text-[10.5px] font-bold text-amber-100 shadow-[0_6px_18px_rgba(0,0,0,0.7)] backdrop-blur-sm"
+          >
+            <CloudOff className="h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+            <span className="leading-tight">
+              {cloudFallbackNotice.message}
+              {cloudFallbackNotice.pendingCount > 1 ? ` (${cloudFallbackNotice.pendingCount})` : ''}
+            </span>
+            {onManualSave && (
+              <button
+                type="button"
+                onClick={() => void onManualSave()}
+                title="ลองซิงก์ขึ้นคลาวด์อีกครั้ง"
+                className="ml-1 inline-flex shrink-0 items-center gap-1 rounded border border-amber-300/60 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200 transition hover:bg-amber-500/35"
+              >
+                <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>ซิงก์ใหม่</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Subtle Crimson Damage Vignette */}
@@ -779,6 +938,45 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             setBagOpen(false);
             setWarpScrollOpen(true);
           }}
+          onOpenUtilityScroll={(scrollMode) => {
+            setBagOpen(false);
+            setUtilityScrollModal(scrollMode);
+          }}
+        />
+      )}
+
+      {!uiHidden && utilityScrollModal && (
+        <UtilityScrollModal
+          mode={utilityScrollModal}
+          characterClass={hud.characterClass}
+          inventory={hud.inventory}
+          allocatedStats={hud.allocatedStats}
+          currentMapId={currentMapId ?? ''}
+          currentMapName={hud.minimap.mapName || currentMapId || ''}
+          playerX={hud.minimap.playerX ?? 0}
+          playerZ={hud.minimap.playerZ ?? 0}
+          onClose={() => setUtilityScrollModal(null)}
+          onUseOptionReset={(tier, piece, gearUid) =>
+            onUseOptionResetScroll?.(tier, piece, gearUid) ?? { ok: false, message: 'ไม่พร้อมใช้งาน' }
+          }
+          onUseStatReset={() =>
+            onUseStatResetScroll?.() ?? { ok: false, refundedPoints: 0, message: 'ไม่พร้อมใช้งาน' }
+          }
+          onSaveLocation={(name, overwriteId) =>
+            onSaveLocationScroll?.(name, overwriteId) ?? { ok: false, message: 'ไม่พร้อมใช้งาน' }
+          }
+          onDeleteLocation={(locId) =>
+            onDeleteSavedLocation?.(locId) ?? { ok: false, message: 'ไม่พร้อมใช้งาน' }
+          }
+          onWarpToLocation={(locId) =>
+            onWarpToSavedLocation?.(locId) ?? { ok: false, message: 'ไม่พร้อมใช้งาน' }
+          }
+          onSealGearOptions={(tier, piece, gearUid) =>
+            onSealGearOptionsScroll?.(tier, piece, gearUid) ?? { ok: false, message: 'ไม่พร้อมใช้งาน' }
+          }
+          onApplySealedOptions={(sealedId, tier, piece, gearUid) =>
+            onApplySealedOptionsScroll?.(sealedId, tier, piece, gearUid) ?? { ok: false, message: 'ไม่พร้อมใช้งาน' }
+          }
         />
       )}
 
@@ -834,6 +1032,10 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           playerExp={hud.playerExp}
           playerExpToNext={hud.playerExpToNext}
           playerAtk={hud.playerAtk}
+          playerPhysicalAtk={hud.playerPhysicalAtk}
+          playerMagicAtk={hud.playerMagicAtk}
+          playerDamageType={hud.playerDamageType}
+          playerAttackSpeedMult={hud.playerAttackSpeedMult}
           playerDef={hud.playerDef}
           allocatedStats={hud.allocatedStats}
           availableStatPoints={hud.availableStatPoints}
@@ -843,6 +1045,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           armorEquipped={armorEquipped}
           equippedSet={hud.equippedSet}
           equippedGear={hud.equippedGear}
+          armorPlus15Pieces={hud.armorPlus15Pieces}
           isDivine={isDivine}
           skillKit={hud.skillKit}
           monstersSlain={hud.monstersSlain}
@@ -918,14 +1121,25 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onBuyItem={onBuyShopItem}
           onBuyCashItem={onBuyCashShopItem}
           onBuyCashWarpScrolls={onBuyCashWarpScrolls}
+          onBuyCashUtilityScroll={onBuyCashUtilityScroll}
+          onBuyGeneralUtilityScroll={onBuyGeneralUtilityScroll}
           onBuyGear={onBuyShopGear}
           onSellItem={onSellInventoryItem}
+          onSellItemsBatch={onSellInventoryItemsBatch}
           transformUnlocked={hud.transformUnlocked}
           transformQuestStatus={hud.transformQuestStatus}
           transformQuestKills={hud.transformQuestKills}
           questAutoWalk={hud.questAutoWalk}
           onStartQuestAutoWalk={onStartQuestAutoWalk}
           onStopQuestAutoWalk={onStopQuestAutoWalk}
+          storyQuestState={hud.storyQuestState}
+          onOpenNpcDialogue={onOpenNpcDialogue}
+          onAcceptStoryQuest={onAcceptStoryQuest}
+          onCompleteStoryQuest={onCompleteStoryQuest}
+          onOpenStoryCodex={onOpenStoryCodex}
+          onOpenCutsceneReplay={onOpenCutsceneReplay}
+          showQuestTrackerHud={showQuestTrackerHud}
+          onToggleQuestTrackerHud={handleToggleQuestTrackerHud}
         />
       )}
 
@@ -954,8 +1168,11 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           learnedSkills={hud.learnedSkills}
           enabled={hud.autoHunt.enabled}
           radius={hud.autoHunt.radius}
+          skillOrderMode={hud.autoHunt.skillOrderMode}
           autoSkills={hud.autoHunt.skills}
           autoBuffs={hud.autoHunt.buffs}
+          autoPotions={hud.autoHunt.autoPotions ?? []}
+          cashPotions={hud.inventory.cashPotions}
           autoPickup={hud.autoHunt.autoPickup}
           autoHpPotion={hud.autoHunt.autoHpPotion}
           autoHpThreshold={hud.autoHunt.autoHpThreshold}
@@ -1100,6 +1317,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onToggleFullscreen={onToggleFullscreen}
           onSwitchCharacter={onSwitchCharacter}
           onSwitchAccount={onSwitchAccount}
+          onManualSave={onManualSave}
+          cloudFallbackNotice={cloudFallbackNotice}
           isGmAccount={isGmAccount}
           playerLevel={hud.playerLevel}
           playerGold={hud.inventory.gold}
@@ -1111,6 +1330,10 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           onGmSpawnAllItems={onGmSpawnAllItems}
           onGmSpawnItem={onGmSpawnItem}
           onGmMaxUpgrades={onGmMaxUpgrades}
+          redeemUser={redeemUser}
+          playerSave={playerSave}
+          characterSlots={characterSlots}
+          onRedeemCodeSuccess={onRedeemCodeSuccess}
         />
       )}
 
@@ -1203,7 +1426,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                 <TrendingUp className="h-3 w-3 shrink-0 animate-bounce text-amber-300" aria-hidden="true" />
                 <span className="truncate">
                   {justLeveledUpAlert
-                    ? `เลเวลอัพ! กดอัพสเตตัส (+${hud.availableStatPoints} แต้ม)`
+                    ? 'เลเวลของคุณอัพแล้ว'
                     : `มีแต้มสเตตัสรออัพ (+${hud.availableStatPoints} แต้ม)`}
                 </span>
               </button>
@@ -1218,7 +1441,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
               </button>
             </div>
           )}
-          {(hud.playerLevel >= 30 || hud.transformQuestStatus === 'active') &&
+          {showQuestTrackerHud &&
+            (hud.playerLevel >= 30 || hud.transformQuestStatus === 'active') &&
             !hud.transformUnlocked &&
             !portalTransition.active && (() => {
               const isActive = hud.transformQuestStatus === 'active';
@@ -1229,7 +1453,17 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                 hud.questAutoWalk?.active && hud.questAutoWalk.targetKind === 'transform_quest';
               return (
                 <div
-                  className={`mt-1 flex w-full flex-col gap-1 rounded-lg border px-2 py-1.5 shadow-[0_2px_10px_rgba(0,0,0,0.45)] portrait:max-w-[248px] landscape:max-w-[348px] ${
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setKnightModalTab('quests')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setKnightModalTab('quests');
+                    }
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={`pointer-events-auto mt-1 flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-2 py-1.5 shadow-[0_2px_10px_rgba(0,0,0,0.45)] transition hover:brightness-110 portrait:max-w-[248px] landscape:max-w-[348px] ${
                     isReadyToTurnIn
                       ? 'border-emerald-300/50 bg-emerald-950/25 text-emerald-100'
                       : isActive
@@ -1284,7 +1518,8 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                     >
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation();
                           if (isAutoWalkingThis) {
                             onStopQuestAutoWalk?.();
                           } else {
@@ -1311,6 +1546,152 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
                       )}
                     </div>
                   )}
+                </div>
+              );
+            })()}
+          {/* Compact Main Story Quest Tracker (Lv.1-100) + Codex Replay Button */}
+          {showQuestTrackerHud &&
+            !portalTransition.active &&
+            hud.storyQuestState &&
+            (() => {
+              const activeQ = getActiveStoryQuest(hud.storyQuestState);
+              const nextQ = !activeQ
+                ? getNextAvailableQuest(hud.storyQuestState, hud.playerLevel)
+                : null;
+              const q = activeQ ?? nextQ;
+              const ready = activeQ ? isActiveQuestReadyToTurnIn(hud.storyQuestState) : false;
+              const pct =
+                activeQ && activeQ.objectiveType !== 'talk_npc'
+                  ? Math.min(
+                      100,
+                      Math.round(
+                        (hud.storyQuestState.activeProgress / Math.max(1, activeQ.targetCount)) *
+                          100,
+                      ),
+                    )
+                  : ready
+                    ? 100
+                    : 0;
+              const isRelayAlert = Boolean(q && q.band === 'relay_1_5');
+              const isWalkingStory =
+                hud.questAutoWalk?.active && hud.questAutoWalk.targetKind === 'story_quest';
+              if (!q && !onOpenStoryCodex) return null;
+              return (
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setKnightModalTab('quests')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setKnightModalTab('quests');
+                    }
+                  }}
+                  className={`pointer-events-auto mt-1 flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-2 py-1.5 text-amber-50 transition portrait:max-w-[248px] landscape:max-w-[348px] ${
+                    isRelayAlert
+                      ? 'animate-pulse border-amber-300/95 bg-amber-950/75 shadow-[0_0_18px_rgba(251,191,36,0.55)] hover:border-amber-200'
+                      : 'border-amber-400/35 bg-stone-950/75 shadow-[0_2px_10px_rgba(0,0,0,0.45)] hover:border-amber-300/70'
+                  }`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  {q && (
+                    <>
+                      <div className="flex items-center justify-between gap-2 text-[9.5px] font-extrabold leading-tight sm:text-[10px]">
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-amber-200">
+                          {isRelayAlert && (
+                            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-300 shadow-[0_0_8px_#fde047]" />
+                          )}
+                          <span className="truncate">
+                            {isRelayAlert
+                              ? activeQ
+                                ? `พูดคุยจบเควส: `
+                                : 'พูดคุยเควสถัดไป: '
+                              : activeQ
+                                ? ready
+                                  ? 'กลับไปส่ง NPC: '
+                                  : 'เควสหลัก: '
+                                : 'รับเควสได้: '}
+                            {q.title}
+                          </span>
+                        </span>
+                        <span
+                          className={`shrink-0 tabular-nums ${
+                            ready || isRelayAlert ? 'text-emerald-200' : 'text-amber-300'
+                          }`}
+                        >
+                          {activeQ
+                            ? activeQ.objectiveType === 'talk_npc' || ready
+                              ? `คุย ${getStoryNpcLabel(activeQ.turnInNpcId)}`
+                              : `${hud.storyQuestState.activeProgress}/${activeQ.targetCount}`
+                            : getStoryNpcLabel(q.giverNpcId)}
+                        </span>
+                      </div>
+                      {activeQ && (
+                        <div className="h-1 w-full overflow-hidden rounded-full bg-black/55">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              ready ? 'bg-emerald-400' : 'bg-amber-400'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                    {q && onOpenNpcDialogue && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if ((activeQ || isRelayAlert) && onStartQuestAutoWalk) {
+                            if (isWalkingStory) {
+                              onStopQuestAutoWalk?.();
+                            } else {
+                              onStartQuestAutoWalk('story_quest');
+                            }
+                          } else {
+                            onOpenNpcDialogue(q.giverNpcId);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[9px] font-extrabold transition hover:brightness-110 ${
+                          isRelayAlert
+                            ? 'border-amber-300 bg-amber-900/80 text-amber-50'
+                            : 'border-sky-400/55 bg-sky-950/70 text-sky-100'
+                        }`}
+                      >
+                        <Navigation className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {activeQ
+                            ? isWalkingStory
+                              ? `หยุดวิ่ง (${hud.questAutoWalk.distanceM}m)`
+                              : ready
+                                ? isRelayAlert
+                                  ? `ไปคุยกับ ${getStoryNpcLabel(activeQ.turnInNpcId)}`
+                                  : `เดินไปส่ง ${getStoryNpcLabel(activeQ.turnInNpcId)}`
+                                : 'วิ่งไปหาเป้าหมาย'
+                            : isRelayAlert
+                              ? `เดินไปคุยกับ ${getStoryNpcLabel(q.giverNpcId)}`
+                              : `ไปรับเควส (${getStoryNpcLabel(q.giverNpcId)})`}
+                        </span>
+                      </button>
+                    )}
+                    {onOpenStoryCodex && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenStoryCodex();
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-amber-400/45 bg-amber-950/60 px-2 py-0.5 text-[9px] font-extrabold text-amber-100 transition hover:brightness-110"
+                      >
+                        <BookOpen className="h-2.5 w-2.5 shrink-0 text-amber-300" aria-hidden="true" />
+                        <span>
+                          คลังเนื้อเรื่อง ({getUnlockedCutsceneIds(hud.storyQuestState.completedQuestIds).length}/{STORY_CUTSCENES.length})
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })()}
@@ -1683,7 +2064,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           >
             <button
               type="button"
-              onClick={onOpenBlacksmith}
+              onClick={() => (onOpenNpcDialogue ? onOpenNpcDialogue('blacksmith') : onOpenBlacksmith())}
               className="knight-ornate-btn inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold text-amber-100 shadow-[0_8px_24px_rgba(245,158,11,0.35)] hover:brightness-110 sm:text-sm"
             >
               <Hammer className="h-4 w-4 text-amber-300" aria-hidden="true" />
@@ -1700,7 +2081,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           >
             <button
               type="button"
-              onClick={onOpenShop}
+              onClick={() => (onOpenNpcDialogue ? onOpenNpcDialogue('shopkeeper') : onOpenShop())}
               className="knight-ornate-btn inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold text-sky-100 shadow-[0_8px_24px_rgba(56,189,248,0.35)] hover:brightness-110 sm:text-sm"
             >
               <ShoppingBag className="h-4 w-4 text-sky-300" aria-hidden="true" />
@@ -1718,6 +2099,10 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             <button
               type="button"
               onClick={() => {
+                if (onOpenNpcDialogue) {
+                  onOpenNpcDialogue('skill_master');
+                  return;
+                }
                 setSettingsOpen(false);
                 setRewardOpen(false);
                 setBagOpen(false);
@@ -1743,6 +2128,10 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
             <button
               type="button"
               onClick={() => {
+                if (onOpenNpcDialogue) {
+                  onOpenNpcDialogue('village_chief');
+                  return;
+                }
                 setSettingsOpen(false);
                 setRewardOpen(false);
                 setBagOpen(false);
@@ -1759,95 +2148,52 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
           </div>
         )}
 
-
-
-        {/* Crystal Mine Interactive Prompt & Auto-Mining Progress */}
-        {(hud.mining.nearbyOreId || hud.mining.active || hud.mining.toast) && !portalTransition.active && (
+        {/* Nearby Village Guard NPC Prompt */}
+        {hud.nearbyGuard && !portalTransition.active && (
           <div
-            className="pointer-events-auto relative flex w-[min(92vw,360px)] flex-col gap-1.5 rounded-xl border border-sky-400/65 bg-stone-950/92 px-3.5 py-2.5 text-amber-100 shadow-[0_10px_28px_rgba(14,165,233,0.35)]"
+            className="pointer-events-auto flex justify-center"
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {hud.mining.toast && (
-              <div className="pointer-events-none absolute -top-9 left-1/2 z-10 max-w-[92vw] -translate-x-1/2 whitespace-nowrap rounded-md border border-emerald-400/60 bg-emerald-950/95 px-3 py-1 text-center text-[10.5px] font-bold text-emerald-200 shadow-lg">
-                {hud.mining.toast}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-xs font-extrabold text-sky-200">
-                <Pickaxe className="h-4 w-4 text-sky-300" aria-hidden="true" />
-                <span>{hud.mining.nearbyOreName ?? 'กองแร่ผนึกคริสตั้น'}</span>
-              </span>
-              <span className="flex items-center gap-1.5 rounded border border-sky-400/35 bg-stone-900 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 tabular-nums">
-                <img
-                  src={resolveAssetUrl('/ui/drops/crystal-seal-ore.webp')}
-                  alt=""
-                  draggable={false}
-                  referrerPolicy="no-referrer"
-                  className="h-4 w-4 shrink-0 rounded-sm object-contain"
-                />
-                <span>ผนึกคริสตั้น: {hud.inventory.crystalSeals.toLocaleString()}</span>
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-[10.5px]">
-              <span className="text-amber-100/80">
-                เวลาขุด: <strong className="text-sky-300">{hud.mining.durationSec.toFixed(0)} วิ / ชิ้น</strong>
-              </span>
-              {hud.mining.gloveDurability > 0 ? (
-                <span className="font-bold text-emerald-300 tabular-nums">
-                  ถุงมือขุดแร่ ({hud.mining.gloveDurability}/100)
-                </span>
-              ) : (
-                <span className="text-amber-200/70">ไม่มีถุงมือขุดแร่</span>
-              )}
-            </div>
-
-            {hud.mining.active && (
-              <div className="space-y-1">
-                <div className="h-2.5 w-full overflow-hidden rounded-full border border-sky-400/45 bg-stone-900">
-                  <div
-                    className="h-full bg-gradient-to-r from-sky-500 via-cyan-300 to-amber-300 transition-[width] duration-100"
-                    style={{ width: `${Math.round(hud.mining.progress * 100)}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[10px] font-bold text-sky-200 tabular-nums">
-                  <span>{hud.mining.autoMode ? 'กำลังขุดแร่อัตโนมัติ...' : 'กำลังขุดแร่...'}</span>
-                  <span>{Math.round(hud.mining.progress * 100)}%</span>
-                </div>
-              </div>
-            )}
-
-            {hud.mining.nearbyOreId && (
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <button
-                  type="button"
-                  onClick={onStartMining}
-                  className="knight-ornate-btn min-w-fit flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-[11px] font-extrabold text-sky-100 hover:brightness-110"
-                >
-                  ขุดแร่ [E]
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleAutoMining}
-                  className={`knight-ornate-btn min-w-fit flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-[11px] font-extrabold hover:brightness-110 ${
-                    hud.mining.autoMode
-                      ? 'knight-ornate-btn-active text-rose-200'
-                      : 'text-amber-100'
-                  }`}
-                >
-                  {hud.mining.autoMode ? 'หยุดออโต้ขุด' : 'ออโต้ขุด'}
-                </button>
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={() => onOpenNpcDialogue?.('guard')}
+              className="knight-ornate-btn inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-extrabold text-sky-100 shadow-[0_8px_24px_rgba(56,189,248,0.4)] hover:brightness-110 sm:text-sm"
+            >
+              <ScrollText className="h-4 w-4 text-sky-300" aria-hidden="true" />
+              <span>คุยกับทหารยาม [E]</span>
+            </button>
           </div>
+        )}
+
+
+
+        {/* Crystal Mine Interactive Prompt & Auto-Mining Progress (Draggable + Adjustable Opacity) */}
+        {(hud.mining.nearbyOreId || hud.mining.active || hud.mining.toast) && !portalTransition.active && (
+          <MiningProgressWidget
+            mining={hud.mining}
+            crystalSeals={hud.inventory.crystalSeals}
+            onStartMining={onStartMining}
+            onToggleAutoMining={onToggleAutoMining}
+          />
         )}
       </div>
 
       {/* BOTTOM HUD (Locked at bottom, uniform --hud-u proportions across all devices & browsers) */}
       <div className="hud-safe-pad pointer-events-none fixed inset-x-0 bottom-0 z-20 flex max-w-full flex-nowrap items-end justify-between gap-[calc(4*var(--hud-u))] !pt-0">
         <div className="pointer-events-none flex flex-col items-start gap-[calc(4*var(--hud-u))]">
-          {!uiHidden && <VirtualJoystick isDivine={isDivine} onJoystickMove={onJoystickMove} />}
+          {!uiHidden && !isDesktop && <VirtualJoystick isDivine={isDivine} onJoystickMove={onJoystickMove} />}
+          {!uiHidden && isDesktop && (
+            <ChatRoomBox
+              messages={chatMessages}
+              wsConnected={hud.wsConnected}
+              onlineCount={hud.onlineCount}
+              hasParty={Boolean(hud.party)}
+              hasGuild={Boolean(hud.guild)}
+              isDesktop
+              onSendChat={onSendChat}
+              onSelectSender={(name, senderId) => onSelectPlayerByName?.(name, senderId)}
+            />
+          )}
           <div className="pointer-events-none flex items-center gap-[calc(4*var(--hud-u))]">
             <button
               type="button"
@@ -1881,16 +2227,19 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
 
         {!uiHidden && (
         <CombatControls
+          isDesktop={isDesktop}
           chatSlot={
-            <ChatRoomBox
-              messages={chatMessages}
-              wsConnected={hud.wsConnected}
-              onlineCount={hud.onlineCount}
-              hasParty={Boolean(hud.party)}
-              hasGuild={Boolean(hud.guild)}
-              onSendChat={onSendChat}
-              onSelectSender={(name, senderId) => onSelectPlayerByName?.(name, senderId)}
-            />
+            !isDesktop ? (
+              <ChatRoomBox
+                messages={chatMessages}
+                wsConnected={hud.wsConnected}
+                onlineCount={hud.onlineCount}
+                hasParty={Boolean(hud.party)}
+                hasGuild={Boolean(hud.guild)}
+                onSendChat={onSendChat}
+                onSelectSender={(name, senderId) => onSelectPlayerByName?.(name, senderId)}
+              />
+            ) : undefined
           }
           characterClass={hud.characterClass}
           learnedSkills={hud.learnedSkills}

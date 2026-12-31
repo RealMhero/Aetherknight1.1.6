@@ -114,6 +114,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     label: 'ชุดเกราะ Lv.50 (setlv50-v1.glb)',
     approxBytes: 18924984,
   },
+  '/models/aknightlv75-v1.glb': {
+    logicalPath: '/models/aknightlv75-v1.glb',
+    repoPath: 'public/models/aknightlv75-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะไนท์ Lv.75 (aknightlv75-v1.glb)',
+    approxBytes: 20654380,
+  },
   '/models/sword1.glb': {
     logicalPath: '/models/sword1.glb',
     repoPath: 'public/models/sword1.glb',
@@ -155,6 +162,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     category: 'model',
     label: 'ดาบคู่ Lv.50 (sword50.glb)',
     approxBytes: 3800000,
+  },
+  '/models/knightlv75-v1.glb': {
+    logicalPath: '/models/knightlv75-v1.glb',
+    repoPath: 'public/models/knightlv75-v1.glb',
+    category: 'model',
+    label: 'ดาบคู่ Lv.75 (knightlv75-v1.glb)',
+    approxBytes: 7637076,
   },
   '/models/aura-v1.glb': {
     logicalPath: '/models/aura-v1.glb',
@@ -240,6 +254,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     label: 'ชุดเกราะเอลฟ์ Lv.50 (elflv50-v1.glb)',
     approxBytes: 24537412,
   },
+  '/models/aelflv75-v1.glb': {
+    logicalPath: '/models/aelflv75-v1.glb',
+    repoPath: 'public/models/aelflv75-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะเอลฟ์ Lv.75 (aelflv75-v1.glb)',
+    approxBytes: 22006072,
+  },
   '/models/effaura-v1.glb': {
     logicalPath: '/models/effaura-v1.glb',
     repoPath: 'public/models/effaura-v1.glb',
@@ -303,6 +324,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     label: 'ธนู Lv.50 (bow50.glb)',
     approxBytes: 2800000,
   },
+  '/models/elflv75-v1.glb': {
+    logicalPath: '/models/elflv75-v1.glb',
+    repoPath: 'public/models/elflv75-v1.glb',
+    category: 'model',
+    label: 'ธนู Lv.75 (elflv75-v1.glb)',
+    approxBytes: 9443876,
+  },
   '/models/mage-hero-v1.glb': {
     logicalPath: '/models/mage-hero-v1.glb',
     repoPath: 'public/models/mage-hero-v1.glb',
@@ -351,6 +379,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     category: 'model',
     label: 'ชุดจอมเวท Lv.50 (magelv50-v1.glb)',
     approxBytes: 17500000,
+  },
+  '/models/amagelv75-v1.glb': {
+    logicalPath: '/models/amagelv75-v1.glb',
+    repoPath: 'public/models/amagelv75-v1.glb',
+    category: 'model',
+    label: 'ชุดจอมเวท Lv.75 (amagelv75-v1.glb)',
+    approxBytes: 23422864,
   },
   '/models/mageaura-v1.glb': {
     logicalPath: '/models/mageaura-v1.glb',
@@ -408,6 +443,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     label: 'คฑาเวท Lv.50 (orblv50.glb)',
     approxBytes: 2800000,
   },
+  '/models/magelv75-v1.glb': {
+    logicalPath: '/models/magelv75-v1.glb',
+    repoPath: 'public/models/magelv75-v1.glb',
+    category: 'model',
+    label: 'คฑาเวท Lv.75 (magelv75-v1.glb)',
+    approxBytes: 10341924,
+  },
   '/models/ass-hero-v1.glb': {
     logicalPath: '/models/ass-hero-v1.glb',
     repoPath: 'public/models/ass-hero-v1.glb',
@@ -457,6 +499,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     label: 'ชุดเกราะ Assassin Lv.50 (asslv50-v1.glb)',
     approxBytes: 17500000,
   },
+  '/models/aasslv75-v1.glb': {
+    logicalPath: '/models/aasslv75-v1.glb',
+    repoPath: 'public/models/aasslv75-v1.glb',
+    category: 'model',
+    label: 'ชุดเกราะ Assassin Lv.75 (aasslv75-v1.glb)',
+    approxBytes: 24701692,
+  },
   '/models/kitlv1.glb': {
     logicalPath: '/models/kitlv1.glb',
     repoPath: 'public/models/kitlv1.glb',
@@ -498,6 +547,13 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     category: 'model',
     label: 'กริชคู่ Lv.50 (kitlv50.glb)',
     approxBytes: 2600000,
+  },
+  '/models/asslv75-v1.glb': {
+    logicalPath: '/models/asslv75-v1.glb',
+    repoPath: 'public/models/asslv75-v1.glb',
+    category: 'model',
+    label: 'กริชคู่ Lv.75 (asslv75-v1.glb)',
+    approxBytes: 6871648,
   },
   '/models/assaura-v1.glb': {
     logicalPath: '/models/assaura-v1.glb',
@@ -566,14 +622,14 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     logicalPath: '/models/mapfalo-v1.glb',
     repoPath: 'src/game/world/mapfalo-v1.glb',
     category: 'model',
-    label: 'ทางเข้าวิหารแห่งฟาโร (mapfalo-v1.glb)',
+    label: 'ทางเข้าสุสารแห่งอดูบิส (mapfalo-v1.glb)',
     approxBytes: 21024932,
   },
   '/models/mapacc-v1.glb': {
     logicalPath: '/models/mapacc-v1.glb',
     repoPath: 'src/game/world/mapacc-v1.glb',
     category: 'model',
-    label: 'สิ่งประกอบฉากวิหารแห่งฟาโร (mapacc-v1.glb)',
+    label: 'สิ่งประกอบฉากสุสารแห่งอดูบิส (mapacc-v1.glb)',
     approxBytes: 10265612,
   },
   '/models/mon3.glb': {
@@ -664,7 +720,7 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     logicalPath: '/models/mon51-v1.glb',
     repoPath: 'public/models/mon51-v1.glb',
     category: 'model',
-    label: 'ผู้พิทักษ์วิหารฟาโร Lv.51 (mon51-v1.glb)',
+    label: 'ผู้พิทักษ์สุสารแห่งอดูบิส Lv.51 (mon51-v1.glb)',
     approxBytes: 21373176,
   },
   '/models/mon54-v1.glb': {
@@ -729,6 +785,27 @@ export const MODEL_MANIFEST: Record<string, AssetManifestEntry> = {
     category: 'model',
     label: 'บอสใหญ่ดันเจี้ยน Lv.70 (bossdun2-v1.glb)',
     approxBytes: 23572004,
+  },
+  '/models/aurasy-v1.glb': {
+    logicalPath: '/models/aurasy-v1.glb',
+    repoPath: 'public/models/aurasy-v1.glb',
+    category: 'model',
+    label: 'ร่างบอสใหญ่ดันเจี้ยน (aurasy-v1.glb)',
+    approxBytes: 23057592,
+  },
+  '/models/flysy-v1.glb': {
+    logicalPath: '/models/flysy-v1.glb',
+    repoPath: 'public/models/flysy-v1.glb',
+    category: 'model',
+    label: 'ปีกบอสใหญ่ดันเจี้ยน (flysy-v1.glb)',
+    approxBytes: 14353012,
+  },
+  '/models/bosssword.glb': {
+    logicalPath: '/models/bosssword.glb',
+    repoPath: 'public/models/bosssword.glb',
+    category: 'model',
+    label: 'เคียวบอสใหญ่ดันเจี้ยน (bosssword.glb)',
+    approxBytes: 10179484,
   },
 };
 
@@ -954,6 +1031,10 @@ export const ALL_PRELOAD_IMAGE_PATHS: readonly string[] = [
   ASSASSIN_EQUIP_SHEET_URL,
   FRIENDS_MENU_ICON_URL,
   ICE_GROUND_SHEET_URL,
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjqgUjreQpVSJB1f0aJ0mfPX8PbKZg0Pi-58-lRrD4EtWT_UYb-2hB4eDpZSSSJYU7uOwjZFTr8ne2orJlkSFVQNVkcK6W4y_z3BLOudBvrPwOZe8JtV4DgiWOBMCkbwxL1QYZ0X8086ew6TsUQabzyYyhdL1fmwFH_CdJVQusa82NhiKCFUWa9vPv85k1E/s2304/6482.png',
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjiZ0RKU60anKYKtELzlJLZnGGkvR2OM03eUhm9Q3HChbu2T4KShPd_6Fq5pkOyBt8q9xdU7TyeYZvZkZik6vKavxvKG6y0FgfdF6Nlqz6P_ioP_rpm379P-pZjzjMK18Tfaua6rpzplzSZvKOdaKK-hHOWg8HPe8X9kQX2uBruL86wgppOeSRQlIOTJABY/s2304/6481.png',
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhGnpPQKts9nlfXMtnpmQn2OX6IBjj4ovuqYAecaBh7lXfDgULZHTGbW2WxK_tgA_FFMOn7VOWeCPVPS2Gr93xA34Rv8UIzpU-CtSSw5leJC0ELKCiiZNW7MoYsNwhVjlVsbWZlEOzc7bxrDAnm8nRdplwJa_bBl0XqpYeI-9gQZCLFQIqTIOZ9Yq-mpdT1/s2304/6483.png',
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgcZx00VBmMdJKPBLYHbTAa0qI1xHISDrjL-qKIJXG8g6lUksEtnCcGZmpwQRbzCsZ8-IEW8FLEDJCoM8RPPFqWQkNZ86jX9FjYa7-dpRxW8zdmGJIOJRmbg-3k3y8oS_09-zKb_zxoE3BQLsxPh4wglRb4tmHQN2t97OuIQrH7xHtAOkOylmoragP-qtD-/s2304/6480.png',
 ];
 
 export const LEGACY_LOCAL_HEAVY_PATHS: readonly string[] = [
@@ -1002,7 +1083,9 @@ const isDirectLocalAsset = (logicalPath: string): boolean =>
   logicalPath.startsWith('/assets/buffs/') ||
   logicalPath.startsWith('/assets/potions/') ||
   logicalPath.startsWith('/assets/terrain/') ||
+  logicalPath.startsWith('/assets/lv75/') ||
   logicalPath.startsWith('/ui/hud_4390/') ||
+  logicalPath.startsWith('/ui/scrolls/') ||
   LOCAL_BUNDLED_ASSET_PATHS.has(logicalPath);
 
 export function resolveAssetUrl(

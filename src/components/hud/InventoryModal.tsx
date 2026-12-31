@@ -9,7 +9,9 @@ import {
   buildBagGridEntries,
   type InventoryState,
   isCashPotionId,
+  isUtilityScrollId,
   makeGearPieceItemId,
+  type UtilityScrollId,
   MAX_BAG_SLOTS,
   parseGearPieceItemId,
   PIECE_SLOT_LABEL_TH,
@@ -106,6 +108,7 @@ export interface InventoryModalProps {
   onToggleArmor: () => void;
   onOpenShop: () => void;
   onOpenWarpScroll?: () => void;
+  onOpenUtilityScroll?: (mode: { kind: 'scroll'; scrollId: UtilityScrollId } | { kind: 'sealed'; sealedScrollId: string }) => void;
   onAutoEquip?: () => { ok: boolean; equippedCount: number; message: string };
 }
 
@@ -116,6 +119,7 @@ interface DetailModalTarget {
   specialOptions?: GearSpecialOption[];
   isEquippedSlot?: boolean;
   expiresAt?: number;
+  sealedScrollId?: string;
 }
 
 export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
@@ -140,6 +144,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
     onToggleArmor,
     onOpenShop,
     onOpenWarpScroll,
+    onOpenUtilityScroll,
     onAutoEquip,
   }) => {
     const [detailTarget, setDetailTarget] = useState<DetailModalTarget | null>(null);
@@ -213,6 +218,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
       }
       if (isCashPotionId(id)) {
         return inventory.cashPotions?.[id] ?? 0;
+      }
+      if (isUtilityScrollId(id)) {
+        return inventory.utilityScrolls?.[id] ?? 0;
+      }
+      if (id === 'sealed_option_scroll') {
+        return inventory.sealedOptionScrolls?.length ?? 0;
       }
       switch (id) {
         case 'hp_potion':
@@ -358,6 +369,18 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
         triggerActionFeedback(
           ok ? `ใช้ ${def.nameTh} สำเร็จ! ไอคอนบัพแสดงใต้หลอด HP แล้ว` : 'ไม่สามารถใช้ยานี้ได้ในขณะนี้',
         );
+        return;
+      }
+      if (isUtilityScrollId(itemId)) {
+        setDetailTarget(null);
+        onClose();
+        onOpenUtilityScroll?.({ kind: 'scroll', scrollId: itemId });
+        return;
+      }
+      if (itemId === 'sealed_option_scroll' && target?.sealedScrollId) {
+        setDetailTarget(null);
+        onClose();
+        onOpenUtilityScroll?.({ kind: 'sealed', sealedScrollId: target.sealedScrollId });
         return;
       }
       if (itemId === 'magic_scroll') {
@@ -539,32 +562,36 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                 : inventory.gearSpecialOptions?.[makeSpecialOptionKey(displayTier, slot.slotId)];
 
             const tierRingClass =
-              slotTier === 'lv50'
-                ? 'bg-rose-950/65 ring-1 ring-rose-400/80 hover:brightness-115'
-                : slotTier === 'lv40'
-                  ? 'bg-amber-950/65 ring-1 ring-amber-300/80 hover:brightness-115'
-                  : slotTier === 'lv30'
-                    ? 'bg-purple-950/60 ring-1 ring-purple-300/75 hover:brightness-115'
-                    : slotTier === 'lv20'
-                      ? 'bg-sky-950/60 ring-1 ring-sky-300/75 hover:brightness-115'
-                      : slotTier === 'lv10'
-                        ? 'bg-emerald-950/55 ring-1 ring-emerald-300/65 hover:brightness-115'
-                        : 'bg-amber-950/55 hover:bg-amber-400/15';
+              slotTier === 'lv75'
+                ? 'bg-yellow-950/70 ring-1 ring-yellow-300/90 hover:brightness-115'
+                : slotTier === 'lv50'
+                  ? 'bg-rose-950/65 ring-1 ring-rose-400/80 hover:brightness-115'
+                  : slotTier === 'lv40'
+                    ? 'bg-amber-950/65 ring-1 ring-amber-300/80 hover:brightness-115'
+                    : slotTier === 'lv30'
+                      ? 'bg-purple-950/60 ring-1 ring-purple-300/75 hover:brightness-115'
+                      : slotTier === 'lv20'
+                        ? 'bg-sky-950/60 ring-1 ring-sky-300/75 hover:brightness-115'
+                        : slotTier === 'lv10'
+                          ? 'bg-emerald-950/55 ring-1 ring-emerald-300/65 hover:brightness-115'
+                          : 'bg-amber-950/55 hover:bg-amber-400/15';
 
             const tierTagTextClass =
-              slotTier === 'lv50'
-                ? 'text-rose-300'
-                : slotTier === 'lv40'
-                  ? 'text-amber-300'
-                  : slotTier === 'lv30'
-                    ? 'text-purple-300'
-                    : slotTier === 'lv20'
-                      ? 'text-sky-300'
-                      : slotTier === 'lv10'
-                        ? 'text-emerald-300'
-                        : isNone
-                          ? 'text-stone-400'
-                          : 'text-slate-200';
+              slotTier === 'lv75'
+                ? 'text-yellow-300'
+                : slotTier === 'lv50'
+                  ? 'text-rose-300'
+                  : slotTier === 'lv40'
+                    ? 'text-amber-300'
+                    : slotTier === 'lv30'
+                      ? 'text-purple-300'
+                      : slotTier === 'lv20'
+                        ? 'text-sky-300'
+                        : slotTier === 'lv10'
+                          ? 'text-emerald-300'
+                          : isNone
+                            ? 'text-stone-400'
+                            : 'text-slate-200';
 
             return (
               <button
@@ -739,10 +766,12 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                 const entry = entryBySlot.get(idx);
                 const isSelected = entry
                   ? detailTarget?.itemId === entry.itemId &&
-                    (entry.gearUid
-                      ? detailTarget.gearUid === entry.gearUid &&
-                        Boolean(detailTarget.isEquippedSlot) === entry.equipped
-                      : true)
+                    (entry.sealedScrollId
+                      ? detailTarget.sealedScrollId === entry.sealedScrollId
+                      : entry.gearUid
+                        ? detailTarget.gearUid === entry.gearUid &&
+                          Boolean(detailTarget.isEquippedSlot) === entry.equipped
+                        : true)
                   : false;
                 const entryDef = entry ? BAG_ITEM_DEFS[entry.itemId] : null;
                 const entrySetReq = entryDef?.setTier ? ARMOR_SET_DEFS[entryDef.setTier].requiredLevel : 0;
@@ -772,6 +801,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                         specialOptions: entry.specialOptions,
                         isEquippedSlot: entry.equipped,
                         expiresAt: entry.expiresAt,
+                        sealedScrollId: entry.sealedScrollId,
                       });
                       if (parsed && entryLocked) {
                         triggerActionFeedback(
@@ -817,6 +847,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                         {entry.equipped && (
                           <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-emerald-950/95 px-1 text-[clamp(5px,0.64vw,8px)] font-extrabold text-emerald-300">
                             ใช้
+                          </span>
+                        )}
+                        {entry.itemId === 'sealed_option_scroll' && typeof entry.sealedLevel === 'number' && (
+                          <span className="pointer-events-none absolute bottom-0 left-0 rounded-tr bg-fuchsia-950/95 px-1 text-[clamp(4.8px,0.6vw,7px)] font-black text-fuchsia-200">
+                            Lv.{entry.sealedLevel}
                           </span>
                         )}
                         {entryParsed &&
@@ -934,6 +969,10 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
               armorEquipped &&
               equippedSet === modalDef.setTier,
           );
+          const modalSealedScroll =
+            detailModalItemId === 'sealed_option_scroll' && detailTarget.sealedScrollId
+              ? inventory.sealedOptionScrolls?.find((s) => s.id === detailTarget.sealedScrollId) ?? null
+              : null;
           const modalCanAct = modalParsed
             ? modalPieceEquipped
               ? true
@@ -952,6 +991,8 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                   detailModalItemId === 'boss_core') &&
                   modalCount > 0) ||
                 (isCashPotionId(detailModalItemId) && modalCount > 0) ||
+                (isUtilityScrollId(detailModalItemId) && modalCount > 0) ||
+                (detailModalItemId === 'sealed_option_scroll' && Boolean(modalSealedScroll)) ||
                 (detailModalItemId === 'beast_trophy' && modalCount > 0);
           const modalBtnLabel = modalParsed
             ? modalPieceEquipped
@@ -969,21 +1010,36 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                 ? 'ห้ามใช้ระหว่าง PVP'
                 : isCashPotionId(detailModalItemId)
                   ? 'ดื่มยาเพิ่มบัพ'
-                  : detailModalItemId === 'transform_scroll'
-                    ? 'ใช้แปลงร่าง (2 นาที)'
-                    : detailModalItemId === 'warp_scroll'
-                      ? 'วาร์ปกลับหมู่บ้าน'
-                      : detailModalItemId === 'magic_scroll'
-                        ? 'เปิดหน้าต่างจุดวาป'
-                        : detailModalItemId === 'beast_trophy'
-                          ? 'ไปร้านค้าเพื่อขาย'
-                          : detailModalItemId === 'ancient_key'
-                            ? 'ใช้ที่ช่างตีเหล็ก'
-                            : detailModalItemId === 'exp_potion' ||
-                                detailModalItemId === 'mana_shard' ||
-                                detailModalItemId === 'boss_core'
-                              ? 'กดใช้รับ EXP'
-                              : 'ใช้งานไอเทม';
+                  : detailModalItemId === 'option_reset_scroll'
+                    ? 'เปิดหน้ารีออฟชั่น'
+                    : detailModalItemId === 'stat_reset_scroll'
+                      ? 'เปิดหน้ารีสเตตัส'
+                      : detailModalItemId === 'location_save_scroll'
+                        ? 'บันทึกตำแหน่งจุด'
+                        : detailModalItemId === 'location_warp_scroll'
+                          ? 'เลือกจุดเคลื่อนย้าย'
+                          : detailModalItemId === 'upgrade_protect_scroll' ||
+                              detailModalItemId === 'upgrade_chance_scroll'
+                            ? 'วิธีใช้งาน (ช่างตีเหล็ก)'
+                            : detailModalItemId === 'option_seal_scroll'
+                              ? 'เปิดหน้าต่างกักออฟชั่น'
+                              : detailModalItemId === 'sealed_option_scroll'
+                                ? 'นำไปใส่อุปกรณ์'
+                                : detailModalItemId === 'transform_scroll'
+                                  ? 'ใช้แปลงร่าง (2 นาที)'
+                                  : detailModalItemId === 'warp_scroll'
+                                    ? 'วาร์ปกลับหมู่บ้าน'
+                                    : detailModalItemId === 'magic_scroll'
+                                      ? 'เปิดหน้าต่างจุดวาป'
+                                      : detailModalItemId === 'beast_trophy'
+                                        ? 'ไปร้านค้าเพื่อขาย'
+                                        : detailModalItemId === 'ancient_key'
+                                          ? 'ใช้ที่ช่างตีเหล็ก'
+                                          : detailModalItemId === 'exp_potion' ||
+                                              detailModalItemId === 'mana_shard' ||
+                                              detailModalItemId === 'boss_core'
+                                            ? 'กดใช้รับ EXP'
+                                            : 'ใช้งานไอเทม';
           const modalRarityText =
             modalDef.rarity === 'legendary'
               ? 'ตำนาน (Legendary)'
@@ -1113,7 +1169,13 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                               <div className="grid grid-cols-2 gap-1.5 text-[10.5px] tabular-nums">
                                 {(pieceBreakdown.baseAtkPct > 0 || pieceBreakdown.totalAtk > 0) && (
                                   <div className="rounded border border-amber-500/20 bg-stone-950/80 px-2 py-1">
-                                    <div className="text-[9.5px] text-amber-200/75">พลังโจมตี (ATK)</div>
+                                    <div className="text-[9.5px] text-amber-200/75">
+                                      {pieceBreakdown.damageKind === 'magic'
+                                        ? 'พลังโจมตีเวท (MATK)'
+                                        : pieceBreakdown.damageKind === 'physical'
+                                          ? 'พลังโจมตีกายภาพ (PATK)'
+                                          : 'พลังโจมตี (PATK / MATK)'}
+                                    </div>
                                     <div className="font-extrabold text-amber-300">
                                       {pieceBreakdown.baseAtkPct > 0 && `+${formatStatNum(pieceBreakdown.baseAtkPct)}%`}
                                       {pieceBreakdown.totalAtk > 0 && (
@@ -1126,7 +1188,7 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                                       <div className="text-[9px] text-emerald-300/80">
                                         {pieceBreakdown.baseAtk > 0
                                           ? `พื้นฐาน +${pieceBreakdown.baseAtk} · ตีบวก +${pieceBreakdown.upgradeAtk}`
-                                          : `ตีบวก +${pieceBreakdown.upgradeLevel}: +${pieceBreakdown.upgradeAtk} ATK`}
+                                          : `ตีบวก +${pieceBreakdown.upgradeLevel}: +${pieceBreakdown.upgradeAtk} ${pieceBreakdown.damageKind === 'magic' ? 'MATK' : 'PATK'}`}
                                       </div>
                                     )}
                                   </div>
@@ -1432,6 +1494,38 @@ export const InventoryModal: React.FC<InventoryModalProps> = React.memo(
                                     +{modalSetDef.dodgeBonus}
                                   </div>
                                 </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {modalSealedScroll && (
+                            <div className="space-y-1.5 rounded-md border border-fuchsia-400/50 bg-fuchsia-950/35 p-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-extrabold text-fuchsia-200">
+                                <span className="flex items-center gap-1">
+                                  <Sparkles className="h-3 w-3 text-fuchsia-300" aria-hidden="true" />
+                                  <span>ออฟชั่นที่กักไว้ ({modalSealedScroll.options.length} แถว)</span>
+                                </span>
+                                <span className="rounded bg-fuchsia-900/90 px-1.5 py-0.5 text-[9.5px] text-amber-200">
+                                  ใช้ได้กับอุปกรณ์ Lv.{modalSealedScroll.requiredLevel}
+                                </span>
+                              </div>
+                              <div className="text-[9.5px] text-fuchsia-100/80">
+                                แหล่งที่มา: {modalSealedScroll.sourceNameTh}
+                              </div>
+                              <div className="space-y-0.5">
+                                {modalSealedScroll.options.map((opt, oi) => {
+                                  const meta = SPECIAL_OPTION_RARITY_META[opt.rarity];
+                                  return (
+                                    <div
+                                      key={`${opt.stat}_${oi}`}
+                                      className="flex items-center justify-between gap-2 text-[10.5px] font-bold"
+                                      style={{ color: meta.colorHex }}
+                                    >
+                                      <span>✦ {formatSpecialOptionTh(opt)}</span>
+                                      <span className="text-[9px] opacity-85">{meta.labelTh}</span>
+                                    </div>
+                                  );
+                                })}
                               </div>
                             </div>
                           )}

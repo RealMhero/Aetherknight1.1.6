@@ -17,13 +17,7 @@ import {
   type Auth,
   type User,
 } from 'firebase/auth';
-import {
-  doc,
-  getDocFromServer,
-  getFirestore,
-  initializeFirestore,
-  type Firestore,
-} from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
 import { get, getDatabase, ref } from 'firebase/database';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -35,12 +29,15 @@ export const USE_REALTIME_DATABASE = Boolean(databaseURL && !firebaseConfig.fire
 function createFirestoreInstance(): Firestore {
   const dbId = firebaseConfig.firestoreDatabaseId;
   try {
-    // Force long polling so writes skip WebChannel streaming probes that can
-    // hang inside restricted iframes, mobile WebViews, or proxied networks.
+    // Force HTTPS XHR long-polling so buffered proxy iframes (AI Studio / Cloud Run)
+    // and mobile WebViews connect immediately instead of stalling 10s on WebChannel
+    // streaming before falling back to long-polling.
     return initializeFirestore(
       app,
       {
         experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        ignoreUndefinedProperties: true,
       },
       dbId || undefined,
     );
@@ -152,6 +149,25 @@ export function isFirebasePermissionError(error: unknown): boolean {
   return msg.includes('permission denied') || msg.includes('permission_denied') || msg.includes('insufficient permissions');
 }
 
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code).toLowerCase()
+      : '';
+  if (code.includes('resource-exhausted') || code.includes('resource_exhausted') || code.includes('quota')) {
+    return true;
+  }
+  const msg = error instanceof Error ? error.message.toLowerCase() : String(error ?? '').toLowerCase();
+  return (
+    msg.includes('resource-exhausted') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('resource exhausted') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('daily quota') ||
+    msg.includes('write quota')
+  );
+}
+
 export function isTransientFirestoreError(error: unknown): boolean {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -222,8 +238,13 @@ export function handleFirestoreError(
 }
 
 export function formatFirestoreSaveError(error: unknown, fallback: string): string {
+  if (isFirestoreQuotaError(error)) {
+    return 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)';
+  }
   if (isFirebasePermissionError(error)) {
-    return 'ไม่มีสิทธิ์บันทึกข้อมูล กรุณาตรวจสอบการเข้าสู่ระบบแล้วลองใหม่อีกครั้ง';
+    return USE_REALTIME_DATABASE
+      ? 'ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)'
+      : 'ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)';
   }
   const raw = error instanceof Error ? error.message : String(error ?? '');
   let inner = raw;
@@ -236,8 +257,17 @@ export function formatFirestoreSaveError(error: unknown, fallback: string): stri
     // Use raw message if not JSON
   }
   const lower = inner.toLowerCase();
+  if (
+    lower.includes('resource-exhausted') ||
+    lower.includes('resource exhausted') ||
+    lower.includes('quota')
+  ) {
+    return 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)';
+  }
   if (lower.includes('permission') || lower.includes('insufficient')) {
-    return 'ไม่มีสิทธิ์บันทึกข้อมูล กรุณาตรวจสอบการเข้าสู่ระบบแล้วลองใหม่อีกครั้ง';
+    return USE_REALTIME_DATABASE
+      ? 'ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)'
+      : 'ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)';
   }
   if (
     lower.includes('offline') ||
@@ -247,7 +277,7 @@ export function formatFirestoreSaveError(error: unknown, fallback: string): stri
     lower.includes('timeout') ||
     lower.includes('deadline')
   ) {
-    return 'ไม่สามารถเชื่อมต่อฐานข้อมูลได้ชั่วคราว กรุณาลองใหม่อีกครั้ง';
+    return 'ไม่สามารถเชื่อมต่อ Firebase ได้ชั่วคราว กรุณาลองซิงค์อีกครั้ง';
   }
   return inner || fallback;
 }
@@ -274,6 +304,21 @@ function withProbeTimeout<T>(promise: Promise<T>, ms = 2500): Promise<T> {
   });
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    connectionReachable = null;
+    connectionProbeAt = 0;
+    void testConnection(true);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && connectionReachable === false) {
+      connectionReachable = null;
+      connectionProbeAt = 0;
+      void testConnection(true);
+    }
+  });
+}
+
 export async function testConnection(force = false): Promise<boolean> {
   const now = Date.now();
   if (!force && connectionReachable !== null && (connectionReachable || now - connectionProbeAt < 15000)) {
@@ -282,18 +327,34 @@ export async function testConnection(force = false): Promise<boolean> {
   if (connectionProbePromise) return connectionProbePromise;
 
   connectionProbePromise = (async () => {
+    let rawProbe: Promise<unknown> | null = null;
     try {
       if (USE_REALTIME_DATABASE && rtdb) {
-        await withProbeTimeout(get(ref(rtdb, 'worldMaps/village_stamina_v1')), 5000);
+        rawProbe = get(ref(rtdb, 'worldMaps/village_stamina_v1'));
+        await withProbeTimeout(rawProbe, 10000);
       } else {
-        await withProbeTimeout(getDocFromServer(doc(db, 'test', 'connection')), 5000);
+        rawProbe = getDocFromServer(doc(db, 'test', 'connection'));
+        await withProbeTimeout(rawProbe, 10000);
       }
       connectionReachable = true;
       return true;
     } catch (err) {
       connectionReachable = false;
+      // If the probe merely hit our local timeout while the underlying cold-start
+      // handshake was still finishing, flip reachability back to true once it lands.
+      if (rawProbe) {
+        rawProbe.then(
+          () => {
+            connectionReachable = true;
+            connectionProbeAt = Date.now();
+          },
+          () => {
+            // Ignore late rejection; already handled above
+          },
+        );
+      }
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
-      if (msg.includes('the client is offline')) {
+      if (msg.includes('the client is offline') && !msg.includes('probe timeout')) {
         console.error('Please check your Firebase configuration.', msg);
       } else if (msg.includes('offline') || msg.includes('unavailable')) {
         console.warn('Firebase connection unavailable, continuing with local fallback:', msg);
@@ -326,24 +387,26 @@ export function formatFirebaseAuthError(error: unknown): string {
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
-      return 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง หากยังไม่มีบัญชีกรุณากดสมัครสมาชิก';
+      return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง หากยังไม่มีบัญชีกรุณากดสมัครสมาชิก';
     case 'auth/email-already-in-use':
       return 'อีเมลนี้ถูกใช้งานแล้ว กรุณาเข้าสู่ระบบแทน';
     case 'auth/weak-password':
       return 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
     case 'auth/operation-not-allowed':
     case 'auth/configuration-not-found':
-      return 'ระบบสมัคร/เข้าสู่ระบบด้วยชื่อผู้ใช้และอีเมลยังไม่ถูกเปิดใช้งาน (ผู้ดูแลต้องเปิดวิธีเข้าสู่ระบบแบบ Email/Password ในระบบสมาชิกก่อน) หรือใช้บัญชี Google แทนชั่วคราว';
+      return 'ระบบอีเมล/รหัสผ่านยังไม่ถูกเปิดใช้งานใน Firebase Console (Authentication > Sign-in method > Email/Password) หรือใช้ปุ่มเข้าสู่ระบบ Google แทน';
     case 'auth/too-many-requests':
       return 'มีการลองเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่';
-    case 'auth/unauthorized-domain':
-      return 'ไม่สามารถเข้าสู่ระบบจากโดเมนนี้ได้ในขณะนี้ กรุณาติดต่อผู้ดูแลระบบ';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return `โดเมนนี้ (${host}) ยังไม่ได้รับอนุญาตใน Firebase Authentication > Settings > Authorized domains`;
+    }
     case 'auth/account-exists-with-different-credential':
       return 'อีเมลนี้เชื่อมต่อกับวิธีเข้าสู่ระบบอื่นไว้แล้ว กรุณาใช้วิธีเดิมในการเข้าสู่ระบบ';
     case 'auth/network-request-failed':
       return 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ยืนยันตัวตนได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่';
     case 'auth/internal-error':
-      return 'ไม่สามารถเปิดหน้าต่างเข้าสู่ระบบ Google ในเบราว์เซอร์นี้ได้ กรุณาเข้าสู่ระบบด้วยชื่อผู้ใช้และรหัสผ่าน';
+      return 'ไม่สามารถเปิดหน้าต่างเข้าสู่ระบบ Google ในเบราว์เซอร์/กรอบแสดงผลนี้ได้ กรุณาเข้าสู่ระบบด้วยอีเมลและรหัสผ่านหรือเปิดหน้าเว็บโดยตรง';
     default:
       return error instanceof Error ? error.message : 'ไม่สามารถเข้าสู่ระบบได้ในขณะนี้';
   }
@@ -397,9 +460,6 @@ export async function signInWithGoogle(): Promise<User> {
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   const cleanEmail = email.trim();
-  if (!cleanEmail || !cleanEmail.includes('@')) {
-    throw new Error('กรุณากรอกอีเมลที่ถูกต้อง');
-  }
   const result = await signInWithEmailAndPassword(auth, cleanEmail, password);
   return result.user;
 }
@@ -428,29 +488,28 @@ export function clearPendingRegistrationName(email?: string | null): void {
 export async function registerWithEmail(
   email: string,
   password: string,
-  displayName?: string,
+  displayName: string,
 ): Promise<User> {
   const cleanEmail = email.trim();
-  const cleanEmailLower = cleanEmail.toLowerCase();
   const allowGm = isSuperGmEmail(cleanEmail);
-  const rawName = (displayName ?? '').trim().replace(/\s+/g, ' ');
-  const fallbackName = cleanEmail.split('@')[0]?.slice(0, 32) || 'Knight';
-  let finalDisplayName = rawName || fallbackName;
+  const rawName = displayName.trim();
   if (rawName) {
-    if (rawName.length < 2 || rawName.length > 32) {
-      throw new Error('ชื่อบัญชีต้องมีความยาว 2–32 ตัวอักษร');
-    }
     const check = validateCharacterName(rawName, { minLength: 2, maxLength: 32, allowGm });
     if (!check.ok) {
       throw new Error(check.reason);
     }
-    finalDisplayName = check.cleanName;
   }
-
-  pendingRegistration = { email: cleanEmailLower, name: finalDisplayName };
+  const emailLocal = cleanEmail.split('@')[0] || 'Knight';
+  const fallbackSafe = validateCharacterName(emailLocal, { minLength: 2, maxLength: 24, allowGm }).ok
+    ? emailLocal
+    : 'Knight';
+  const cleanName = rawName ? rawName.slice(0, 32) : fallbackSafe;
+  if (rawName) {
+    pendingRegistration = { email: cleanEmail.toLowerCase(), name: cleanName };
+  }
   try {
     const result = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-    await updateProfile(result.user, { displayName: finalDisplayName }).catch(() => undefined);
+    await updateProfile(result.user, { displayName: cleanName });
     void sendEmailVerification(result.user).catch(() => {});
     return result.user;
   } catch (err) {

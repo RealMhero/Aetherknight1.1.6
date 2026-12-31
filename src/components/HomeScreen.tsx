@@ -11,6 +11,7 @@ import {
   HardDrive,
   Info,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
   Mail,
@@ -20,6 +21,7 @@ import {
   Swords,
   UserPlus,
 } from 'lucide-react';
+import { MAINTENANCE_NOTICE_MESSAGE } from '../firebase/aetherknightDashboardApi';
 import type { FirebaseAuthDomainStatus } from '../firebase/client';
 import type { MapLoadSource } from '../firebase/mapService';
 import {
@@ -41,6 +43,7 @@ import {
   resolveAssetUrl,
 } from '../config/assetManifest';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
+import { useLanguage } from '../config/i18n';
 import { AssetFailureBanner } from './AssetFailureBanner';
 
 export interface PatchTelemetry {
@@ -62,6 +65,7 @@ interface HomeScreenProps {
   authBusy: boolean;
   authError: string | null;
   authDomainStatus?: FirebaseAuthDomainStatus | null;
+  serverStatus?: 'ONLINE' | 'OFFLINE' | null;
   saveStatus?: CloudSaveStatus;
   lastSavedAt?: number | null;
   saveErrorMessage?: string | null;
@@ -103,6 +107,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   authBusy,
   authError,
   authDomainStatus,
+  serverStatus = null,
   saveStatus = 'idle',
   lastSavedAt = null,
   saveErrorMessage = null,
@@ -132,6 +137,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onStartGame,
   onBackToWebsite,
 }) => {
+  const [lang] = useLanguage();
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [logoImgFailed, setLogoImgFailed] = useState(false);
   const [authTab, setAuthTab] = useState<'login' | 'register'>('login');
@@ -217,10 +223,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           setLocalAuthError('ชื่อบัญชีต้องมีความยาวอย่างน้อย 2 ตัวอักษร');
           return;
         }
-        const check = validateCharacterName(cleanName, {
+        const check = validateCharacterName(displayNameInput, {
           minLength: 2,
           maxLength: 32,
           allowGm: isRegisterGmEmail,
+          lang,
         });
         if (!check.ok) {
           setLocalAuthError(check.reason);
@@ -353,6 +360,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             AETHERKNIGHT
           </h1>
         </div>
+
+        {serverStatus === 'OFFLINE' && (
+          <div className="mt-3 w-full rounded-2xl border border-amber-400/60 bg-gradient-to-b from-[#17283f] to-[#0a1627] px-4 py-3 text-center shadow-[0_0_24px_rgba(245,158,11,0.2)]">
+            <p className="text-xs font-extrabold leading-relaxed text-amber-200 sm:text-sm">
+              {MAINTENANCE_NOTICE_MESSAGE}
+            </p>
+          </div>
+        )}
 
         {/* Phase 1: Patch Update Screen FIRST (must finish 100% before Login Screen opens) */}
         {!engineReady ? (
@@ -854,10 +869,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <button
                 type="button"
                 onClick={onStartGame}
-                disabled={!isReady}
-                className="knight-btn knight-ornate-btn knight-ornate-btn-active inline-flex w-auto min-w-[230px] max-w-full items-center justify-center gap-3 whitespace-nowrap rounded-2xl px-8 py-3 text-base font-extrabold tracking-wide text-amber-100 disabled:cursor-wait disabled:opacity-65 sm:min-w-[260px] sm:px-10 sm:py-3.5 sm:text-lg"
+                disabled={!isReady || serverStatus === 'OFFLINE'}
+                className="knight-btn knight-ornate-btn knight-ornate-btn-active inline-flex w-auto min-w-[230px] max-w-full items-center justify-center gap-3 whitespace-nowrap rounded-2xl px-8 py-3 text-base font-extrabold tracking-wide text-amber-100 disabled:cursor-not-allowed disabled:opacity-65 sm:min-w-[260px] sm:px-10 sm:py-3.5 sm:text-lg"
               >
-                {!isReady ? (
+                {serverStatus === 'OFFLINE' ? (
+                  <>
+                    <Lock className="h-5 w-5 shrink-0 text-amber-300" aria-hidden="true" />
+                    <span>เซิร์ฟเวอร์ปิดปรับปรุง</span>
+                  </>
+                ) : !isReady ? (
                   <>
                     <Loader2 className="h-5 w-5 shrink-0 animate-spin text-amber-200" aria-hidden="true" />
                     <span className="tabular-nums">

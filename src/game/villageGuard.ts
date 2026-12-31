@@ -8,6 +8,8 @@ import {
   parseGlbArrayBuffer,
 } from './assetDownloader';
 import { createBannerNameplateTexture } from './nameplateRenderer';
+import { NpcQuestBadge } from './npcQuestBadge';
+import type { NpcQuestBadgeStatus } from './questEngine';
 import type { GuardSpawnDef } from './mapData';
 import {
   capObjectTexturesResolution,
@@ -351,6 +353,7 @@ export class VillageGuard {
   private skeleton: THREE.Skeleton | null = null;
   private guardMesh: THREE.SkinnedMesh | null = null;
   private unsubReady: (() => void) | null = null;
+  private readonly questBadge: NpcQuestBadge;
   private disposables: Array<{ dispose: () => void }> = [];
 
   constructor(def: GuardSpawnDef, textures: ProceduralTexturePack, seedIndex: number) {
@@ -428,6 +431,7 @@ export class VillageGuard {
     tag.position.set(0, 2.34, 0);
     tag.scale.set(guardBanner.worldWidth * 0.68, guardBanner.worldHeight * 0.68, 1);
     this.group.add(tag);
+    this.questBadge = new NpcQuestBadge(this.group, 2.94);
 
     if (cachedGuardAsset) {
       this.attachGuardRig(cachedGuardAsset);
@@ -546,6 +550,7 @@ export class VillageGuard {
         }
         this.modelHolder.updateMatrixWorld(true);
       }
+      this.questBadge.updateBob(this.idleScanTimer);
       return;
     }
 
@@ -703,11 +708,17 @@ export class VillageGuard {
       }
       this.modelHolder.updateMatrixWorld(true);
     }
+    this.questBadge.updateBob(this.idleScanTimer);
+  }
+
+  public setQuestBadgeStatus(status: NpcQuestBadgeStatus): void {
+    this.questBadge.setStatus(status);
   }
 
   public dispose(): void {
     this.unsubReady?.();
     this.unsubReady = null;
+    this.questBadge.dispose();
     for (let i = 0; i < this.disposables.length; i++) {
       this.disposables[i].dispose();
     }

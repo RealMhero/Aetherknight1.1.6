@@ -25,7 +25,7 @@ import {
   type MonsterKind,
   type MonsterTierStats,
 } from './src/game/progression.ts';
-import { groundHeightAt } from './src/game/terrain.ts';
+import { groundHeightAt } from './src/game/terrainHeight.ts';
 import {
   PARTY_DISCONNECT_GRACE_MS,
   PARTY_MAX_MEMBERS,
@@ -291,6 +291,7 @@ function sanitizePlayerState(id: string, raw: Partial<NetworkPlayerState>, prevM
         : 0,
     isTransformed: Boolean(raw.isTransformed),
     isSliding: Boolean(raw.isSliding),
+    isMining: Boolean(raw.isMining),
     isDead: Boolean(raw.isDead),
     actionName: typeof raw.actionName === 'string' ? raw.actionName.slice(0, 24) : undefined,
     actionSeq: typeof raw.actionSeq === 'number' && Number.isFinite(raw.actionSeq) ? raw.actionSeq : undefined,
@@ -1464,7 +1465,7 @@ function isSameAccountSlot(ca: ClientConn, cb: ClientConn): boolean {
 function checkTradeEligibility(
   ca: ClientConn | undefined,
   cb: ClientConn | undefined,
-): { ok: true; ca: ClientConn; cb: ClientConn } | { ok: false; reason: string } {
+): { ok: true; ca: ClientConn; cb: ClientConn; reason?: never } | { ok: false; reason: string } {
   if (!ca || !ca.player || !cb || !cb.player) {
     return { ok: false, reason: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' };
   }
@@ -1573,7 +1574,7 @@ function validateTradeOfferAgainstInventories(
   senderInv: InventorySyncPayload,
   receiverInv: InventorySyncPayload,
   draft: TradeOfferDraft | undefined,
-): { ok: true; offer: TradeOfferPayload } | { ok: false; reason: string } {
+): { ok: true; offer: TradeOfferPayload; reason?: never } | { ok: false; reason: string } {
   if (!draft || typeof draft !== 'object') {
     return { ok: false, reason: 'ข้อมูลรายการแลกเปลี่ยนไม่ถูกต้อง' };
   }
@@ -1951,6 +1952,28 @@ function emitSystemChat(
   );
 }
 
+function emitPersonalSystemChat(
+  conn: ClientConn,
+  text: string,
+  mapId?: string,
+): void {
+  sendToClient(conn.ws, {
+    type: 'chat_message',
+    message: {
+      id: `chat_${Date.now()}_${nextChatSeq++}`,
+      channel: 'system',
+      senderId: 'system',
+      senderName: 'ระบบ',
+      senderLevel: 0,
+      mapId,
+      text,
+      createdAt: Date.now(),
+    },
+  });
+}
+
+const lastUpgradeAnnounceByConn = new Map<string, number>();
+
 function spawnDropOnMap(
   inst: ServerMapInstance,
   kind: NetworkWorldDrop['kind'],
@@ -1958,6 +1981,7 @@ function spawnDropOnMap(
   x: number,
   z: number,
   opts?: {
+    y?: number;
     gearTier?: ArmorSetTier;
     gearPiece?: NetworkWorldDrop['gearPiece'];
     upgradePlus?: number;
@@ -1969,6 +1993,10 @@ function spawnDropOnMap(
   const jitter = kind === 'gold' ? 0.55 : 0.95;
   const dx = x + Math.cos(angle) * jitter;
   const dz = z + Math.sin(angle) * jitter;
+  const dropY =
+    typeof opts?.y === 'number' && Number.isFinite(opts.y)
+      ? opts.y + 0.15
+      : groundHeightAt(dx, dz, inst.mapData.biome) + 0.15;
   const drop: NetworkWorldDrop = {
     id: `drop_${Date.now()}_${nextDropSeq++}`,
     mapId: inst.mapData.mapId,
@@ -1978,7 +2006,7 @@ function spawnDropOnMap(
     gearPiece: opts?.gearPiece,
     upgradePlus: opts?.upgradePlus,
     x: Math.round(dx * 100) / 100,
-    y: Math.round((groundHeightAt(dx, dz, inst.mapData.biome) + 0.15) * 100) / 100,
+    y: Math.round(dropY * 100) / 100,
     z: Math.round(dz * 100) / 100,
     createdAt: Date.now(),
     ownerHintId: opts?.ownerHintId,
@@ -2515,7 +2543,141 @@ function stepServerWorld(): void {
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
+
+  const SAVE_API_URL = (
+    process.env.SAVE_API_URL ||
+    process.env.VITE_SAVE_API_URL ||
+    'https://aetherknight-save.sova2519.workers.dev'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const SAVE_API_KEY = (
+    process.env.SAVE_API_KEY ||
+    process.env.AK_API_KEY ||
+    process.env.VITE_SAVE_API_KEY ||
+    'ak_live_9f8a7b6c5d4e'
+  ).trim();
+
+  app.get('/api/save-proxy/config', (_req, res) => {
+    res.json({
+      configured: Boolean(SAVE_API_URL),
+      hasKey: Boolean(SAVE_API_KEY),
+    });
+  });
+
+  app.get('/api/shop-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      VITE_TOPUP_API_URL: (
+        process.env.VITE_TOPUP_API_URL ||
+        process.env.TOPUP_API_URL ||
+        process.env.VITE_TOPUP_WORKER_URL ||
+        ''
+      ).trim(),
+      VITE_PROMPTPAY_QR_BASE_URL: (
+        process.env.VITE_PROMPTPAY_QR_BASE_URL ||
+        process.env.PROMPTPAY_QR_BASE_URL ||
+        ''
+      ).trim(),
+      VITE_PROMPTPAY_QR_URL: (
+        process.env.VITE_PROMPTPAY_QR_URL ||
+        process.env.PROMPTPAY_QR_URL ||
+        ''
+      ).trim(),
+      VITE_PROMPTPAY_ID: (
+        process.env.VITE_PROMPTPAY_ID ||
+        process.env.PROMPTPAY_ID ||
+        ''
+      ).trim(),
+      VITE_PROMPTPAY_QR_59_URL: (
+        process.env.VITE_PROMPTPAY_QR_59_URL ||
+        process.env.PROMPTPAY_QR_59_URL ||
+        ''
+      ).trim(),
+      VITE_PROMPTPAY_QR_129_URL: (
+        process.env.VITE_PROMPTPAY_QR_129_URL ||
+        process.env.PROMPTPAY_QR_129_URL ||
+        ''
+      ).trim(),
+      VITE_PROMPTPAY_QR_229_URL: (
+        process.env.VITE_PROMPTPAY_QR_229_URL ||
+        process.env.PROMPTPAY_QR_229_URL ||
+        ''
+      ).trim(),
+    });
+  });
+
+  app.get('/api/save-proxy/load/:uid', async (req, res) => {
+    if (!SAVE_API_URL) {
+      res.status(503).json({ ok: false, unconfigured: true, error: 'SAVE_API_URL is not configured' });
+      return;
+    }
+    const uid = String(req.params.uid || '').trim();
+    if (!/^[-a-zA-Z0-9_]{1,128}$/.test(uid)) {
+      res.status(400).json({ ok: false, error: 'Invalid uid' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${SAVE_API_URL}/load/${encodeURIComponent(uid)}`, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          ...(SAVE_API_KEY ? { 'x-api-key': SAVE_API_KEY } : {}),
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const text = await upstream.text();
+      res.status(upstream.status);
+      const contentType = upstream.headers.get('content-type');
+      if (contentType) res.setHeader('Content-Type', contentType);
+      res.send(text);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Save API load proxy failed';
+      res.status(502).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/save-proxy/save', async (req, res) => {
+    if (!SAVE_API_URL) {
+      res.status(503).json({ ok: false, unconfigured: true, error: 'SAVE_API_URL is not configured' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+    const uid = typeof body?.uid === 'string' ? body.uid.trim() : '';
+    if (!/^[-a-zA-Z0-9_]{1,128}$/.test(uid) || body?.data === undefined) {
+      res.status(400).json({ ok: false, error: 'Invalid save payload (expected { uid, data, updatedAt })' });
+      return;
+    }
+    const updatedAt =
+      typeof body.updatedAt === 'number' && Number.isFinite(body.updatedAt) && body.updatedAt > 0
+        ? Math.round(body.updatedAt)
+        : Date.now();
+    try {
+      const upstream = await fetch(`${SAVE_API_URL}/save`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(SAVE_API_KEY ? { 'x-api-key': SAVE_API_KEY } : {}),
+        },
+        body: JSON.stringify({
+          uid,
+          data: body.data,
+          updatedAt,
+        }),
+        signal: AbortSignal.timeout(12_000),
+      });
+      const text = await upstream.text();
+      res.status(upstream.status);
+      const contentType = upstream.headers.get('content-type');
+      if (contentType) res.setHeader('Content-Type', contentType);
+      res.send(text);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Save API save proxy failed';
+      res.status(502).json({ ok: false, error: message });
+    }
+  });
 
   app.get('/api/health', (_req, res) => {
     const onlinePlayers = Array.from(clients.values()).filter(
@@ -3998,63 +4160,51 @@ async function startServer(): Promise<void> {
           m.stateTimer = 0;
           m.targetPlayerId = null;
 
-          // Spawn authoritative shared world drops on kill!
+          // Spawn authoritative shared world drops on kill at the exact floor height (m.y)!
+          // Policy: Zero Cash Shop drops; monsters drop strictly equipment & upgrade stones (Super Stone boss-only 0.01%) + gold currency.
           const goldAmount = m.stats.isBoss ? 110 + m.stats.level * 5 : 14 + m.stats.level * 2;
-          spawnDropOnMap(inst, 'gold', goldAmount, m.x, m.z, { ownerHintId: conn.id });
+          spawnDropOnMap(inst, 'gold', goldAmount, m.x, m.z, { y: m.y, ownerHintId: conn.id });
 
-          if (m.stats.isBoss) {
-            spawnDropOnMap(inst, 'boss_core', 1, m.x, m.z, { ownerHintId: conn.id });
-            spawnDropOnMap(inst, 'exp_potion', 1, m.x, m.z, { ownerHintId: conn.id });
-            const bossQuestRoll = Math.random();
-            const questKind = bossQuestRoll < 0.5 ? 'ancient_key' : 'mana_shard';
-            spawnDropOnMap(inst, questKind, 1, m.x, m.z, { ownerHintId: conn.id });
-          } else {
-            spawnDropOnMap(inst, 'beast_trophy', 1, m.x, m.z, { ownerHintId: conn.id });
-            if (Math.random() < 0.36) {
-              spawnDropOnMap(inst, 'hp_potion', 1, m.x, m.z, { ownerHintId: conn.id });
-            }
-            if (Math.random() < 0.24) {
-              spawnDropOnMap(inst, 'exp_potion', 1, m.x, m.z, { ownerHintId: conn.id });
-            }
-            const questRoll = Math.random();
-            if (questRoll < 0.28) {
-              const questKind = questRoll < 0.14 ? 'ancient_key' : 'mana_shard';
-              spawnDropOnMap(inst, questKind, 1, m.x, m.z, { ownerHintId: conn.id });
-            }
-          }
-
-          const stoneDrops = rollUpgradeStoneDrops(m.stats.isBoss);
+          const stoneDrops = rollUpgradeStoneDrops(m.stats.isBoss, m.stats.kind);
           for (const stoneKind of stoneDrops) {
-            spawnDropOnMap(inst, stoneKind, 1, m.x, m.z, { ownerHintId: conn.id });
+            spawnDropOnMap(inst, stoneKind, 1, m.x, m.z, { y: m.y, ownerHintId: conn.id });
             if (stoneKind === 'upgrade_stone_super') {
               emitSystemChat(
-                `[ดรอปตำนาน!] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ดรอป หินซุปเปอร์!`,
-                inst.mapData.mapId,
+                `[ประกาศดรอปแรร์!] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ได้รับ หินซุปเปอร์ (0.01%)!`,
               );
             } else if (stoneKind === 'upgrade_stone_high') {
-              emitSystemChat(
-                `[แรร์ดรอป] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ดรอป หินสกัดระดับสูง!`,
+              emitPersonalSystemChat(
+                conn,
+                `[แรร์ดรอป] คุณพิชิต ${m.stats.name} Lv.${m.stats.level} ดรอป หินสกัดระดับสูง!`,
                 inst.mapData.mapId,
               );
             }
           }
 
-          const pieceDrop = rollGearPieceDropForMonsterLevel(m.stats.level, m.stats.isBoss);
+          const pieceDrop = rollGearPieceDropForMonsterLevel(
+            m.stats.level,
+            m.stats.isBoss,
+            m.stats.kind,
+            inst.mapData.mapId,
+          );
           if (pieceDrop) {
             spawnDropOnMap(inst, 'gear_piece', 1, m.x, m.z, {
+              y: m.y,
               gearTier: pieceDrop.tier,
               gearPiece: pieceDrop.piece,
               upgradePlus: pieceDrop.upgradePlus,
               ownerHintId: conn.id,
             });
             const def = ARMOR_SET_DEFS[pieceDrop.tier];
-            emitSystemChat(
-              `[แรร์ดรอป] ${conn.player.name} พิชิต ${m.stats.name} Lv.${m.stats.level} ดรอปชิ้นส่วน ${def.shortName} +${pieceDrop.upgradePlus} (Lv.${def.requiredLevel}+) ลงบนพื้น!`,
+            emitPersonalSystemChat(
+              conn,
+              `[แรร์ดรอป] คุณพิชิต ${m.stats.name} Lv.${m.stats.level} ดรอปชิ้นส่วน ${def.shortName} +${pieceDrop.upgradePlus} (Lv.${def.requiredLevel}+) ลงบนพื้น!`,
               inst.mapData.mapId,
             );
           } else if (m.stats.isBoss) {
-            emitSystemChat(
-              `[ปราบบอส] ${conn.player.name} และสหายพิชิตบอส ${m.stats.name} Lv.${m.stats.level} สำเร็จ!`,
+            emitPersonalSystemChat(
+              conn,
+              `[ปราบบอส] คุณพิชิตบอส ${m.stats.name} Lv.${m.stats.level} สำเร็จ!`,
               inst.mapData.mapId,
             );
           }
@@ -4240,11 +4390,25 @@ async function startServer(): Promise<void> {
           },
           conn.player.mapId,
         );
+        return;
+      }
+
+      if (msg.type === 'upgrade_announce') {
+        if (!conn.player) return;
+        const lv = Math.round(clampFinite(msg.level, 0, 0, 15));
+        if (lv !== 15) return;
+        const now = Date.now();
+        const prevAt = lastUpgradeAnnounceByConn.get(conn.id) ?? 0;
+        if (now - prevAt < 2000) return;
+        lastUpgradeAnnounceByConn.set(conn.id, now);
+        emitSystemChat(`${conn.player.name} ตีอาวุธ สำเร็จ+15`);
+        return;
       }
     });
 
     const cleanupConnection = () => {
       if (!clients.has(connId)) return;
+      lastUpgradeAnnounceByConn.delete(connId);
       const prevPlayer = conn.player;
       if (conn.tradeId) {
         cancelActiveTradeForClient(conn, 'disconnected', 'คู่ค้าออกจากเกม ระบบยกเลิกการเทรดอัตโนมัติแล้ว');

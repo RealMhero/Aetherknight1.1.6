@@ -1,13 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { getGoldTextColorClass, MAX_GOLD } from '../../shared/gold';
 import {
+  CheckCircle2,
+  CloudOff,
   Coins,
   Crown,
   Flame,
+  Gift,
+  Globe,
+  Loader2,
   LogOut,
   Maximize2,
   Minimize2,
   PackagePlus,
+  Save,
   Sparkles,
   TrendingUp,
   Users,
@@ -16,10 +23,14 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { pickText, setActiveLanguage, useLanguage, type GameLanguage } from '../../config/i18n';
 import { BAG_ITEM_DEFS, type BagItemId } from '../../game/inventory';
+import type { PlayerSaveData } from '../../game/mapData';
 import { MAX_PLAYER_LEVEL } from '../../game/progression';
 import { type GameSettings, type QualityLevel } from '../../game/settings';
 import { soundManager } from '../../game/soundManager';
+import type { RedeemCodeResult } from '../../firebase/redeemService';
+import { RedeemCodeForm } from '../portal/RedeemCodeModal';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
 const QUALITY_OPTIONS: ReadonlyArray<{ id: QualityLevel; label: string; hint: string }> = [
@@ -41,6 +52,12 @@ interface SettingsModalProps {
   onToggleFullscreen: () => void;
   onSwitchCharacter?: () => void;
   onSwitchAccount?: () => void;
+  onManualSave?: () => Promise<boolean | void> | void;
+  cloudFallbackNotice?: {
+    reason: 'quota' | 'offline' | 'error';
+    pendingCount: number;
+    message: string;
+  } | null;
   isGmAccount?: boolean;
   playerLevel?: number;
   playerGold?: number;
@@ -52,6 +69,10 @@ interface SettingsModalProps {
   onGmSpawnAllItems?: () => void;
   onGmSpawnItem?: (itemId: BagItemId, qty: number) => void;
   onGmMaxUpgrades?: () => void;
+  redeemUser?: User | null;
+  playerSave?: PlayerSaveData | null;
+  characterSlots?: PlayerSaveData[];
+  onRedeemCodeSuccess?: (result: RedeemCodeResult) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
@@ -67,6 +88,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   onToggleFullscreen,
   onSwitchCharacter,
   onSwitchAccount,
+  onManualSave,
+  cloudFallbackNotice,
   isGmAccount = false,
   playerLevel = 1,
   playerGold = 0,
@@ -78,12 +101,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   onGmSpawnAllItems,
   onGmSpawnItem,
   onGmMaxUpgrades,
+  redeemUser = null,
+  playerSave = null,
+  characterSlots = [],
+  onRedeemCodeSuccess,
 }) => {
+  const [lang] = useLanguage();
   const [gmPanelOpen, setGmPanelOpen] = useState(false);
+  const [redeemPanelOpen, setRedeemPanelOpen] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<BagItemId>('hp_potion');
   const [spawnQty, setSpawnQty] = useState<number>(10);
   const [gmNotice, setGmNotice] = useState<string | null>(null);
   const gmNoticeTimerRef = useRef<number | null>(null);
+  const [manualSaving, setManualSaving] = useState(false);
+  const [saveToast, setSaveToast] = useState<{ ok: boolean; text: string } | null>(null);
+  const saveToastTimerRef = useRef<number | null>(null);
 
   const notifyGm = (msg: string) => {
     if (gmNoticeTimerRef.current !== null) {
@@ -101,8 +133,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       if (gmNoticeTimerRef.current !== null) {
         window.clearTimeout(gmNoticeTimerRef.current);
       }
+      if (saveToastTimerRef.current !== null) {
+        window.clearTimeout(saveToastTimerRef.current);
+      }
     };
   }, []);
+
+  const handleManualSaveClick = async () => {
+    if (!onManualSave || manualSaving) return;
+    setManualSaving(true);
+    try {
+      const ok = await onManualSave();
+      if (saveToastTimerRef.current !== null) {
+        window.clearTimeout(saveToastTimerRef.current);
+      }
+      setSaveToast(
+        ok === false
+          ? { ok: false, text: 'บันทึกในเครื่องแล้ว (คิวรอซิงก์)' }
+          : { ok: true, text: 'บันทึกและซิงก์คลาวด์สำเร็จ!' },
+      );
+      saveToastTimerRef.current = window.setTimeout(() => {
+        setSaveToast(null);
+        saveToastTimerRef.current = null;
+      }, 2800);
+    } finally {
+      setManualSaving(false);
+    }
+  };
 
   const allItems = useMemo(() => Object.values(BAG_ITEM_DEFS), []);
   useEffect(() => {
@@ -144,17 +201,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
       )}
       <div role="dialog" aria-modal="true" aria-labelledby="settings-heading" className="w-[min(96vw,720px)]">
         <OrnateModalFrame
-          title="ตั้งค่าเกม"
+          title={pickText(lang, 'ตั้งค่าเกม', 'Game Settings')}
           headingId="settings-heading"
           onClose={onClose}
           className="w-full"
           bodyClassName="max-h-[78dvh] overflow-y-auto"
         >
           <div className="grid grid-cols-1 gap-3 landscape:grid-cols-2 sm:grid-cols-2">
-            {/* Left Column: Camera, Sound/Fullscreen, Quality & Sign Out */}
+            {/* Left Column: Language, Camera, Sound/Fullscreen, Quality & Sign Out */}
             <div className="space-y-2.5">
+              {/* Language Selector (TH / EN) */}
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-400/35 bg-sky-950/25 px-2.5 py-1.5">
+                <span className="flex items-center gap-1.5 text-[11px] font-bold text-sky-200">
+                  <Globe className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                  <span>{pickText(lang, 'ภาษา / Language', 'Language / ภาษา')}</span>
+                </span>
+                <div className="flex items-center gap-1">
+                  {(['th', 'en'] as const).map((code: GameLanguage) => {
+                    const active = lang === code;
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => {
+                          setActiveLanguage(code);
+                          onSettingsChange({ ...settings, language: code });
+                        }}
+                        aria-pressed={active}
+                        className={`rounded-md border px-2.5 py-1 text-[10.5px] font-extrabold transition ${
+                          active
+                            ? 'border-sky-300 bg-sky-500/35 text-white shadow'
+                            : 'border-amber-500/25 bg-black/40 text-amber-100/75 hover:border-sky-300/60 hover:text-white'
+                        }`}
+                      >
+                        {code === 'th' ? 'ไทย' : 'English'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-amber-200">มุมกล้อง (ซูม ×5)</span>
+                <span className="text-[11px] font-bold text-amber-200">
+                  {pickText(lang, 'มุมกล้อง (ซูม ×5)', 'Camera (Zoom ×5)')}
+                </span>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -195,7 +285,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   }`}
                 >
                   {muted ? <VolumeX className="h-3.5 w-3.5 shrink-0" /> : <Volume2 className="h-3.5 w-3.5 shrink-0" />}
-                  <span>{muted ? 'ปิดเสียง' : 'เสียง'}</span>
+                  <span>{muted ? pickText(lang, 'ปิดเสียง', 'Muted') : pickText(lang, 'เสียง', 'Audio')}</span>
                 </button>
 
                 <button
@@ -208,7 +298,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                   }`}
                 >
                   {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-                  <span>เต็มจอ</span>
+                  <span>{pickText(lang, 'เต็มจอ', 'Fullscreen')}</span>
                 </button>
               </div>
 
@@ -291,12 +381,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
               {/* Quality (Draw distance, background mist blur, sharpness) */}
               <div className="border-t border-amber-500/25 pt-2">
                 <div className="mb-1 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-bold text-amber-200">คุณภาพของเกม</span>
-                  <span className="text-[10px] text-amber-200/70">ความคมชัด · เงา · แสงเอฟเฟค</span>
+                  <span className="text-[11px] font-bold text-amber-200">
+                    {pickText(lang, 'คุณภาพของเกม', 'Graphics Quality')}
+                  </span>
+                  <span className="text-[10px] text-amber-200/70">
+                    {pickText(lang, 'ความคมชัด · เงา · แสงเอฟเฟค', 'Sharpness · Shadows · VFX')}
+                  </span>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {QUALITY_OPTIONS.map((opt) => {
                     const active = settings.quality === opt.id;
+                    const label =
+                      opt.id === 'low'
+                        ? pickText(lang, 'ต่ำ', 'Low')
+                        : opt.id === 'medium'
+                          ? pickText(lang, 'กลาง', 'Medium')
+                          : pickText(lang, 'สูง', 'High');
                     return (
                       <button
                         key={opt.id}
@@ -309,7 +409,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                             : 'text-amber-200/80'
                         }`}
                       >
-                        {opt.label}
+                        {label}
                       </button>
                     );
                   })}
@@ -405,6 +505,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 </button>
               </div>
 
+              {/* In-Game Redeem Item Code Section */}
+              <div className="space-y-2 border-t border-amber-500/30 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRedeemPanelOpen((prev) => !prev)}
+                  aria-expanded={redeemPanelOpen}
+                  className={`knight-btn knight-ornate-btn flex w-full min-w-fit items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-extrabold ${
+                    redeemPanelOpen ? 'knight-ornate-btn-active text-amber-100' : 'text-[#ffe6a3]'
+                  }`}
+                >
+                  <Gift className="h-3.5 w-3.5 shrink-0 text-[#f2d084]" aria-hidden="true" />
+                  <span>{redeemPanelOpen ? 'ซ่อนช่องกรอกไอเทมโค้ด' : 'กรอกไอเทมโค้ด (Redeem Code)'}</span>
+                </button>
+                {redeemPanelOpen && (
+                  <div className="rounded-xl border border-[#d4af5f]/40 bg-[#0b1829]/95 p-3 shadow-inner">
+                    {redeemUser ? (
+                      <RedeemCodeForm
+                        user={redeemUser}
+                        playerSave={playerSave}
+                        characterSlots={characterSlots}
+                        onRedeemed={onRedeemCodeSuccess}
+                        resetToken={redeemPanelOpen}
+                        compact
+                        idPrefix="settings-redeem"
+                      />
+                    ) : (
+                      <p className="py-2 text-center text-xs font-semibold text-amber-200/85">
+                        กรุณาเข้าสู่ระบบบัญชีก่อนใช้งานฟังก์ชันกรอกไอเทมโค้ด
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {isGmAccount && (
                 <div className="border-t border-red-500/40 pt-2">
                   <button
@@ -419,8 +553,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
                 </div>
               )}
 
-              {(onSwitchCharacter || onSwitchAccount) && (
+              {(onManualSave || onSwitchCharacter || onSwitchAccount) && (
                 <div className="space-y-1.5 border-t border-amber-500/25 pt-2">
+                  {cloudFallbackNotice && (
+                    <div className="flex items-start gap-1.5 rounded-lg border border-amber-400/50 bg-amber-950/60 px-2.5 py-1.5 text-[10.5px] font-bold text-amber-200">
+                      <CloudOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+                      <span>{cloudFallbackNotice.message}</span>
+                    </div>
+                  )}
+                  {onManualSave && (
+                    <button
+                      type="button"
+                      disabled={manualSaving}
+                      onClick={() => void handleManualSaveClick()}
+                      className="knight-btn knight-ornate-btn knight-ornate-btn-active flex w-full min-w-fit items-center justify-center gap-2 rounded-lg px-4 py-2 text-xs font-extrabold text-emerald-100 shadow disabled:opacity-60"
+                    >
+                      {manualSaving ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-300" aria-hidden="true" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                      )}
+                      <span>{manualSaving ? 'กำลังบันทึกและซิงก์...' : 'บันทึกเซฟขึ้นคลาวด์ทันที (Save Now)'}</span>
+                    </button>
+                  )}
+                  {saveToast && (
+                    <div
+                      className={`flex items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-bold ${
+                        saveToast.ok
+                          ? 'border-emerald-400/50 bg-emerald-950/70 text-emerald-200'
+                          : 'border-amber-400/50 bg-amber-950/70 text-amber-200'
+                      }`}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{saveToast.text}</span>
+                    </div>
+                  )}
                   {onSwitchCharacter && (
                     <button
                       type="button"

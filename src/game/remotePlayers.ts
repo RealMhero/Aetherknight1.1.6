@@ -99,6 +99,7 @@ interface RemotePlayerEntry {
   inPvp?: boolean;
   isDead: boolean;
   isSliding: boolean;
+  isMining: boolean;
   wasAirborne: boolean;
   slideSparkTimer: number;
   gearSig: string;
@@ -122,11 +123,10 @@ const _s5 = new THREE.Vector3();
 function createRemoteNameplateBanner(name: string, level: number, isGm = false, guildName?: string) {
   const cleanName = name.trim().slice(0, 48) || 'Knight';
   const cleanGuild = guildName?.trim().slice(0, 24) || '';
-  const hasLvAlready = /\bLv\.\d+/i.test(cleanName);
-  const displayLabel = isGm ? cleanName : (hasLvAlready ? cleanName : `${cleanName} Lv.${level}`);
+  const displayLabel = cleanName.replace(/\s*\bLv\.\d+\s*/gi, ' ').trim() || cleanName;
   return createBannerNameplateTexture({
     text: displayLabel,
-    subtitle: isGm ? `[GM] Lv.${level}` : undefined,
+    subtitle: isGm ? '[GM]' : undefined,
     ...(cleanGuild ? { guildName: cleanGuild } : {}),
     variant: 'remote_player',
     isMaxLevel: level >= 50,
@@ -171,8 +171,8 @@ export class RemotePlayerManager {
     this.quality = quality;
     this.hpBgGeo = new THREE.PlaneGeometry(1.06, 0.11);
     this.hpFillGeo = new THREE.PlaneGeometry(0.98, 0.068);
-    this.hpBgMat = new THREE.MeshBasicMaterial({ color: 0x090d16, side: THREE.DoubleSide });
-    this.hpFillMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, side: THREE.DoubleSide });
+    this.hpBgMat = new THREE.MeshBasicMaterial({ color: 0x090d16, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+    this.hpFillMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
   }
 
   public setQuality(quality: MageVfxQuality): void {
@@ -461,7 +461,9 @@ export class RemotePlayerManager {
 
   private buildGearSig(p: NetworkPlayerState): string {
     const g = p.equippedGear;
-    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}_${g.dagger}`;
+    const p15 = p.armorPlus15Pieces;
+    const p15Sig = p15 ? `${p15.chest ? 1 : 0}${p15.arms ? 1 : 0}${p15.legs ? 1 : 0}` : '000';
+    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0}:${p15Sig}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}_${g.dagger}`;
   }
 
   public getPlayerPosition(playerId: string, out: THREE.Vector3): boolean {
@@ -632,6 +634,7 @@ export class RemotePlayerManager {
           p.weaponUpgradeTier ?? 0,
           p.armorButterflyTier ?? 0,
           p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0,
+          p.armorPlus15Pieces,
         );
         if (p.isDead) {
           char.triggerDeath();
@@ -643,8 +646,10 @@ export class RemotePlayerManager {
         char.group.add(labelGroup);
 
         const hpBg = new THREE.Mesh(this.hpBgGeo, this.hpBgMat);
+        hpBg.renderOrder = 22;
         const hpFillMesh = new THREE.Mesh(this.hpFillGeo, this.hpFillMat);
         hpFillMesh.position.z = 0.004;
+        hpFillMesh.renderOrder = 23;
         labelGroup.add(hpBg, hpFillMesh);
 
         const isGm = Boolean(p.isGm);
@@ -652,21 +657,22 @@ export class RemotePlayerManager {
         const nameSpriteMat = new THREE.SpriteMaterial({
           map: nameBanner.texture,
           transparent: true,
+          depthTest: false,
           depthWrite: false,
           toneMapped: false,
         });
         const nameSprite = new THREE.Sprite(nameSpriteMat);
         nameSprite.renderOrder = 24;
         if (isGm) {
-          const baseH = p.level >= 50 ? 0.56 : 0.48;
+          const baseH = p.level >= 50 ? 0.80 : 0.68;
           const basePxH = p.level >= 50 ? 132 : 118;
           const nameH = nameBanner.worldHeight * 128 * (baseH / basePxH);
           const nameRatio = nameBanner.worldWidth / Math.max(0.01, nameBanner.worldHeight);
-          nameSprite.position.set(0, (p.level >= 50 ? 0.34 : 0.30) + (p.guildName?.trim() ? 0.08 : 0), 0);
+          nameSprite.position.set(0, (p.level >= 50 ? 0.44 : 0.38) + (p.guildName?.trim() ? 0.12 : 0), 0);
           nameSprite.scale.set(nameH * nameRatio, nameH, 1);
         } else {
-          const scaleFactor = 0.62;
-          nameSprite.position.set(0, 0.21 + (p.guildName?.trim() ? 0.08 : 0), 0);
+          const scaleFactor = 0.90;
+          nameSprite.position.set(0, 0.28 + (p.guildName?.trim() ? 0.12 : 0), 0);
           nameSprite.scale.set(nameBanner.worldWidth * scaleFactor, nameBanner.worldHeight * scaleFactor, 1);
         }
         labelGroup.add(nameSprite);
@@ -696,6 +702,7 @@ export class RemotePlayerManager {
           inPvp: p.inPvp,
           isDead: p.isDead,
           isSliding: p.isSliding,
+          isMining: Boolean(p.isMining && !p.isDead),
           wasAirborne: false,
           slideSparkTimer: 0,
           gearSig: this.buildGearSig(p),
@@ -706,6 +713,7 @@ export class RemotePlayerManager {
           nameSpriteMat,
           lastUpdatedAt: now,
         };
+        char.setMiningActive(entry.isMining);
         this.entries.set(p.id, entry);
       } else {
         entry.targetPos.set(p.x, p.y, p.z);
@@ -750,6 +758,7 @@ export class RemotePlayerManager {
             p.weaponUpgradeTier ?? 0,
             p.armorButterflyTier ?? 0,
             p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0,
+            p.armorPlus15Pieces,
           );
         }
 
@@ -767,15 +776,15 @@ export class RemotePlayerManager {
           entry.nameSpriteMat.map = nextBanner.texture;
           entry.nameSpriteMat.needsUpdate = true;
           if (nextIsGm) {
-            const baseH = p.level >= 50 ? 0.56 : 0.48;
+            const baseH = p.level >= 50 ? 0.80 : 0.68;
             const basePxH = p.level >= 50 ? 132 : 118;
             const nextH = nextBanner.worldHeight * 128 * (baseH / basePxH);
             const nextRatio = nextBanner.worldWidth / Math.max(0.01, nextBanner.worldHeight);
-            entry.nameSprite.position.y = (p.level >= 50 ? 0.34 : 0.30) + (p.guildName?.trim() ? 0.08 : 0);
+            entry.nameSprite.position.y = (p.level >= 50 ? 0.44 : 0.38) + (p.guildName?.trim() ? 0.12 : 0);
             entry.nameSprite.scale.set(nextH * nextRatio, nextH, 1);
           } else {
-            const scaleFactor = 0.62;
-            entry.nameSprite.position.y = 0.21 + (p.guildName?.trim() ? 0.08 : 0);
+            const scaleFactor = 0.90;
+            entry.nameSprite.position.y = 0.28 + (p.guildName?.trim() ? 0.12 : 0);
             entry.nameSprite.scale.set(
               nextBanner.worldWidth * scaleFactor,
               nextBanner.worldHeight * scaleFactor,
@@ -799,6 +808,10 @@ export class RemotePlayerManager {
           entry.char.forceTriggerSlide();
         }
         entry.isSliding = p.isSliding;
+
+        const nextMining = Boolean(p.isMining && !p.isDead);
+        entry.isMining = nextMining;
+        entry.char.setMiningActive(nextMining);
       }
     }
 
@@ -1672,9 +1685,17 @@ export class RemotePlayerManager {
       entry.hpFillMesh.scale.x = Math.max(0.001, ratio);
       entry.hpFillMesh.position.x = -(1 - ratio) * 0.49;
 
+      const labelY = entry.char.transformed ? 2.52 : 2.34;
       _tmpVec.copy(cameraPos);
-      entry.labelGroup.position.y = entry.char.transformed ? 2.45 : 2.24;
       entry.labelGroup.lookAt(_tmpVec);
+      const distToCam = Math.hypot(
+        cameraPos.x - pos.x,
+        cameraPos.y - (pos.y + labelY),
+        cameraPos.z - pos.z,
+      );
+      const scaleMult = THREE.MathUtils.clamp(distToCam / 10.5, 0.72, 3.0);
+      entry.labelGroup.scale.setScalar(scaleMult);
+      entry.labelGroup.position.y = labelY + Math.max(0, scaleMult - 1) * 0.38;
     }
   }
 

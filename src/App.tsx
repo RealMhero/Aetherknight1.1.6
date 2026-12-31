@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type { PortalTransitionState } from './components/GameHUD';
 import type { WarpDestinationOption } from './components/hud/WarpScrollModal';
@@ -11,13 +11,10 @@ import {
   DEFAULT_LIBRARY_GUIDES,
   DEFAULT_NEWS,
   DEFAULT_SERVER_STATS,
-  fetchLiveServerHealth,
-  fetchPortalOverview,
   fetchUserTopUpHistory,
   type PaymentMethodId,
   type PortalOverviewData,
   seedPortalCollectionsAsAdmin,
-  subscribePortalRealtime,
   TOPUP_ENABLED,
   type TopUpOrderRecord,
   type TopUpPackageId,
@@ -53,6 +50,23 @@ const BlacksmithModal = React.lazy(() =>
     default: m.BlacksmithModal,
   })),
 );
+const NpcQuestModal = React.lazy(() =>
+  importWithRetry(() => import('./components/hud/NpcQuestModal')).then((m) => ({
+    default: m.NpcQuestModal,
+  })),
+);
+const StoryCutsceneModal = React.lazy(() =>
+  importWithRetry(() => import('./components/hud/StoryCutsceneModal')).then((m) => ({
+    default: m.StoryCutsceneModal,
+  })),
+);
+import type { StoryNpcId } from './game/questData';
+import {
+  buildStoryQuestStorageKey,
+  createDefaultStoryQuestState,
+  deleteLocalStoryQuestState,
+} from './game/questEngine';
+import { getStoryCutsceneById, getUnlockedCutsceneIds } from './game/storyCutscenes';
 import {
   auth,
   checkFirebaseAuthDomain,
@@ -67,11 +81,22 @@ import {
   USE_REALTIME_DATABASE,
 } from './firebase/client';
 import {
+  fetchServerStatus,
+  MAINTENANCE_NOTICE_MESSAGE,
+  SERVER_STATUS_POLL_MS,
+  subscribeDashboardUpdates,
+} from './firebase/aetherknightDashboardApi';
+import {
   type CharacterSlotsMap,
+  type CloudFallbackReason,
   computePlayerSaveDigest,
   createCharacterSlot,
   deleteCharacterSlot,
   deleteGuildInFirebase,
+  flushCharacterSlotKeepalive,
+  flushPendingSyncQueue,
+  getPendingSyncStatusForUser,
+  isGmAccountEmail,
   leaveGuildInFirebase,
   loadCharacterSlotsWithMeta,
   loadGuildFromFirebase,
@@ -81,16 +106,18 @@ import {
   preloadAllWorldMaps,
   preloadUiAndMediaAssets,
   publishAllWorldMapsToFirebase,
+  purgeLegacyPlayerStorageCaches,
   readLocalCharacterSlots,
   releaseGuildNameInFirebase,
   reserveGuildNameInFirebase,
   saveAccountCash,
-  saveCharacterSlot,
+  saveCharacterSlotSmart,
   saveGuildToFirebase,
   saveTradeReceipt,
   setActiveCharacterSlot,
   subscribeToRtdbConnection,
   subscribeToWorldMap,
+  writeLocalCharacterSlot,
 } from './firebase/mapService';
 import {
   ALL_PRELOAD_MODEL_URLS,
@@ -103,13 +130,57 @@ import {
   preparePatchCacheForVersion,
   TOTAL_KNOWN_MODEL_BYTES,
 } from './game/assetDownloader';
-import { type BagItemId, type CashPotionId, DEFAULT_INVENTORY } from './game/inventory';
+import {
+  type BagItemId,
+  CASH_POTION_IDS,
+  type CashPotionId,
+  DEFAULT_INVENTORY,
+  type SavedActiveBuffsState,
+  type UtilityScrollId,
+} from './game/inventory';
+
+function getSavedBuffIdsKey(buffs?: SavedActiveBuffsState): string {
+  if (!buffs) return '';
+  const keys: string[] = [];
+  if (buffs.lv5 && buffs.lv5.remainingSec > 0) keys.push(`lv5:${buffs.lv5.skillId}`);
+  if (buffs.lv45 && buffs.lv45.remainingSec > 0) keys.push(`lv45:${buffs.lv45.skillId}`);
+  if (buffs.cashPotions) {
+    for (const id of CASH_POTION_IDS) {
+      const c = buffs.cashPotions[id];
+      if (c && c.remainingSec > 0) keys.push(id);
+    }
+  }
+  return keys.join('|');
+}
+
+function getSavedBuffsTotalSec(buffs?: SavedActiveBuffsState): number {
+  if (!buffs) return 0;
+  let total = 0;
+  if (buffs.lv5 && buffs.lv5.remainingSec > 0) total += buffs.lv5.remainingSec;
+  if (buffs.lv45 && buffs.lv45.remainingSec > 0) total += buffs.lv45.remainingSec;
+  if (buffs.cashPotions) {
+    for (const id of CASH_POTION_IDS) {
+      const c = buffs.cashPotions[id];
+      if (c && c.remainingSec > 0) total += c.remainingSec;
+    }
+  }
+  return total;
+}
+
+function getSkillHotbarsKey(bars?: SkillHotbarsConfig): string {
+  return bars ? JSON.stringify(bars) : '';
+}
 import {
   claimPendingRewardDoc,
   fetchPendingRewards,
   type PendingRewardRecord,
   type RedeemCodeResult,
 } from './firebase/redeemService';
+import {
+  ackWorkerReward,
+  fetchWorkerRewards,
+  type WorkerRewardGrantPayload,
+} from './firebase/packageShopService';
 import type {
   AtmosphereMode,
   AwakenGearResult,
@@ -143,12 +214,14 @@ import {
   getDefaultAutoHuntPreferences,
   getDefaultSkillHotbars,
   HOTBAR_LAYOUT_VERSION,
+  isLocalHotbarsNewerThanCloud,
   loadGameSettings,
   type PlayerPreferences,
   sanitizePlayerPreferences,
   saveGameSettings,
   savePlayerPreferences,
   shouldUseLowMemoryAssetMode,
+  type SkillHotbarsConfig,
 } from './game/settings';
 import { AlertTriangle, CheckCircle2, Loader2, LogOut, RotateCw, Smartphone, Users } from 'lucide-react';
 import type { ChatChannel, ChatMessage, GuildState, RemotePlayerSummary } from './shared/multiplayer';
@@ -181,6 +254,10 @@ const INITIAL_HUD: HudSnapshot = {
   playerExp: 0,
   playerExpToNext: 95,
   playerAtk: 10,
+  playerPhysicalAtk: 10,
+  playerMagicAtk: 8,
+  playerDamageType: 'physical',
+  playerAttackSpeedMult: 1.0,
   playerDef: 4,
   playerAccuracy: 56,
   playerDodge: 62,
@@ -226,6 +303,7 @@ const INITIAL_HUD: HudSnapshot = {
   equippedGear: { ...DEFAULT_EQUIPPED_GEAR },
   weaponUpgradeTier: 0,
   armorButterflyTier: 0,
+  armorPlus15Pieces: { chest: false, arms: false, legs: false },
   recentLootPopup: null,
   isAirborne: false,
   isSliding: false,
@@ -262,11 +340,14 @@ const INITIAL_HUD: HudSnapshot = {
   templeFloor: null,
   demonDungeonHud: null,
   dungeonWaveBanner: null,
+  gmAnnouncement: null,
   nearbyPortal: null,
   nearbyBlacksmith: false,
   nearbyShopNpc: false,
   nearbySkillMaster: false,
   nearbyVillageChief: false,
+  nearbyGuard: false,
+  storyQuestState: createDefaultStoryQuestState(),
   characterClass: 'knight',
   learnedSkills: ['knight_ds_1'],
   skillHotbars: getDefaultSkillHotbars(),
@@ -323,8 +404,10 @@ const INITIAL_HUD: HudSnapshot = {
     enabled: false,
     settingsOpen: false,
     radius: 10,
+    skillOrderMode: 'cooldown',
     skills: Array(9).fill(''),
     buffs: [],
+    autoPotions: [],
     autoPickup: true,
     autoHpPotion: true,
     autoHpThreshold: 65,
@@ -423,8 +506,13 @@ export function App() {
   const pendingFlushTimerRef = useRef<number | null>(null);
   const saveInFlightRef = useRef(false);
   const pendingFlushFollowupRef = useRef(false);
+  const pendingFlushFollowupForceRef = useRef(false);
   const guildPointsSaveTimerRef = useRef<number | null>(null);
   const forceRepatchRef = useRef(false);
+  const CLOUD_SYNC_COOLDOWN_MS = 30_000;
+  const SAVE_THROTTLE_MS = 1_000;
+  const isDirtyRef = useRef(false);
+  const lastLocalDigestRef = useRef('');
   const lastSavedDigestRef = useRef('');
   const lastSaveWriteMsRef = useRef(0);
   const saveRevisionRef = useRef<number>(0);
@@ -438,6 +526,15 @@ export function App() {
     posX: number;
     posY: number;
     posZ: number;
+    activeBuffIdsKey: string;
+    activeBuffsTotalSec: number;
+    skillHotbarsKey: string;
+    gearItemsCount: number;
+    bossCores: number;
+    crystalSeals: number;
+    cash: number;
+    transformQuestStatus: string;
+    storyCompletedCount: number;
   }>({
     level: 1,
     bossesSlain: 0,
@@ -446,6 +543,15 @@ export function App() {
     posX: 0,
     posY: 0,
     posZ: 14,
+    activeBuffIdsKey: '',
+    activeBuffsTotalSec: 0,
+    skillHotbarsKey: '',
+    gearItemsCount: 0,
+    bossCores: 0,
+    crystalSeals: 0,
+    cash: 0,
+    transformQuestStatus: 'not_started',
+    storyCompletedCount: 0,
   });
 
   const [user, setUser] = useState<User | null>(null);
@@ -456,6 +562,11 @@ export function App() {
   const [saveStatus, setSaveStatus] = useState<CloudSaveStatus>('idle');
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
+  const [cloudFallbackNotice, setCloudFallbackNotice] = useState<{
+    reason: CloudFallbackReason;
+    pendingCount: number;
+    message: string;
+  } | null>(null);
   const [publishingMap, setPublishingMap] = useState(false);
   const [publishResult, setPublishResult] = useState<string | null>(null);
 
@@ -465,6 +576,10 @@ export function App() {
   useEffect(() => {
     screenRef.current = screen;
   }, [screen]);
+  const [serverStatus, setServerStatus] = useState<'ONLINE' | 'OFFLINE' | null>(null);
+  const [maintenanceModalOpen, setMaintenanceModalOpen] = useState(false);
+  const serverStatusRef = useRef<'ONLINE' | 'OFFLINE' | null>(null);
+  const wasOfflineNoticeShownRef = useRef(false);
   const [patchBootRequested, setPatchBootRequested] = useState(false);
   const [portalOverview, setPortalOverview] = useState<PortalOverviewData>(() => ({
     serverStats: { ...DEFAULT_SERVER_STATS },
@@ -578,9 +693,16 @@ export function App() {
   const [shopOpenCounter, setShopOpenCounter] = useState(0);
   const [skillMasterOpenCounter, setSkillMasterOpenCounter] = useState(0);
   const [villageChiefOpenCounter, setVillageChiefOpenCounter] = useState(0);
+  const [warpScrollOpenCounter, setWarpScrollOpenCounter] = useState(0);
+  const [activeNpcDialogue, setActiveNpcDialogue] = useState<StoryNpcId | null>(null);
+  const [activeCutsceneId, setActiveCutsceneId] = useState<string | null>(null);
+  const [storyCodexOpen, setStoryCodexOpen] = useState(false);
   const [worldMapOpenCounter, setWorldMapOpenCounter] = useState(0);
   const [pendingRewards, setPendingRewards] = useState<PendingRewardRecord[]>([]);
   const [claimingRewardId, setClaimingRewardId] = useState<string | null>(null);
+  const [pendingWorkerRewards, setPendingWorkerRewards] = useState<WorkerRewardGrantPayload[]>([]);
+  const inFlightWorkerClaimIdsRef = useRef<Set<string>>(new Set());
+  const deliveredWorkerClaimIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     armorEquippedRef.current = hud.armorEquipped;
@@ -604,6 +726,20 @@ export function App() {
 
   // Persist UI/camera/audio/graphics preferences locally and keep prefsRef fresh
   useEffect(() => {
+    const activeSlotId = selectedSlotIdRef.current ?? '';
+    const isPlayingSession =
+      Boolean(user?.uid) &&
+      screenRef.current === 'playing' &&
+      Boolean(activeSlotId) &&
+      appliedSessionKeyRef.current === `${user?.uid}:${activeSlotId}`;
+    const liveSkillHotbars =
+      isPlayingSession && engineRef.current
+        ? engineRef.current.getSkillHotbars()
+        : prefsRef.current.skillHotbars ?? getDefaultSkillHotbars();
+    const liveHotbarsUpdatedAt =
+      isPlayingSession && engineRef.current && engineRef.current.getHotbarsUpdatedAt() > 0
+        ? engineRef.current.getHotbarsUpdatedAt()
+        : prefsRef.current.hotbarsUpdatedAt;
     const nextPrefs: PlayerPreferences = {
       cameraPreset,
       atmosphere,
@@ -618,13 +754,16 @@ export function App() {
       sfxVolume: settings.sfxVolume,
       sfxMuted: settings.sfxMuted,
       vocalMuted: settings.vocalMuted,
-      skillHotbars: prefsRef.current.skillHotbars ?? getDefaultSkillHotbars(),
+      skillHotbars: liveSkillHotbars,
       hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+      ...(typeof liveHotbarsUpdatedAt === 'number' && liveHotbarsUpdatedAt > 0
+        ? { hotbarsUpdatedAt: liveHotbarsUpdatedAt }
+        : {}),
       autoHunt: prefsRef.current.autoHunt ?? getDefaultAutoHuntPreferences(),
     };
     prefsRef.current = nextPrefs;
-    if (user?.uid) {
-      savePlayerPreferences(user.uid, nextPrefs, selectedSlotIdRef.current ?? '');
+    if (user?.uid && isPlayingSession) {
+      savePlayerPreferences(user.uid, nextPrefs, activeSlotId);
     }
   }, [cameraPreset, atmosphere, muted, settings, user?.uid]);
 
@@ -653,69 +792,8 @@ export function App() {
     }
   }, [screen]);
 
-  // Real-time database subscriptions + live /api/health polling (every 1s while tab visible)
-  useEffect(() => {
-    if (screen !== 'website') return;
-    let active = true;
-    let healthInFlight = false;
-
-    const refreshHealth = () => {
-      if (healthInFlight) return;
-      healthInFlight = true;
-      void fetchLiveServerHealth()
-        .then(({ serverReachable, onlinePlayers }) => {
-          if (!active) return;
-          setPortalOverview((prev) => ({
-            ...prev,
-            serverStats: {
-              ...prev.serverStats,
-              onlinePlayers,
-              serverStatus:
-                prev.serverStats.serverStatus === 'MAINTENANCE' && !serverReachable
-                  ? 'MAINTENANCE'
-                  : serverReachable
-                    ? 'ONLINE'
-                    : 'MAINTENANCE',
-            },
-          }));
-        })
-        .finally(() => {
-          healthInFlight = false;
-        });
-    };
-
-    refreshHealth();
-    void fetchPortalOverview()
-      .then((overview) => {
-        if (active) setPortalOverview(overview);
-      })
-      .catch(() => undefined);
-    const unsubPortal = subscribePortalRealtime({
-      onUpdate: (updater) => {
-        if (active) setPortalOverview(updater);
-      },
-    });
-
-    const healthPollId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        refreshHealth();
-      }
-    }, 1000);
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        refreshHealth();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
-    return () => {
-      active = false;
-      unsubPortal();
-      window.clearInterval(healthPollId);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [screen, user?.uid, user?.emailVerified]);
+  // Dashboard and server statistics are fetched exclusively from aetherknight-save
+  // inside AetherKnightWebsite & LeaderboardDashboardSection (Single Source of Truth).
 
   // Fetch user's Firestore Top-Up orders & accumulated Aether Points when signed in (only if enabled)
   useEffect(() => {
@@ -763,6 +841,102 @@ export function App() {
       .catch(() => {});
   }, [screen]);
 
+  // Season reset purge + Realtime Server Status Gate (Online / Offline Maintenance)
+  useEffect(() => {
+    purgeLegacyPlayerStorageCaches(null);
+  }, []);
+
+  const enforceMaintenanceDisconnect = useCallback((showPopup = true) => {
+    if (pendingFlushTimerRef.current !== null) {
+      window.clearTimeout(pendingFlushTimerRef.current);
+      pendingFlushTimerRef.current = null;
+    }
+    appliedSessionKeyRef.current = null;
+    mapWarpBusyRef.current = false;
+    autoEnteredCharSelectRef.current = false;
+    setMapPreparing(false);
+    setCharSelectBusy(false);
+    setBlacksmithOpen(false);
+    setActiveNpcDialogue(null);
+    setActiveCutsceneId(null);
+    setStoryCodexOpen(false);
+    if (screenRef.current !== 'website') {
+      screenRef.current = 'website';
+      setScreen('website');
+    }
+    engineRef.current?.disconnectAndResetSession();
+    engineRef.current?.setPaused(true);
+    if (typeof document !== 'undefined' && document.fullscreenElement && document.exitFullscreen) {
+      void document.exitFullscreen().catch(() => {});
+    }
+    if (showPopup) {
+      setMaintenanceModalOpen(true);
+    }
+  }, []);
+
+  const applyLiveServerStatus = useCallback(
+    (nextStatus: 'ONLINE' | 'OFFLINE') => {
+      serverStatusRef.current = nextStatus;
+      setServerStatus(nextStatus);
+      if (nextStatus === 'OFFLINE') {
+        const inGameFlow = screenRef.current !== 'website';
+        if (inGameFlow || !wasOfflineNoticeShownRef.current) {
+          wasOfflineNoticeShownRef.current = true;
+          enforceMaintenanceDisconnect(true);
+        }
+      } else {
+        wasOfflineNoticeShownRef.current = false;
+        setMaintenanceModalOpen(false);
+      }
+    },
+    [enforceMaintenanceDisconnect],
+  );
+
+  useEffect(() => {
+    let active = true;
+    let pollInFlight = false;
+
+    const runStatusPoll = () => {
+      if (pollInFlight) return;
+      pollInFlight = true;
+      void fetchServerStatus()
+        .then((res) => {
+          if (!active) return;
+          applyLiveServerStatus(res.serverStatus);
+        })
+        .finally(() => {
+          pollInFlight = false;
+        });
+    };
+
+    runStatusPoll();
+    const pollId = window.setInterval(runStatusPoll, SERVER_STATUS_POLL_MS);
+    const unsubDashboard = subscribeDashboardUpdates((res) => {
+      if (!active) return;
+      if (res.data.overview.serverStatus) {
+        applyLiveServerStatus(res.data.overview.serverStatus);
+      }
+    });
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runStatusPoll();
+      }
+    };
+    const onFocus = () => {
+      runStatusPoll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(pollId);
+      unsubDashboard();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [applyLiveServerStatus]);
+
   // Firebase Auth listener & 4-Slot Cloud Character hydration
   useEffect(() => {
     let activeUid: string | null = null;
@@ -780,6 +954,9 @@ export function App() {
       setUser(nextUser);
       setAuthLoading(false);
       setAuthError(null);
+      purgeLegacyPlayerStorageCaches(
+        nextUser && isGmAccountEmail(nextUser.email) ? nextUser.uid : null,
+      );
 
       if (!nextUser) {
         activeUid = null;
@@ -793,6 +970,8 @@ export function App() {
           window.clearTimeout(pendingFlushTimerRef.current);
           pendingFlushTimerRef.current = null;
         }
+        isDirtyRef.current = false;
+        lastLocalDigestRef.current = '';
         lastSavedDigestRef.current = '';
         lastSaveWriteMsRef.current = 0;
         saveRevisionRef.current = 0;
@@ -805,6 +984,15 @@ export function App() {
           posX: 0,
           posY: 0,
           posZ: 14,
+          activeBuffIdsKey: '',
+          activeBuffsTotalSec: 0,
+          skillHotbarsKey: '',
+          gearItemsCount: 0,
+          bossCores: 0,
+          crystalSeals: 0,
+          cash: 0,
+          transformQuestStatus: 'not_started',
+          storyCompletedCount: 0,
         };
         mapWarpBusyRef.current = false;
         setMapPreparing(false);
@@ -820,6 +1008,7 @@ export function App() {
         setPlayerSave(null);
         setSaveStatus('idle');
         setSaveErrorMessage(null);
+        setCloudFallbackNotice(null);
         setPendingRewards([]);
         setClaimingRewardId(null);
         if (screenRef.current === 'playing' || screenRef.current === 'charSelect') {
@@ -840,6 +1029,8 @@ export function App() {
         window.clearTimeout(pendingFlushTimerRef.current);
         pendingFlushTimerRef.current = null;
       }
+      isDirtyRef.current = false;
+      lastLocalDigestRef.current = '';
       lastSavedDigestRef.current = '';
       lastSaveWriteMsRef.current = 0;
       saveRevisionRef.current = 0;
@@ -852,6 +1043,29 @@ export function App() {
       setPlayerSave(null);
       setSaveStatus('saving');
       setSaveErrorMessage(null);
+
+      const syncBannerFromQueue = (
+        uidForQueue: string,
+        forceQuota = false,
+        forceOffline = false,
+      ) => {
+        const pending = getPendingSyncStatusForUser(uidForQueue);
+        if (forceQuota || pending.reason === 'quota') {
+          setCloudFallbackNotice({
+            reason: 'quota',
+            pendingCount: Math.max(1, pending.count),
+            message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+          });
+        } else if (pending.count > 0 || forceOffline) {
+          setCloudFallbackNotice({
+            reason: pending.reason ?? 'offline',
+            pendingCount: pending.count,
+            message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+          });
+        } else {
+          setCloudFallbackNotice(null);
+        }
+      };
 
       void loadCharacterSlotsWithMeta(nextUser)
         .then((res) => {
@@ -879,17 +1093,32 @@ export function App() {
           const nextSave = nextSel ? nextSlots[nextSel] ?? null : null;
           playerSaveRef.current = nextSave;
           setPlayerSave(nextSave);
-          if (res.fromServer) {
+          if (res.fromServer && !res.quotaExceeded) {
             setSaveStatus('saved');
             setLastSavedAt(Date.now());
             setSaveErrorMessage(null);
+            syncBannerFromQueue(nextUser.uid, false);
+            if (getPendingSyncStatusForUser(nextUser.uid).count > 0) {
+              void flushPendingSyncQueue(nextUser).then((drainRes) => {
+                if (activeUid !== nextUser.uid) return;
+                syncBannerFromQueue(nextUser.uid, drainRes.hitQuota);
+                if (drainRes.hitQuota) {
+                  setSaveStatus('error');
+                  setSaveErrorMessage('โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)');
+                }
+              });
+            }
           } else {
             setSaveStatus('error');
-            setSaveErrorMessage('ไม่สามารถเชื่อมต่อ Firebase ได้ชั่วคราว — แสดงข้อมูลสำรองในเครื่อง กรุณากดซิงค์ใหม่อีกครั้ง');
+            const fallbackMsg = res.quotaExceeded
+              ? 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)'
+              : res.errorMessage
+                ? `เชื่อมต่อ Save API ไม่สำเร็จ (${res.errorMessage}) — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)`
+                : 'เชื่อมต่อ Save API ไม่สำเร็จ — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)';
+            setSaveErrorMessage(fallbackMsg);
+            syncBannerFromQueue(nextUser.uid, Boolean(res.quotaExceeded), !res.quotaExceeded);
           }
-          if (screenRef.current === 'website') {
-            void fetchPortalOverview().then(setPortalOverview);
-          }
+
           void fetchPendingRewards(nextUser.uid)
             .then((rows) => {
               if (activeUid === nextUser.uid) setPendingRewards(rows);
@@ -897,11 +1126,23 @@ export function App() {
             .catch(() => {
               // Ignore transient offline mailbox fetch failure
             });
+          void fetchWorkerRewards(nextUser.uid)
+            .then((wRes) => {
+              if (activeUid === nextUser.uid && wRes.ok) {
+                setPendingWorkerRewards(wRes.rewards);
+              }
+            })
+            .catch(() => {
+              // Ignore transient Worker rewards fetch failure
+            });
         })
         .catch((err) => {
           clearFailSafeTimer();
           if (activeUid !== nextUser.uid) return;
-          const localFallback = readLocalCharacterSlots(nextUser.uid, isSuperGmEmail(nextUser.email));
+          const preserveGm = isGmAccountEmail(nextUser.email);
+          const localFallback: CharacterSlotsMap = preserveGm
+            ? readLocalCharacterSlots(nextUser.uid, isSuperGmEmail(nextUser.email))
+            : {};
           const firstSlot = CHARACTER_SLOT_IDS.find((id) => Boolean(localFallback[id])) ?? null;
           cloudSaveHydratedUidRef.current = nextUser.uid;
           cloudLoadSettledUidRef.current = nextUser.uid;
@@ -914,13 +1155,21 @@ export function App() {
           playerSaveRef.current = nextSave;
           setPlayerSave(nextSave);
           setSaveStatus('error');
-          setSaveErrorMessage(formatFirestoreSaveError(err, 'โหลดจากหน่วยความจำเครื่อง (ออฟไลน์/สิทธิ์จำกัด)'));
+          setSaveErrorMessage(
+            formatFirestoreSaveError(err, 'ไม่สามารถเชื่อมต่อข้อมูลตัวละครจากเซิร์ฟเวอร์ได้'),
+          );
+          if (preserveGm) {
+            syncBannerFromQueue(nextUser.uid, false, true);
+          }
         });
 
-      // Fail-safe backup timer if Firestore cold connection stalls beyond 18s
+      // Fail-safe backup timer if Save API / Firestore cold connection stalls beyond 18s
       loadFailSafeTimer = window.setTimeout(() => {
         if (activeUid === nextUser.uid && cloudLoadSettledUidRef.current !== nextUser.uid) {
-          const localFallback = readLocalCharacterSlots(nextUser.uid, isSuperGmEmail(nextUser.email));
+          const preserveGm = isGmAccountEmail(nextUser.email);
+          const localFallback: CharacterSlotsMap = preserveGm
+            ? readLocalCharacterSlots(nextUser.uid, isSuperGmEmail(nextUser.email))
+            : {};
           const firstSlot = CHARACTER_SLOT_IDS.find((id) => Boolean(localFallback[id])) ?? null;
           cloudSaveHydratedUidRef.current = nextUser.uid;
           cloudLoadSettledUidRef.current = nextUser.uid;
@@ -933,7 +1182,14 @@ export function App() {
           playerSaveRef.current = nextSave;
           setPlayerSave(nextSave);
           setSaveStatus('error');
-          setSaveErrorMessage('เชื่อมต่อฐานข้อมูลล่าช้า กรุณากดปุ่มซิงค์ใหม่อีกครั้งเพื่อดึงข้อมูลตัวละครล่าสุด');
+          setSaveErrorMessage(
+            preserveGm
+              ? 'เชื่อมต่อ Save API ล่าช้า: แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)'
+              : 'เชื่อมต่อเซิร์ฟเวอร์ล่าช้า: ไม่สามารถโหลดข้อมูลตัวละครได้ในขณะนี้',
+          );
+          if (preserveGm) {
+            syncBannerFromQueue(nextUser.uid, false, true);
+          }
         }
       }, 18000);
     });
@@ -946,6 +1202,7 @@ export function App() {
 
   const cancelPendingFlush = useCallback(() => {
     pendingFlushFollowupRef.current = false;
+    pendingFlushFollowupForceRef.current = false;
     if (pendingFlushTimerRef.current !== null) {
       window.clearTimeout(pendingFlushTimerRef.current);
       pendingFlushTimerRef.current = null;
@@ -1000,6 +1257,22 @@ export function App() {
               48,
               { allowGm: isSuperGmEmail(activeUser.email) },
             );
+      const engineHotbarsUpdatedAt = engine.getHotbarsUpdatedAt();
+      prefsRef.current = {
+        ...prefsRef.current,
+        skillHotbars: engine.getSkillHotbars(),
+        hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+        ...(engineHotbarsUpdatedAt > 0
+          ? {
+              hotbarsUpdatedAt: Math.max(
+                engineHotbarsUpdatedAt,
+                typeof prefsRef.current.hotbarsUpdatedAt === 'number'
+                  ? prefsRef.current.hotbarsUpdatedAt
+                  : 0,
+              ),
+            }
+          : {}),
+      };
       const rawSnap = engine.getPlayerSaveSnapshot(
         activeUser.uid,
         fallbackName,
@@ -1039,8 +1312,32 @@ export function App() {
         ...(lastTradeIdRef.current ? { lastTradeId: lastTradeIdRef.current } : {}),
       };
 
+      const now = Date.now();
       const digest = computePlayerSaveDigest(snap);
-      if (!force && digest === lastSavedDigestRef.current) {
+      const storyCompletedCount = engine.getStoryQuestState().completedQuestIds.length;
+
+      // Layer 1 (Local-First): Save immediately to aetherknight_save_${uid}_${slotId} with updatedAt
+      if (digest !== lastLocalDigestRef.current || force) {
+        const localSave: PlayerSaveData = { ...snap, updatedAt: now };
+        writeLocalCharacterSlot(activeUser.uid, activeSlotId, localSave, now);
+        lastLocalDigestRef.current = digest;
+        if (appliedSessionKeyRef.current === expectedSessionKey) {
+          playerSaveRef.current = localSave;
+          setPlayerSave(localSave);
+          const updatedMap = { ...characterSlotsRef.current, [activeSlotId]: localSave };
+          characterSlotsRef.current = updatedMap;
+          setCharacterSlots(updatedMap);
+          if (localSave.preferences) {
+            savePlayerPreferences(activeUser.uid, localSave.preferences, activeSlotId);
+          }
+        }
+      }
+
+      if (digest !== lastSavedDigestRef.current) {
+        isDirtyRef.current = true;
+      }
+
+      if (!force && !isDirtyRef.current && digest === lastSavedDigestRef.current) {
         if (pendingFlushTimerRef.current !== null) {
           window.clearTimeout(pendingFlushTimerRef.current);
           pendingFlushTimerRef.current = null;
@@ -1048,32 +1345,38 @@ export function App() {
         return true;
       }
 
-      const now = Date.now();
       const prev = lastSavedCountersRef.current;
-      const movedDist = Math.hypot(
-        snap.lastPosX - prev.posX,
-        (snap.lastPosY ?? 0) - prev.posY,
-        snap.lastPosZ - prev.posZ,
-      );
-      const majorMilestone =
+      const nextBuffIdsKey = getSavedBuffIdsKey(snap.activeBuffs);
+      const nextBuffsTotalSec = getSavedBuffsTotalSec(snap.activeBuffs);
+      const nextHotbarsKey = getSkillHotbarsKey(snap.preferences?.skillHotbars);
+      const gearItemsCount = snap.gearItems?.length ?? 0;
+      const bossCores = snap.bossCores ?? 0;
+      const crystalSeals = snap.crystalSeals ?? 0;
+      const cashVal = snap.cash ?? 0;
+      const transformStatus = snap.transformQuestStatus ?? 'not_started';
+
+      // Layer 2 Checkpoints: flush to Save API immediately ONLY on Save, Map Change, Level Up, Quest Complete, or Cash change
+      const isCheckpoint =
         force ||
         snap.level > prev.level ||
-        snap.bossesSlain > prev.bossesSlain ||
+        (transformStatus === 'completed' && prev.transformQuestStatus !== 'completed') ||
+        storyCompletedCount > prev.storyCompletedCount ||
         snap.lastMapId !== prev.mapId ||
-        snap.playerHp <= 0;
+        cashVal !== prev.cash;
 
-      const minIntervalMs = movedDist >= 4 ? 3000 : 6000;
       const elapsedMs = now - lastSaveWriteMsRef.current;
+      const minWaitMs = isCheckpoint ? 0 : Math.max(SAVE_THROTTLE_MS, CLOUD_SYNC_COOLDOWN_MS);
 
-      if (!majorMilestone && elapsedMs < minIntervalMs) {
+      if (!isCheckpoint && elapsedMs < minWaitMs) {
         if (pendingFlushTimerRef.current === null && typeof window !== 'undefined') {
           const scheduledSessionKey = expectedSessionKey;
-          const delayMs = Math.max(1500, minIntervalMs - elapsedMs);
+          const delayMs = Math.max(SAVE_THROTTLE_MS, minWaitMs - elapsedMs);
           pendingFlushTimerRef.current = window.setTimeout(() => {
             pendingFlushTimerRef.current = null;
             if (
               screenRef.current === 'playing' &&
-              appliedSessionKeyRef.current === scheduledSessionKey
+              appliedSessionKeyRef.current === scheduledSessionKey &&
+              isDirtyRef.current
             ) {
               void flushPlayerProgress(false);
             }
@@ -1084,6 +1387,9 @@ export function App() {
 
       if (saveInFlightRef.current) {
         pendingFlushFollowupRef.current = true;
+        if (force || isCheckpoint) {
+          pendingFlushFollowupForceRef.current = true;
+        }
         return false;
       }
 
@@ -1094,28 +1400,63 @@ export function App() {
 
       saveInFlightRef.current = true;
       lastSaveWriteMsRef.current = now;
+      const prevRevision = saveRevisionRef.current;
       if (appliedSessionKeyRef.current === expectedSessionKey) {
         saveRevisionRef.current = nextRevision;
-        playerSaveRef.current = snap;
-        setPlayerSave(snap);
-        const updatedMap = { ...characterSlotsRef.current, [activeSlotId]: snap };
-        characterSlotsRef.current = updatedMap;
-        setCharacterSlots(updatedMap);
       }
+
+      const refreshNoticeFromQueue = (forcedReason?: CloudFallbackReason | null) => {
+        const pending = getPendingSyncStatusForUser(activeUser.uid);
+        const effectiveReason = forcedReason ?? pending.reason;
+        if (effectiveReason === 'quota') {
+          setCloudFallbackNotice({
+            reason: 'quota',
+            pendingCount: Math.max(1, pending.count),
+            message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+          });
+        } else if (pending.count > 0) {
+          setCloudFallbackNotice({
+            reason: effectiveReason ?? 'offline',
+            pendingCount: pending.count,
+            message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+          });
+        } else {
+          setCloudFallbackNotice(null);
+        }
+      };
 
       setSaveStatus('saving');
       try {
-        const syncedRevision = await saveCharacterSlot(activeUser, activeSlotId, snap);
+        const saveResult = await saveCharacterSlotSmart(activeUser, activeSlotId, snap, {
+          updatedAtMs: now,
+          forceUpload: isCheckpoint,
+        });
+        if (!saveResult.syncedToCloud) {
+          if (appliedSessionKeyRef.current === expectedSessionKey && saveRevisionRef.current === nextRevision) {
+            saveRevisionRef.current = prevRevision;
+          }
+          setSaveStatus('error');
+          const msg =
+            saveResult.fallbackReason === 'quota'
+              ? 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)'
+              : saveResult.errorMessage || 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)';
+          setSaveErrorMessage(msg);
+          refreshNoticeFromQueue(saveResult.fallbackReason);
+          return false;
+        }
+
         if (appliedSessionKeyRef.current === expectedSessionKey) {
+          const syncedRevision = saveResult.revision;
           if (typeof syncedRevision === 'number' && syncedRevision > saveRevisionRef.current) {
             saveRevisionRef.current = syncedRevision;
-            const syncedSnap = { ...snap, saveRevision: syncedRevision };
+            const syncedSnap: PlayerSaveData = { ...snap, saveRevision: syncedRevision, updatedAt: now };
             playerSaveRef.current = syncedSnap;
             setPlayerSave(syncedSnap);
             const syncedMap = { ...characterSlotsRef.current, [activeSlotId]: syncedSnap };
             characterSlotsRef.current = syncedMap;
             setCharacterSlots(syncedMap);
           }
+          isDirtyRef.current = false;
           lastSavedDigestRef.current = digest;
           lastSavedCountersRef.current = {
             level: snap.level,
@@ -1125,23 +1466,44 @@ export function App() {
             posX: snap.lastPosX,
             posY: snap.lastPosY ?? 0,
             posZ: snap.lastPosZ,
+            activeBuffIdsKey: nextBuffIdsKey,
+            activeBuffsTotalSec: nextBuffsTotalSec,
+            skillHotbarsKey: nextHotbarsKey,
+            gearItemsCount,
+            bossCores,
+            crystalSeals,
+            cash: cashVal,
+            transformQuestStatus: transformStatus,
+            storyCompletedCount,
           };
         }
         setSaveStatus('saved');
         setLastSavedAt(Date.now());
         setSaveErrorMessage(null);
+        if (getPendingSyncStatusForUser(activeUser.uid).count > 0) {
+          void flushPendingSyncQueue(activeUser).then((drain) => {
+            refreshNoticeFromQueue(drain.hitQuota ? 'quota' : drain.lastErrorReason);
+          });
+        } else {
+          setCloudFallbackNotice(null);
+        }
         return true;
       } catch (err) {
         if (appliedSessionKeyRef.current === expectedSessionKey) {
-          lastSavedDigestRef.current = '';
+          if (saveRevisionRef.current === nextRevision) {
+            saveRevisionRef.current = prevRevision;
+          }
         }
         setSaveStatus('error');
         setSaveErrorMessage(formatFirestoreSaveError(err, 'ซิงค์เซฟขึ้น Firebase ไม่สำเร็จ'));
+        refreshNoticeFromQueue();
         return false;
       } finally {
         saveInFlightRef.current = false;
         if (pendingFlushFollowupRef.current) {
+          const followupForce = pendingFlushFollowupForceRef.current;
           pendingFlushFollowupRef.current = false;
+          pendingFlushFollowupForceRef.current = false;
           if (
             typeof window !== 'undefined' &&
             screenRef.current === 'playing' &&
@@ -1155,12 +1517,130 @@ export function App() {
                 screenRef.current === 'playing' &&
                 appliedSessionKeyRef.current === scheduledSessionKey
               ) {
-                void flushPlayerProgress(false);
+                void flushPlayerProgress(followupForce);
               }
-            }, 600);
+            }, followupForce ? 120 : 1200);
           }
         }
       }
+    },
+    [],
+  );
+
+  // Synchronous non-blocking immediate flush for exit/pagehide/visibilitychange, slot switch, and logout
+  const flushImmediateKeepaliveSave = useCallback(
+    (reason: string): boolean => {
+      const activeUser = auth.currentUser;
+      if (!activeUser || cloudSaveHydratedUidRef.current !== activeUser.uid) return false;
+
+      const engine = engineRef.current;
+      const engineSlotId = engine?.getActiveSlotId() ?? null;
+      const engineUid = engine?.getActiveUserId() ?? null;
+      const expectedKey = engineSlotId ? `${activeUser.uid}:${engineSlotId}` : null;
+
+      // Case A: Active playing session matching current user & slot — snapshot live engine state
+      if (
+        engine &&
+        engineSlotId &&
+        expectedKey &&
+        engineUid === activeUser.uid &&
+        selectedSlotIdRef.current === engineSlotId &&
+        appliedSessionKeyRef.current === expectedKey &&
+        !mapWarpBusyRef.current
+      ) {
+        const saved = characterSlotsRef.current[engineSlotId] ?? playerSaveRef.current;
+        if (saved && saved.slotId && saved.slotId !== engineSlotId) return false;
+
+        const fallbackName =
+          saved?.characterNameLocked &&
+          typeof saved.displayName === 'string' &&
+          saved.displayName.length >= 1 &&
+          saved.displayName.length <= 48
+            ? saved.displayName
+            : sanitizeSafeCharacterName(
+                saved?.displayName || activeUser.displayName,
+                'อัศวินแห่งเอเธอร์',
+                48,
+                { allowGm: isSuperGmEmail(activeUser.email) },
+              );
+
+        const engineHotbarsUpdatedAt = engine.getHotbarsUpdatedAt();
+        const nextPrefs: PlayerPreferences = {
+          ...prefsRef.current,
+          skillHotbars: engine.getSkillHotbars(),
+          hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+          ...(engineHotbarsUpdatedAt > 0
+            ? {
+                hotbarsUpdatedAt: Math.max(
+                  engineHotbarsUpdatedAt,
+                  typeof prefsRef.current.hotbarsUpdatedAt === 'number'
+                    ? prefsRef.current.hotbarsUpdatedAt
+                    : 0,
+                ),
+              }
+            : {}),
+        };
+        prefsRef.current = nextPrefs;
+
+        const rawSnap = engine.getPlayerSaveSnapshot(activeUser.uid, fallbackName, nextPrefs);
+        if (rawSnap.slotId !== engineSlotId) return false;
+        if (saved && saved.characterClass && rawSnap.characterClass !== saved.characterClass) {
+          return false;
+        }
+
+        const nextRevision = Math.min(
+          1_000_000_000,
+          Math.max(saved?.saveRevision ?? 0, saveRevisionRef.current) + 1,
+        );
+        const exitingDungeon = rawSnap.lastMapId === DEMON_DUNGEON_MAP_ID;
+        const now = Date.now();
+        const snap: PlayerSaveData = {
+          ...rawSnap,
+          ...(exitingDungeon
+            ? {
+                lastMapId: DEMON_CAVE_MAP_ID,
+                lastPosX: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnX,
+                lastPosY: undefined,
+                lastPosZ: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnZ,
+                lastYaw: DEMON_DUNGEON_ENTRANCE_IN_CAVE.returnSpawnYaw,
+              }
+            : {}),
+          userId: activeUser.uid,
+          slotId: engineSlotId,
+          saveRevision: nextRevision,
+          ...(lastTradeIdRef.current ? { lastTradeId: lastTradeIdRef.current } : {}),
+          updatedAt: now,
+        };
+
+        saveRevisionRef.current = nextRevision;
+        lastSaveWriteMsRef.current = now;
+        lastLocalDigestRef.current = computePlayerSaveDigest(snap);
+        playerSaveRef.current = snap;
+        characterSlotsRef.current = { ...characterSlotsRef.current, [engineSlotId]: snap };
+        if (snap.preferences) {
+          savePlayerPreferences(activeUser.uid, snap.preferences, engineSlotId);
+        }
+
+        console.info(`[SaveAPI] Immediate keepalive flush (${reason})`, {
+          uid: activeUser.uid,
+          slotId: engineSlotId,
+        });
+        return flushCharacterSlotKeepalive(activeUser, engineSlotId, snap, { updatedAtMs: now });
+      }
+
+      // Case B: Outside active play (e.g. charSelect) — keepalive-save currently selected slot if dirty
+      const selSlot = selectedSlotIdRef.current;
+      const selSave = selSlot ? characterSlotsRef.current[selSlot] ?? playerSaveRef.current : null;
+      if (selSlot && selSave && selSave.userId === activeUser.uid && isDirtyRef.current) {
+        const now = Date.now();
+        lastSaveWriteMsRef.current = now;
+        console.info(`[SaveAPI] Immediate keepalive flush (${reason}, selected slot)`, {
+          uid: activeUser.uid,
+          slotId: selSlot,
+        });
+        return flushCharacterSlotKeepalive(activeUser, selSlot, selSave, { updatedAtMs: now });
+      }
+      return false;
     },
     [],
   );
@@ -1197,7 +1677,6 @@ export function App() {
       setAuthError(null);
       try {
         await registerWithEmail(email, password, displayName);
-        void fetchPortalOverview().then(setPortalOverview);
         return true;
       } catch (err) {
         setAuthError(formatFirebaseAuthError(err));
@@ -1236,8 +1715,6 @@ export function App() {
       throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Admin ก่อน');
     }
     const msg = await seedPortalCollectionsAsAdmin(activeUser);
-    const freshOverview = await fetchPortalOverview();
-    setPortalOverview(freshOverview);
     return msg;
   }, [user]);
 
@@ -1268,8 +1745,16 @@ export function App() {
   const executeSignOut = useCallback(async (skipFlush = false) => {
     setAuthBusy(true);
     try {
-      if (!skipFlush && screenRef.current === 'playing') {
-        await flushPlayerProgress(true);
+      // Mandatory Hook #2: immediately flush latest account & character before sign out (non-blocking keepalive)
+      if (!skipFlush) {
+        flushImmediateKeepaliveSave('logout');
+        const activeUser = auth.currentUser ?? user;
+        const cashVal = playerSaveRef.current?.cash;
+        if (activeUser && typeof cashVal === 'number' && Number.isFinite(cashVal)) {
+          void saveAccountCash(activeUser, Math.min(100_000_000, Math.max(0, Math.round(cashVal)))).catch(
+            () => undefined,
+          );
+        }
       }
       cancelPendingFlush();
       appliedSessionKeyRef.current = null;
@@ -1279,7 +1764,7 @@ export function App() {
     } finally {
       setAuthBusy(false);
     }
-  }, [cancelPendingFlush, flushPlayerProgress]);
+  }, [cancelPendingFlush, flushImmediateKeepaliveSave, user]);
 
   const startExitCountdown = useCallback(
     (
@@ -1295,26 +1780,14 @@ export function App() {
       engineRef.current?.setPaused(true);
       setExitCountdown({ mode, secondsLeft: 3, saveState: 'saving' });
 
-      const runVerifiedFlush = async (): Promise<boolean> => {
-        for (let attempt = 0; attempt < 4; attempt += 1) {
-          if (exitCountdownTokenRef.current !== myToken) return false;
-          if (saveInFlightRef.current) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, 450));
-            continue;
-          }
-          const ok = await flushPlayerProgress(true).catch(() => false);
-          if (ok) return true;
-          if (!saveInFlightRef.current) return false;
-          await new Promise<void>((resolve) => window.setTimeout(resolve, 450));
-        }
-        return false;
-      };
-
-      const savePromise = runVerifiedFlush().then((ok) => {
-        if (exitCountdownTokenRef.current !== myToken) return ok;
-        setExitCountdown((prev) => (prev ? { ...prev, saveState: ok ? 'saved' : 'error' } : prev));
-        return ok;
-      });
+      // Fire a single non-blocking localStorage + keepalive POST immediately so frame stays smooth & data is safe
+      const keepaliveDispatched = flushImmediateKeepaliveSave(mode);
+      if (keepaliveDispatched) {
+        setExitCountdown((prev) => (prev ? { ...prev, saveState: 'saved' } : prev));
+      } else {
+        setExitCountdown((prev) => (prev ? { ...prev, saveState: 'error' } : prev));
+      }
+      const savePromise = Promise.resolve(keepaliveDispatched);
 
       let remaining = 3;
       exitCountdownTimerRef.current = window.setInterval(() => {
@@ -1343,7 +1816,7 @@ export function App() {
         });
       }, 1000);
     },
-    [flushPlayerProgress],
+    [flushImmediateKeepaliveSave],
   );
 
   const handleSignOut = useCallback(async () => {
@@ -1351,18 +1824,18 @@ export function App() {
       startExitCountdown('switchAccount', () => executeSignOut(true));
       return;
     }
-    await executeSignOut(false);
-  }, [executeSignOut, startExitCountdown]);
+    flushImmediateKeepaliveSave('signOut');
+    await executeSignOut(true);
+  }, [executeSignOut, flushImmediateKeepaliveSave, startExitCountdown]);
 
   const handleSwitchAccount = useCallback(() => {
     setBlacksmithOpen(false);
     void handleSignOut();
   }, [handleSignOut]);
 
-  const handleSyncSaveNow = useCallback(async () => {
+  const handleSyncSaveNow = useCallback(async (): Promise<boolean> => {
     if (screenRef.current === 'playing' && engineRef.current) {
-      await flushPlayerProgress(true);
-      return;
+      return await flushPlayerProgress(true);
     }
     if (user) {
       cancelPendingFlush();
@@ -1374,8 +1847,13 @@ export function App() {
           await user.getIdToken(true).catch(() => undefined);
         }
         const refreshedUser = auth.currentUser ?? user;
+
+        // 1) Push any pending local saves to POST /save first
+        await flushPendingSyncQueue(refreshedUser).catch(() => undefined);
+
+        // 2) Reload latest account slots from GET /load/:uid
         const res = await loadCharacterSlotsWithMeta(refreshedUser);
-        if (auth.currentUser?.uid !== user.uid) return;
+        if (auth.currentUser?.uid !== user.uid) return false;
         const slotsMap = res.slots;
         const currentSel = selectedSlotIdRef.current;
         const nextSel =
@@ -1396,19 +1874,57 @@ export function App() {
         const nextSave = nextSel ? slotsMap[nextSel] ?? null : null;
         playerSaveRef.current = nextSave;
         setPlayerSave(nextSave);
+
+        // 3) Flush any remaining pending slots or confirm active slot via POST /save on manual "ซิงค์ใหม่"
+        let saveVerifiedOk = res.fromServer;
+        let saveErrDetail = res.errorMessage;
         if (res.fromServer) {
+          if (getPendingSyncStatusForUser(user.uid).count > 0) {
+            const drain = await flushPendingSyncQueue(refreshedUser);
+            if (drain.remainingCount > 0) {
+              saveVerifiedOk = false;
+              saveErrDetail = drain.hitQuota
+                ? 'โควตาคลาวด์เต็ม'
+                : 'ซิงค์ข้อมูลที่ค้างไว้ขึ้น Save API ไม่สำเร็จ';
+            }
+          } else if (nextSel && nextSave) {
+            const forceRes = await saveCharacterSlotSmart(refreshedUser, nextSel, nextSave, {
+              updatedAtMs:
+                typeof nextSave.updatedAt === 'number' && Number.isFinite(nextSave.updatedAt)
+                  ? nextSave.updatedAt
+                  : Date.now(),
+              preserveServerCash: true,
+              forceUpload: true,
+            });
+            if (!forceRes.syncedToCloud) {
+              saveVerifiedOk = false;
+              saveErrDetail = forceRes.errorMessage;
+            }
+          }
+        }
+
+        if (saveVerifiedOk) {
           setSaveStatus('saved');
           setLastSavedAt(Date.now());
           setSaveErrorMessage(null);
+          setCloudFallbackNotice(null);
+          return true;
         } else {
           setSaveStatus('error');
-          setSaveErrorMessage('ไม่สามารถเชื่อมต่อ Firebase ได้ชั่วคราว — แสดงข้อมูลสำรองในเครื่อง กรุณาลองใหม่อีกครั้ง');
+          setSaveErrorMessage(
+            saveErrDetail
+              ? `เชื่อมต่อ Save API ไม่สำเร็จ (${saveErrDetail}) — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)`
+              : 'เชื่อมต่อ Save API ไม่สำเร็จ — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)',
+          );
+          return false;
         }
       } catch (err) {
         setSaveStatus('error');
-        setSaveErrorMessage(formatFirestoreSaveError(err, 'ไม่สามารถโหลดสล็อตตัวละครจาก Firebase ได้'));
+        setSaveErrorMessage(formatFirestoreSaveError(err, 'ไม่สามารถโหลดสล็อตตัวละครจาก Save API ได้'));
+        return false;
       }
     }
+    return false;
   }, [cancelPendingFlush, flushPlayerProgress, user]);
 
   const handlePublishMap = useCallback(async () => {
@@ -1847,7 +2363,16 @@ export function App() {
 
   // Character slot saves & target maps are hydrated cleanly on demand in handleEnterWorldFromSlot
 
-  // Real-time autosave when gameplay stats, equipment, or position change + save on tab hide/leave
+  const activeBuffSyncKey = useMemo(
+    () =>
+      hud.activeBuffs
+        .filter((b) => b.tier !== 'transform')
+        .map((b) => `${b.skillId}:${b.remainingSec >= b.maxDurationSec - 0.8 ? '1' : '0'}`)
+        .join('|'),
+    [hud.activeBuffs],
+  );
+
+  // Layer 1 local-first immediate save + Layer 2 smart sync (dirty flag + 30s cooldown + checkpoints)
   useEffect(() => {
     if (screen !== 'playing') return;
     void flushPlayerProgress(false);
@@ -1864,14 +2389,21 @@ export function App() {
     hud.templeFloor?.floor,
     hud.coords.x,
     hud.coords.z,
+    hud.transformQuestStatus,
+    hud.transformQuestKills,
+    hud.storyQuestState.activeQuestId,
+    hud.storyQuestState.activeProgress,
+    hud.storyQuestState.completedQuestIds.length,
     hud.inventory.gold,
     hud.inventory.cash,
+    hud.inventory.cashPotions,
     hud.inventory.hpPotions,
     hud.inventory.expPotions,
     hud.inventory.divineElixirs,
     hud.inventory.warpScrolls,
     hud.inventory.transformScrolls,
     hud.transformRemainingSec,
+    activeBuffSyncKey,
     playerSave?.displayName,
     playerSave?.characterNameLocked,
     hud.inventory.manaShards,
@@ -1910,31 +2442,86 @@ export function App() {
   useEffect(() => {
     if (screen !== 'playing') return;
     const id = window.setInterval(() => {
-      void flushPlayerProgress(false);
-    }, 10000);
+      if (isDirtyRef.current) {
+        void flushPlayerProgress(false);
+      }
+      const activeUser = auth.currentUser;
+      if (activeUser && getPendingSyncStatusForUser(activeUser.uid).count > 0) {
+        void flushPendingSyncQueue(activeUser).then((drain) => {
+          if (auth.currentUser?.uid !== activeUser.uid) return;
+          const pending = getPendingSyncStatusForUser(activeUser.uid);
+          if (drain.hitQuota || pending.reason === 'quota') {
+            setCloudFallbackNotice({
+              reason: 'quota',
+              pendingCount: Math.max(1, pending.count),
+              message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+            });
+          } else if (pending.count > 0) {
+            setCloudFallbackNotice({
+              reason: pending.reason ?? 'offline',
+              pendingCount: pending.count,
+              message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+            });
+          } else {
+            setCloudFallbackNotice(null);
+            setSaveStatus('saved');
+            setLastSavedAt(Date.now());
+            setSaveErrorMessage(null);
+          }
+        });
+      }
+    }, CLOUD_SYNC_COOLDOWN_MS);
     return () => window.clearInterval(id);
   }, [screen, flushPlayerProgress]);
 
   useEffect(() => {
-    const handleBeforeLeave = () => {
-      if (screenRef.current === 'playing') {
-        void flushPlayerProgress(true);
+    const handleOnlineRecover = () => {
+      const activeUser = auth.currentUser;
+      if (!activeUser) return;
+      if (getPendingSyncStatusForUser(activeUser.uid).count > 0) {
+        void flushPendingSyncQueue(activeUser).then((drain) => {
+          if (auth.currentUser?.uid !== activeUser.uid) return;
+          const pending = getPendingSyncStatusForUser(activeUser.uid);
+          if (drain.hitQuota || pending.reason === 'quota') {
+            setCloudFallbackNotice({
+              reason: 'quota',
+              pendingCount: Math.max(1, pending.count),
+              message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+            });
+          } else if (pending.count > 0) {
+            setCloudFallbackNotice({
+              reason: pending.reason ?? 'offline',
+              pendingCount: pending.count,
+              message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+            });
+          } else {
+            setCloudFallbackNotice(null);
+            setSaveStatus('saved');
+            setLastSavedAt(Date.now());
+            setSaveErrorMessage(null);
+          }
+        });
       }
+    };
+    const handleBeforeLeave = () => {
+      flushImmediateKeepaliveSave('pagehide_or_unload');
     };
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden' && screenRef.current === 'playing') {
-        void flushPlayerProgress(true);
+      if (document.visibilityState === 'hidden') {
+        flushImmediateKeepaliveSave('visibilitychange_hidden');
       }
     };
+    window.addEventListener('online', handleOnlineRecover);
     window.addEventListener('pagehide', handleBeforeLeave);
     window.addEventListener('beforeunload', handleBeforeLeave);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.removeEventListener('online', handleOnlineRecover);
       window.removeEventListener('pagehide', handleBeforeLeave);
       window.removeEventListener('beforeunload', handleBeforeLeave);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [flushPlayerProgress]);
+  }, [flushImmediateKeepaliveSave]);
 
   // Handle Portal Warp with Map Scene Loading Overlay & Steady Bottom Progress Bar
   const handlePortalWarp = useCallback(
@@ -2158,14 +2745,25 @@ export function App() {
     engineRef.current?.setPaused(false);
   }, []);
 
+  const handleOpenNpcDialogue = useCallback((npcId: StoryNpcId) => {
+    setBlacksmithOpen(false);
+    setActiveNpcDialogue(npcId);
+    engineRef.current?.setPaused(true);
+  }, []);
+
+  const handleCloseNpcDialogue = useCallback(() => {
+    setActiveNpcDialogue(null);
+    engineRef.current?.setPaused(false);
+  }, []);
+
   useEffect(() => {
     engineRef.current?.setOnBlacksmithInteract(() => {
-      handleOpenBlacksmith();
+      handleOpenNpcDialogue('blacksmith');
     });
     return () => {
       engineRef.current?.setOnBlacksmithInteract(undefined);
     };
-  }, [handleOpenBlacksmith, engineReady]);
+  }, [handleOpenNpcDialogue, engineReady]);
 
   const handleOpenShop = useCallback(() => {
     setBlacksmithOpen(false);
@@ -2174,30 +2772,49 @@ export function App() {
 
   useEffect(() => {
     engineRef.current?.setOnShopInteract(() => {
-      handleOpenShop();
+      handleOpenNpcDialogue('shopkeeper');
     });
     return () => {
       engineRef.current?.setOnShopInteract(undefined);
     };
-  }, [handleOpenShop, engineReady]);
+  }, [handleOpenNpcDialogue, engineReady]);
 
   useEffect(() => {
     engineRef.current?.setOnSkillMasterInteract(() => {
-      setBlacksmithOpen(false);
-      setSkillMasterOpenCounter((n) => n + 1);
+      handleOpenNpcDialogue('skill_master');
     });
     return () => {
       engineRef.current?.setOnSkillMasterInteract(undefined);
     };
-  }, [engineReady]);
+  }, [handleOpenNpcDialogue, engineReady]);
 
   useEffect(() => {
     engineRef.current?.setOnVillageChiefInteract(() => {
-      setBlacksmithOpen(false);
-      setVillageChiefOpenCounter((n) => n + 1);
+      handleOpenNpcDialogue('village_chief');
     });
     return () => {
       engineRef.current?.setOnVillageChiefInteract(undefined);
+    };
+  }, [handleOpenNpcDialogue, engineReady]);
+
+  useEffect(() => {
+    engineRef.current?.setOnGuardInteract(() => {
+      handleOpenNpcDialogue('guard');
+    });
+    return () => {
+      engineRef.current?.setOnGuardInteract(undefined);
+    };
+  }, [handleOpenNpcDialogue, engineReady]);
+
+  useEffect(() => {
+    engineRef.current?.setOnStoryCutsceneTrigger((cutsceneId) => {
+      setActiveNpcDialogue(null);
+      setStoryCodexOpen(false);
+      setActiveCutsceneId(cutsceneId);
+      engineRef.current?.setPaused(true);
+    });
+    return () => {
+      engineRef.current?.setOnStoryCutsceneTrigger(undefined);
     };
   }, [engineReady]);
 
@@ -2418,6 +3035,7 @@ export function App() {
   useEffect(() => {
     if (
       screen !== 'launcher' ||
+      serverStatus !== 'ONLINE' ||
       !engineReady ||
       !user ||
       cloudLoadSettledUid !== user.uid ||
@@ -2430,7 +3048,15 @@ export function App() {
     void soundManager.unlock();
     void requestLandscapeFullscreenAuto();
     setScreen('charSelect');
-  }, [screen, engineReady, user, cloudLoadSettledUid, mapPreparing, requestLandscapeFullscreenAuto]);
+  }, [
+    screen,
+    serverStatus,
+    engineReady,
+    user,
+    cloudLoadSettledUid,
+    mapPreparing,
+    requestLandscapeFullscreenAuto,
+  ]);
 
   // Fallback first-pointer auto landscape fullscreen during launcher / gameplay / charSelect
   useEffect(() => {
@@ -2455,40 +3081,74 @@ export function App() {
     }
   }, [requestLandscapeFullscreenAuto]);
 
-  // Triggered when clicking "เริ่มเกม" on the Website: immediately enter fullscreen landscape + Patch Launcher
+  // Triggered when clicking "เริ่มเกม" on the Website: lock if server is OFFLINE, otherwise enter fullscreen landscape + Patch Launcher
   const handleLaunchFromWebsite = useCallback(() => {
+    if (serverStatusRef.current === 'OFFLINE') {
+      enforceMaintenanceDisconnect(true);
+      return;
+    }
+    void fetchServerStatus().then((res) => {
+      applyLiveServerStatus(res.serverStatus);
+    });
     void soundManager.unlock();
     void requestLandscapeFullscreenAuto();
     autoEnteredCharSelectRef.current = false;
     setPatchBootRequested(true);
     setScreen('launcher');
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [requestLandscapeFullscreenAuto]);
+  }, [applyLiveServerStatus, enforceMaintenanceDisconnect, requestLandscapeFullscreenAuto]);
 
   const handleBackToWebsite = useCallback(() => {
+    flushImmediateKeepaliveSave('backToWebsite');
     setScreen('website');
     if (document.fullscreenElement && document.exitFullscreen) {
       void document.exitFullscreen().catch(() => {});
     }
-  }, []);
+  }, [flushImmediateKeepaliveSave]);
 
   const handleStartGame = useCallback(() => {
+    if (serverStatusRef.current === 'OFFLINE') {
+      enforceMaintenanceDisconnect(true);
+      return;
+    }
+    if (serverStatusRef.current !== 'ONLINE') {
+      void fetchServerStatus().then((res) => {
+        applyLiveServerStatus(res.serverStatus);
+      });
+      return;
+    }
     if (!engineReady || !engineRef.current || !user) return;
     if (cloudLoadSettledUidRef.current !== user.uid) return;
     void soundManager.unlock();
     void requestLandscapeFullscreenAuto();
     setScreen('charSelect');
-  }, [engineReady, user, requestLandscapeFullscreenAuto]);
+  }, [
+    applyLiveServerStatus,
+    enforceMaintenanceDisconnect,
+    engineReady,
+    user,
+    requestLandscapeFullscreenAuto,
+  ]);
 
   const handleSelectCharacterSlot = useCallback(
     (slotId: CharacterSlotId) => {
+      // Mandatory Hook #1: flush previous slot immediately (non-blocking keepalive) before switching slot
+      const activeUser = auth.currentUser ?? user;
+      const prevSlotId = selectedSlotIdRef.current;
+      if (activeUser && prevSlotId && prevSlotId !== slotId) {
+        const prevSave = characterSlotsRef.current[prevSlotId] ?? playerSaveRef.current;
+        if (prevSave && prevSave.userId === activeUser.uid && isDirtyRef.current) {
+          flushCharacterSlotKeepalive(activeUser, prevSlotId, prevSave, {
+            updatedAtMs: Date.now(),
+          });
+        }
+      }
       cancelPendingFlush();
       setSelectedSlotId(slotId);
       selectedSlotIdRef.current = slotId;
       const chosen = characterSlotsRef.current[slotId] ?? null;
       setPlayerSave(chosen);
       playerSaveRef.current = chosen;
-      const activeUser = auth.currentUser ?? user;
       if (activeUser && chosen) {
         void setActiveCharacterSlot(activeUser, slotId);
       }
@@ -2498,6 +3158,10 @@ export function App() {
 
   const handleCreateCharacterInSlot = useCallback(
     async (slotId: CharacterSlotId, name: string, characterClass: CharacterClass) => {
+      if (serverStatusRef.current === 'OFFLINE') {
+        enforceMaintenanceDisconnect(true);
+        throw new Error(MAINTENANCE_NOTICE_MESSAGE);
+      }
       const activeUser = auth.currentUser ?? user;
       if (!activeUser) {
         throw new Error('กรุณาเข้าสู่ระบบก่อนสร้างตัวละคร');
@@ -2520,7 +3184,7 @@ export function App() {
       setLastSavedAt(Date.now());
       setSaveErrorMessage(null);
     },
-    [cancelPendingFlush, user],
+    [cancelPendingFlush, enforceMaintenanceDisconnect, user],
   );
 
   const handleDeleteCharacterInSlot = useCallback(
@@ -2545,6 +3209,16 @@ export function App() {
         }
       }
       await deleteCharacterSlot(activeUser, slotId);
+      if (targetSave) {
+        deleteLocalStoryQuestState(
+          buildStoryQuestStorageKey({
+            userId: activeUser.uid,
+            slotId,
+            displayName: targetSave.displayName,
+            characterClass: targetSave.characterClass,
+          }),
+        );
+      }
       setCharacterSlots((prev) => {
         const next = { ...prev };
         delete next[slotId];
@@ -2566,11 +3240,26 @@ export function App() {
 
   const handleEnterWorldFromSlot = useCallback(
     async (slotId: CharacterSlotId) => {
+      if (serverStatusRef.current === 'OFFLINE') {
+        enforceMaintenanceDisconnect(true);
+        return;
+      }
       const engine = engineRef.current;
       const activeUser = auth.currentUser ?? user;
       const cachedSlotSave = characterSlotsRef.current[slotId];
       if (!engineReady || !engine || !activeUser || !cachedSlotSave || mapWarpBusyRef.current) return;
       if (cloudSaveHydratedUidRef.current !== activeUser.uid) return;
+
+      // Mandatory Hook #1: flush previously active slot before loading newly selected slot (non-blocking)
+      const prevSlotId = selectedSlotIdRef.current;
+      if (prevSlotId && prevSlotId !== slotId) {
+        const prevSave = characterSlotsRef.current[prevSlotId] ?? playerSaveRef.current;
+        if (prevSave && prevSave.userId === activeUser.uid && isDirtyRef.current) {
+          flushCharacterSlotKeepalive(activeUser, prevSlotId, prevSave, {
+            updatedAtMs: Date.now(),
+          });
+        }
+      }
 
       // Immediately cancel any pending autosave and unlock session BEFORE any async or state updates
       cancelPendingFlush();
@@ -2579,8 +3268,16 @@ export function App() {
       void soundManager.unlock();
 
       try {
-        // Fetch authoritative character document directly from Firebase for this exact slotId
-        const serverSlotSave = await loadSingleCharacterSlot(activeUser, slotId).catch(() => null);
+        // Fetch authoritative character document directly from server for this exact slotId
+        const [liveCheck, serverSlotSave] = await Promise.all([
+          fetchServerStatus(),
+          loadSingleCharacterSlot(activeUser, slotId).catch(() => null),
+        ]);
+        applyLiveServerStatus(liveCheck.serverStatus);
+        if (liveCheck.serverStatus === 'OFFLINE') {
+          enforceMaintenanceDisconnect(true);
+          return;
+        }
         if (auth.currentUser?.uid !== activeUser.uid) return;
         const rawSlotSave = serverSlotSave ?? cachedSlotSave;
         if (!rawSlotSave) {
@@ -2615,6 +3312,7 @@ export function App() {
             : (slotSave.lastMapId || VILLAGE_MAP_ID);
         const isGm = isSuperGmEmail(activeUser.email);
 
+        const localHotbarsNewer = isLocalHotbarsNewerThanCloud(slotSave.preferences, activeUser.uid, slotId);
         const prefs = sanitizePlayerPreferences(slotSave.preferences, activeUser.uid, slotId);
         prefsRef.current = prefs;
         const restoredSettings: GameSettings = {
@@ -2665,10 +3363,12 @@ export function App() {
 
         // Apply exact slot save to engine (binds activeUserId & activeSlotId inside engine)
         engine.applyPlayerSave(slotSave, !(diedBeforeClose || exitedFromDungeon), isGm);
-        engine.setSkillHotbars(prefs.skillHotbars ?? getDefaultSkillHotbars());
+        engine.setSkillHotbars(prefs.skillHotbars ?? getDefaultSkillHotbars(), prefs.hotbarsUpdatedAt);
         if (prefs.autoHunt) {
           engine.loadAutoHuntPreferences(prefs.autoHunt.radius, prefs.autoHunt.skills, {
+            skillOrderMode: prefs.autoHunt.skillOrderMode,
             buffs: prefs.autoHunt.buffs,
+            autoPotions: prefs.autoHunt.autoPotions ?? [],
             autoPickup: prefs.autoHunt.autoPickup,
             autoHpPotion: prefs.autoHunt.autoHpPotion,
             autoHpThreshold: prefs.autoHunt.autoHpThreshold,
@@ -2682,9 +3382,12 @@ export function App() {
           engine.completeVillageRespawn();
         }
 
-        // Hydrate shared Guild from Firestore (authoritative membership, level, and points)
+        // Hydrate shared Guild from Firestore (never resurrect old localStorage guild for non-GM)
+        const allowLegacyGuildRescue = isGmAccountEmail(activeUser.email);
         const legacyLocalGuild =
-          slotSave.guildId === undefined ? engine.getCurrentGuildState() : null;
+          allowLegacyGuildRescue && slotSave.guildId === undefined
+            ? engine.getCurrentGuildState()
+            : null;
         const targetGuildId = slotSave.guildId || legacyLocalGuild?.id || '';
         if (targetGuildId) {
           const cloudGuild = await loadGuildFromFirebase(targetGuildId).catch(() => null);
@@ -2693,6 +3396,7 @@ export function App() {
             const staleNotice = `คุณไม่ได้เป็นสมาชิกของกิลด์ "${cloudGuild.name}" แล้ว`;
             engine.hydrateGuildFromCloud(cloudGuild, staleNotice);
           } else if (
+            allowLegacyGuildRescue &&
             slotSave.guildId === undefined &&
             legacyLocalGuild &&
             (legacyLocalGuild.role === 'leader' ||
@@ -2749,7 +3453,10 @@ export function App() {
             (slotSave.claimedLevelRewards?.includes(1) ?? false) ||
           (snap.gearItems?.length ?? 0) !== (slotSave.gearItems?.length ?? 0) ||
           guildChangedOnHydrate;
-        lastSavedDigestRef.current = rewardOrExpiryMutated ? cloudDigest : computePlayerSaveDigest(snap);
+        isDirtyRef.current = false;
+        lastLocalDigestRef.current = computePlayerSaveDigest(snap);
+        lastSavedDigestRef.current =
+          rewardOrExpiryMutated || localHotbarsNewer ? cloudDigest : computePlayerSaveDigest(snap);
         lastSavedCountersRef.current = {
           level: snap.level,
           bossesSlain: snap.bossesSlain,
@@ -2758,10 +3465,19 @@ export function App() {
           posX: snap.lastPosX,
           posY: snap.lastPosY ?? 0,
           posZ: snap.lastPosZ,
+          activeBuffIdsKey: getSavedBuffIdsKey(snap.activeBuffs),
+          activeBuffsTotalSec: getSavedBuffsTotalSec(snap.activeBuffs),
+          skillHotbarsKey: getSkillHotbarsKey(snap.preferences?.skillHotbars),
+          gearItemsCount: snap.gearItems?.length ?? 0,
+          bossCores: snap.bossCores ?? 0,
+          crystalSeals: snap.crystalSeals ?? 0,
+          cash: snap.cash ?? 0,
+          transformQuestStatus: snap.transformQuestStatus ?? 'not_started',
+          storyCompletedCount: engine.getStoryQuestState().completedQuestIds.length,
         };
         // Only unlock autosaves AFTER the exact slot is fully applied inside the engine
         appliedSessionKeyRef.current = `${activeUser.uid}:${slotId}`;
-        if (guildChangedOnHydrate) {
+        if (guildChangedOnHydrate || localHotbarsNewer) {
           void flushPlayerProgress(true);
         }
 
@@ -2784,8 +3500,9 @@ export function App() {
 
   const executeSwitchCharacter = useCallback(async (skipFlush = false) => {
     setBlacksmithOpen(false);
+    // Mandatory Hook #1: save current character immediately (non-blocking localStorage + keepalive POST) before switching
     if (!skipFlush && screenRef.current === 'playing') {
-      await flushPlayerProgress(true);
+      flushImmediateKeepaliveSave('executeSwitchCharacter');
     }
     cancelPendingFlush();
     appliedSessionKeyRef.current = null;
@@ -2794,9 +3511,18 @@ export function App() {
     lastTradeIdRef.current = undefined;
     engineRef.current?.disconnectAndResetSession();
     engineRef.current?.setPaused(true);
+    setActiveNpcDialogue(null);
+    setActiveCutsceneId(null);
+    setStoryCodexOpen(false);
+    setHud((prev) => ({
+      ...prev,
+      storyQuestState: createDefaultStoryQuestState(),
+      transformQuestStatus: 'not_started',
+      transformQuestKills: 0,
+    }));
     setScreen('charSelect');
 
-    // Refresh all 4 slots cleanly from Firebase when returning to Character Select
+    // Refresh all 4 slots cleanly from Save API when returning to Character Select
     const activeUser = auth.currentUser ?? user;
     if (activeUser) {
       try {
@@ -2816,12 +3542,23 @@ export function App() {
           const nextSave = nextSel ? res.slots[nextSel] ?? null : null;
           playerSaveRef.current = nextSave;
           setPlayerSave(nextSave);
+          setSaveStatus('saved');
+          setLastSavedAt(Date.now());
+          setSaveErrorMessage(null);
+          setCloudFallbackNotice(null);
+        } else {
+          setSaveStatus('error');
+          setSaveErrorMessage(
+            res.errorMessage
+              ? `เชื่อมต่อ Save API ไม่สำเร็จ (${res.errorMessage}) — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)`
+              : 'เชื่อมต่อ Save API ไม่สำเร็จ — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)',
+          );
         }
       } catch (err) {
         console.warn('Refresh slots on switch character warning:', err);
       }
     }
-  }, [cancelPendingFlush, flushPlayerProgress, user]);
+  }, [cancelPendingFlush, flushImmediateKeepaliveSave, user]);
 
   const handleSwitchCharacter = useCallback(() => {
     if (screenRef.current === 'playing') {
@@ -2848,6 +3585,31 @@ export function App() {
   const handleSkillBarSlotTrigger = useCallback((slotIndex: number) => {
     engineRef.current?.triggerSkillBarSlot(slotIndex);
   }, []);
+  const syncUpdatedSkillHotbars = useCallback(
+    (engine: FantasyGameEngine) => {
+      const nextBars = engine.getSkillHotbars();
+      const nextUpdatedAt = engine.getHotbarsUpdatedAt() || Date.now();
+      const nextPrefs: PlayerPreferences = {
+        ...prefsRef.current,
+        skillHotbars: nextBars,
+        hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+        hotbarsUpdatedAt: nextUpdatedAt,
+      };
+      prefsRef.current = nextPrefs;
+      const activeSlotId = engine.getActiveSlotId() ?? selectedSlotIdRef.current ?? '';
+      if (user?.uid && activeSlotId) {
+        savePlayerPreferences(user.uid, nextPrefs, activeSlotId);
+        const curSave = characterSlotsRef.current[activeSlotId] ?? playerSaveRef.current;
+        if (curSave && curSave.slotId === activeSlotId) {
+          const patchedSave: PlayerSaveData = { ...curSave, preferences: nextPrefs };
+          playerSaveRef.current = patchedSave;
+          characterSlotsRef.current = { ...characterSlotsRef.current, [activeSlotId]: patchedSave };
+        }
+      }
+      void flushPlayerProgress(false);
+    },
+    [flushPlayerProgress, user?.uid],
+  );
   const handleAssignHotbarSlot = useCallback(
     (
       characterClass: CharacterClass,
@@ -2858,14 +3620,9 @@ export function App() {
       const engine = engineRef.current;
       if (!engine) return;
       engine.assignHotbarSlot(characterClass, form, slotIndex, skillId);
-      const nextBars = engine.getSkillHotbars();
-      prefsRef.current = { ...prefsRef.current, skillHotbars: nextBars, hotbarsVersion: HOTBAR_LAYOUT_VERSION };
-      if (user?.uid) {
-        savePlayerPreferences(user.uid, prefsRef.current, selectedSlotIdRef.current ?? '');
-      }
-      void flushPlayerProgress(true);
+      syncUpdatedSkillHotbars(engine);
     },
-    [flushPlayerProgress, user?.uid],
+    [syncUpdatedSkillHotbars],
   );
   const handleSwapHotbarSlots = useCallback(
     (
@@ -2877,26 +3634,16 @@ export function App() {
       const engine = engineRef.current;
       if (!engine) return;
       engine.swapHotbarSlots(characterClass, form, fromIndex, toIndex);
-      const nextBars = engine.getSkillHotbars();
-      prefsRef.current = { ...prefsRef.current, skillHotbars: nextBars, hotbarsVersion: HOTBAR_LAYOUT_VERSION };
-      if (user?.uid) {
-        savePlayerPreferences(user.uid, prefsRef.current, selectedSlotIdRef.current ?? '');
-      }
-      void flushPlayerProgress(true);
+      syncUpdatedSkillHotbars(engine);
     },
-    [flushPlayerProgress, user?.uid],
+    [syncUpdatedSkillHotbars],
   );
   const handleResetSkillHotbars = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
     engine.resetSkillHotbars();
-    const nextBars = engine.getSkillHotbars();
-    prefsRef.current = { ...prefsRef.current, skillHotbars: nextBars, hotbarsVersion: HOTBAR_LAYOUT_VERSION };
-    if (user?.uid) {
-      savePlayerPreferences(user.uid, prefsRef.current, selectedSlotIdRef.current ?? '');
-    }
-    void flushPlayerProgress(true);
-  }, [flushPlayerProgress, user?.uid]);
+    syncUpdatedSkillHotbars(engine);
+  }, [syncUpdatedSkillHotbars]);
   const handleToggleAutoHunt = useCallback(() => {
     engineRef.current?.toggleAutoHunt();
   }, []);
@@ -2912,8 +3659,10 @@ export function App() {
   const handleSetAutoHuntConfig = useCallback(
     (cfg: {
       radius?: number;
+      skillOrderMode?: 'cooldown' | 'sequence';
       skills?: string[];
       buffs?: string[];
+      autoPotions?: import('./game/inventory').CashPotionId[];
       enabled?: boolean;
       settingsOpen?: boolean;
       autoPickup?: boolean;
@@ -2928,8 +3677,11 @@ export function App() {
       engine.setAutoHuntConfig(cfg);
       const hasPersistentField =
         typeof cfg.radius === 'number' ||
+        cfg.skillOrderMode === 'cooldown' ||
+        cfg.skillOrderMode === 'sequence' ||
         Array.isArray(cfg.skills) ||
         Array.isArray(cfg.buffs) ||
+        Array.isArray(cfg.autoPotions) ||
         typeof cfg.autoPickup === 'boolean' ||
         typeof cfg.autoHpPotion === 'boolean' ||
         typeof cfg.autoHpThreshold === 'number' ||
@@ -2946,6 +3698,10 @@ export function App() {
               typeof cfg.radius === 'number'
                 ? Math.max(5, Math.min(15, Math.round(cfg.radius)))
                 : prevAuto.radius,
+            skillOrderMode:
+              cfg.skillOrderMode === 'sequence' || cfg.skillOrderMode === 'cooldown'
+                ? cfg.skillOrderMode
+                : prevAuto.skillOrderMode,
             skills: {
               ...prevAuto.skills,
               ...(Array.isArray(cfg.skills) ? { [cls]: [...cfg.skills] } : {}),
@@ -2954,6 +3710,9 @@ export function App() {
               ...prevAuto.buffs,
               ...(Array.isArray(cfg.buffs) ? { [cls]: [...cfg.buffs] } : {}),
             },
+            autoPotions: Array.isArray(cfg.autoPotions)
+              ? [...cfg.autoPotions]
+              : (prevAuto.autoPotions ?? []),
             autoPickup: typeof cfg.autoPickup === 'boolean' ? cfg.autoPickup : prevAuto.autoPickup,
             autoHpPotion:
               typeof cfg.autoHpPotion === 'boolean' ? cfg.autoHpPotion : prevAuto.autoHpPotion,
@@ -2988,14 +3747,14 @@ export function App() {
             window.clearTimeout(autoHuntFlushTimerRef.current);
             autoHuntFlushTimerRef.current = null;
           }
-          void flushPlayerProgress(true);
+          void flushPlayerProgress(false);
         } else {
           if (autoHuntFlushTimerRef.current !== null) {
             window.clearTimeout(autoHuntFlushTimerRef.current);
           }
           autoHuntFlushTimerRef.current = window.setTimeout(() => {
             autoHuntFlushTimerRef.current = null;
-            void flushPlayerProgress(true);
+            void flushPlayerProgress(false);
           }, 320);
         }
       } else if (cfg.settingsOpen === false) {
@@ -3003,7 +3762,7 @@ export function App() {
           window.clearTimeout(autoHuntFlushTimerRef.current);
           autoHuntFlushTimerRef.current = null;
         }
-        void flushPlayerProgress(true);
+        void flushPlayerProgress(false);
       }
     },
     [flushPlayerProgress, hud.characterClass, user?.uid],
@@ -3015,7 +3774,7 @@ export function App() {
         message: 'เอนจินเกมยังไม่พร้อม',
       };
       if (res.ok) {
-        void flushPlayerProgress(true);
+        void flushPlayerProgress(false);
       }
       return res;
     },
@@ -3057,14 +3816,14 @@ export function App() {
     const engine = engineRef.current;
     if (!engine) return;
     if (engine.useInventoryItem('hp_potion')) {
-      void flushPlayerProgress(true);
+      void flushPlayerProgress(false);
     }
   }, [flushPlayerProgress]);
   const handleUseDivineElixir = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
     if (engine.useInventoryItem('divine_elixir')) {
-      void flushPlayerProgress(true);
+      void flushPlayerProgress(false);
     }
   }, [flushPlayerProgress]);
   const handleSendChat = useCallback((channel: ChatChannel, text: string) => {
@@ -3075,7 +3834,7 @@ export function App() {
       setCameraPreset(preset);
       engineRef.current?.setCameraPreset(preset);
       prefsRef.current = { ...prefsRef.current, cameraPreset: preset };
-      void flushPlayerProgress(true);
+      void flushPlayerProgress(false);
     },
     [flushPlayerProgress],
   );
@@ -3086,14 +3845,14 @@ export function App() {
       setAtmosphere(mode);
       engineRef.current?.setAtmosphere(mode);
       prefsRef.current = { ...prefsRef.current, atmosphere: mode };
-      void flushPlayerProgress(true);
+      void flushPlayerProgress(false);
     },
     [flushPlayerProgress],
   );
   const handleToggleArmor = useCallback(() => {
     const next = !armorEquippedRef.current;
     engineRef.current?.setArmorEquipped(next);
-    void flushPlayerProgress(true);
+    void flushPlayerProgress(false);
   }, [flushPlayerProgress]);
   const handleEquipArmorSet = useCallback(
     (tier: ArmorSetTier): { ok: boolean; message: string } => {
@@ -3102,7 +3861,7 @@ export function App() {
         message: 'ยังไม่พร้อมสวมใส่',
       };
       if (res.ok) {
-        void flushPlayerProgress(true);
+        void flushPlayerProgress(false);
       }
       return res;
     },
@@ -3115,7 +3874,7 @@ export function App() {
         message: 'ยังไม่พร้อมสวมใส่',
       };
       if (res.ok) {
-        void flushPlayerProgress(true);
+        void flushPlayerProgress(false);
       }
       return res;
     },
@@ -3125,7 +3884,7 @@ export function App() {
     (itemId: BagItemId) => {
       const ok = engineRef.current?.useInventoryItem(itemId) ?? false;
       if (ok) {
-        void flushPlayerProgress(true);
+        void flushPlayerProgress(false);
       }
       return ok;
     },
@@ -3140,10 +3899,11 @@ export function App() {
         | 'magic_scroll'
         | 'mining_gloves'
         | 'transform_scroll'
-        | 'dungeon_ticket',
+        | 'dungeon_ticket'
+        | 'ancient_key',
     ) => {
       const ok = engineRef.current?.buyShopItem(itemId, 1) ?? false;
-      if (ok) void flushPlayerProgress(true);
+      if (ok) void flushPlayerProgress(false);
       return ok;
     },
     [flushPlayerProgress],
@@ -3154,7 +3914,7 @@ export function App() {
         ok: false,
         message: 'ยังไม่พร้อมซื้อสินค้า',
       };
-      if (res.ok) void flushPlayerProgress(true);
+      if (res.ok) void flushPlayerProgress(false);
       return res;
     },
     [flushPlayerProgress],
@@ -3168,7 +3928,7 @@ export function App() {
         failed: 0,
         message: 'ไม่พบโรงตีเหล็ก',
       };
-      if (res.ok) void flushPlayerProgress(true);
+      if (res.ok) void flushPlayerProgress(false);
       return res;
     },
     [flushPlayerProgress],
@@ -3179,12 +3939,13 @@ export function App() {
       piece: GearPieceSlot,
       stoneType: UpgradeStoneType,
       gearUid?: string,
+      scrollOpts?: { bonusChanceScrolls?: number; useProtectScroll?: boolean },
     ): UpgradeGearResult => {
-      const res = engineRef.current?.upgradeGearItem(tier, piece, stoneType, gearUid) ?? {
+      const res = engineRef.current?.upgradeGearItem(tier, piece, stoneType, gearUid, scrollOpts) ?? {
         ok: false,
         message: 'ไม่พบแท่นอัพเกรด',
       };
-      if (res.ok) void flushPlayerProgress(true);
+      if (res.ok) void flushPlayerProgress(false);
       return res;
     },
     [flushPlayerProgress],
@@ -3195,7 +3956,7 @@ export function App() {
         ok: false,
         message: 'ไม่พบแท่นไขพลังอุปกรณ์',
       };
-      if (res.ok) void flushPlayerProgress(true);
+      if (res.ok) void flushPlayerProgress(false);
       return res;
     },
     [flushPlayerProgress],
@@ -3209,8 +3970,28 @@ export function App() {
   const handleSellInventoryItem = useCallback(
     (itemId: BagItemId, sellAll = false, gearUid?: string, quantity?: number) => {
       const ok = engineRef.current?.sellInventoryItem(itemId, sellAll, gearUid, quantity) ?? false;
-      if (ok) void flushPlayerProgress(true);
+      if (ok) void flushPlayerProgress(false);
       return ok;
+    },
+    [flushPlayerProgress],
+  );
+  const handleSellInventoryItemsBatch = useCallback(
+    (
+      items: ReadonlyArray<{
+        itemId: BagItemId;
+        gearUid?: string;
+        quantity?: number;
+        sellAll?: boolean;
+      }>,
+    ) => {
+      const res = engineRef.current?.sellInventoryItemsBatch(items) ?? {
+        ok: false,
+        soldItems: 0,
+        soldQty: 0,
+        totalGold: 0,
+      };
+      if (res.ok) void flushPlayerProgress(false);
+      return res;
     },
     [flushPlayerProgress],
   );
@@ -3233,13 +4014,154 @@ export function App() {
     if (res.ok) void flushPlayerProgress(true);
     return res;
   }, [flushPlayerProgress]);
+  const handleBuyCashUtilityScroll = useCallback(
+    (scrollId: UtilityScrollId) => {
+      const res = engineRef.current?.buyCashUtilityScroll(scrollId) ?? {
+        ok: false,
+        message: 'ไม่พบข้อมูลตัวละคร',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleBuyGeneralUtilityScroll = useCallback(
+    (scrollId: 'location_save_scroll' | 'location_warp_scroll', count = 1) => {
+      const res = engineRef.current?.buyGeneralUtilityScroll(scrollId, count) ?? {
+        ok: false,
+        message: 'ไม่พบข้อมูลตัวละคร',
+      };
+      if (res.ok) void flushPlayerProgress(false);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleUseOptionResetScroll = useCallback(
+    (tier: ArmorSetTier, piece: GearPieceSlot, gearUid?: string) => {
+      const res = engineRef.current?.useOptionResetScroll(tier, piece, gearUid) ?? {
+        ok: false,
+        message: 'ไม่พบข้อมูลตัวละคร',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleUseStatResetScroll = useCallback(() => {
+    const res = engineRef.current?.useStatResetScroll() ?? {
+      ok: false,
+      refundedPoints: 0,
+      message: 'ไม่พบข้อมูลตัวละคร',
+    };
+    if (res.ok) void flushPlayerProgress(true);
+    return res;
+  }, [flushPlayerProgress]);
+  const handleSaveLocationScroll = useCallback(
+    (name: string, overwriteId?: string) => {
+      const res = engineRef.current?.saveCurrentLocation(name, overwriteId) ?? {
+        ok: false,
+        message: 'ไม่พบข้อมูลตัวละคร',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleDeleteSavedLocation = useCallback(
+    (locationId: string) => {
+      const res = engineRef.current?.deleteSavedLocation(locationId) ?? {
+        ok: false,
+        message: 'ไม่พบข้อมูลตัวละคร',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleSealGearOptionsScroll = useCallback(
+    (tier: ArmorSetTier, piece: GearPieceSlot, gearUid?: string) => {
+      const res = engineRef.current?.sealGearOptionsToScroll(tier, piece, gearUid) ?? {
+        ok: false,
+        message: 'ไม่พบข้อมูลตัวละคร',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleApplySealedOptionsScroll = useCallback(
+    (sealedScrollId: string, tier: ArmorSetTier, piece: GearPieceSlot, gearUid?: string) => {
+      const res = engineRef.current?.applySealedOptionsScroll(sealedScrollId, tier, piece, gearUid) ?? {
+        ok: false,
+        message: 'ไม่พบข้อมูลตัวละคร',
+      };
+      if (res.ok) void flushPlayerProgress(true);
+      return res;
+    },
+    [flushPlayerProgress],
+  );
+  const handleWarpToSavedLocation = useCallback(
+    (locationId: string) => {
+      const engine = engineRef.current;
+      if (!engine || mapWarpBusyRef.current) {
+        return { ok: false, message: 'กำลังเคลื่อนย้ายอยู่ กรุณารอสักครู่' };
+      }
+      const res = engine.consumeLocationWarpScroll(locationId);
+      if (!res.ok || !res.target) return { ok: false, message: res.message };
+      const target = res.target;
+      void flushPlayerProgress(true);
+      if (target.mapId === activeMapId) {
+        engine.teleportSameMapTo(target.x, target.z);
+        return { ok: true, message: `เคลื่อนย้ายไปยัง "${target.name}" สำเร็จ!` };
+      }
+      mapWarpBusyRef.current = true;
+      const targetMeta = getFallbackWorldMap(target.mapId);
+      setPortalTransition({
+        active: true,
+        targetMapId: target.mapId,
+        targetMapName: target.mapNameTh || targetMeta.name,
+        targetBiome: targetMeta.biome,
+        progressPct: 16,
+        statusLabel: `กำลังเคลื่อนย้ายไปยัง "${target.name}"...`,
+      });
+      void (async () => {
+        try {
+          const loaded = await loadWorldMapForPortal(target.mapId, (pct, statusLabel) => {
+            setPortalTransition((prev) => ({ ...prev, progressPct: pct, statusLabel }));
+          });
+          setMapData(loaded.mapData);
+          setMapSource(loaded.source);
+          await engine.transitionToMap(
+            loaded.mapData,
+            { x: target.x, z: target.z, yaw: 0 },
+            yieldToBrowserFrame,
+            (pct, statusLabel) => {
+              setPortalTransition((prev) => ({
+                ...prev,
+                targetMapId: loaded.mapData.mapId,
+                targetMapName: loaded.mapData.name,
+                targetBiome: loaded.mapData.biome,
+                progressPct: pct,
+                statusLabel,
+              }));
+            },
+          );
+        } finally {
+          mapWarpBusyRef.current = false;
+          setPortalTransition((prev) => ({ ...prev, active: false, progressPct: 100 }));
+        }
+      })();
+      return { ok: true, message: res.message };
+    },
+    [activeMapId, flushPlayerProgress],
+  );
   const handleAutoEquipBestGear = useCallback(() => {
     const res = engineRef.current?.autoEquipBestGear() ?? {
       ok: false,
       equippedCount: 0,
       message: 'ไม่พบข้อมูลตัวละคร',
     };
-    if (res.ok && res.equippedCount > 0) void flushPlayerProgress(true);
+    if (res.ok && res.equippedCount > 0) void flushPlayerProgress(false);
     return res;
   }, [flushPlayerProgress]);
   const handleRedeemCodeSuccess = useCallback((result: RedeemCodeResult) => {
@@ -3300,6 +4222,128 @@ export function App() {
     },
     [flushPlayerProgress, user],
   );
+
+  const handleClaimWorkerRewards = useCallback(
+    async (
+      rewards: WorkerRewardGrantPayload[],
+    ): Promise<{ deliveredCount: number; queuedCount: number; messageTh: string }> => {
+      const activeUser = auth.currentUser ?? user;
+      if (!activeUser) {
+        return {
+          deliveredCount: 0,
+          queuedCount: 0,
+          messageTh: 'กรุณาเข้าสู่ระบบก่อนรับของรางวัลแพ็คเกจ',
+        };
+      }
+      if (!rewards.length) {
+        return { deliveredCount: 0, queuedCount: 0, messageTh: 'ยังไม่มีของรางวัลแพ็คเกจค้างรับ' };
+      }
+
+      const engine = engineRef.current;
+      // If player is NOT actively in the 3D game world yet, keep verified rewards queued WITHOUT acking.
+      // As soon as they enter the game, they will be delivered safely, saved, and THEN acked.
+      if (!engine || screenRef.current !== 'playing') {
+        setPendingWorkerRewards((prev) => {
+          const map = new Map<string, WorkerRewardGrantPayload>();
+          for (const r of prev) map.set(r.claimId, r);
+          for (const r of rewards) map.set(r.claimId, r);
+          return Array.from(map.values());
+        });
+        const summaries = rewards.map((r) => `${r.titleTh}: ${r.summaryTh}`).join(' | ');
+        return {
+          deliveredCount: 0,
+          queuedCount: rewards.length,
+          messageTh: `ตรวจสอบสลิปสำเร็จ! ของรางวัลถูกเก็บเข้ากล่องรอรับแล้ว (${summaries}) กด "เริ่มเกม" เพื่อรับเข้าตัวละครอัตโนมัติ`,
+        };
+      }
+
+      let deliveredCount = 0;
+      const deliveredSummaries: string[] = [];
+      const ackedIds = new Set<string>();
+
+      for (const reward of rewards) {
+        if (inFlightWorkerClaimIdsRef.current.has(reward.claimId)) continue;
+        inFlightWorkerClaimIdsRef.current.add(reward.claimId);
+        try {
+          if (deliveredWorkerClaimIdsRef.current.has(reward.claimId)) {
+            const retryAck = await ackWorkerReward(activeUser.uid, reward.claimId);
+            if (retryAck.ok) ackedIds.add(reward.claimId);
+            continue;
+          }
+          const res = engine.grantWorkerReward(reward);
+          if (res.ok) {
+            deliveredWorkerClaimIdsRef.current.add(reward.claimId);
+            deliveredCount += 1;
+            deliveredSummaries.push(`${reward.titleTh}: ${reward.summaryTh}`);
+            // Immediately persist to Save API + localStorage + Firestore account cash BEFORE acking Worker
+            flushImmediateKeepaliveSave('worker_reward');
+            void flushPlayerProgress(true);
+            if (reward.cash > 0) {
+              if (Number.isFinite(res.cash)) {
+                void saveAccountCash(
+                  activeUser,
+                  Math.min(100_000_000, Math.max(0, Math.round(res.cash))),
+                ).catch(() => undefined);
+              }
+            }
+            const ackRes = await ackWorkerReward(activeUser.uid, reward.claimId);
+            if (ackRes.ok) {
+              ackedIds.add(reward.claimId);
+            }
+          }
+        } finally {
+          inFlightWorkerClaimIdsRef.current.delete(reward.claimId);
+        }
+      }
+
+      if (ackedIds.size > 0) {
+        setPendingWorkerRewards((prev) => prev.filter((r) => !ackedIds.has(r.claimId)));
+      } else if (deliveredCount > 0) {
+        // Keep UI tidy while Worker ack retries on next refresh
+        const deliveredIds = new Set(rewards.map((r) => r.claimId));
+        setPendingWorkerRewards((prev) => prev.filter((r) => !deliveredIds.has(r.claimId)));
+      }
+
+      return {
+        deliveredCount,
+        queuedCount: 0,
+        messageTh:
+          deliveredCount > 0
+            ? `รับของรางวัลแพ็คเกจเข้ากระเป๋าเรียบร้อยแล้ว! (${deliveredSummaries.join(' | ')}) และบันทึกเซฟอัตโนมัติทันที`
+            : 'ไม่สามารถรับของรางวัลได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง',
+      };
+    },
+    [flushImmediateKeepaliveSave, flushPlayerProgress, user],
+  );
+
+  const handleRefreshWorkerRewards = useCallback(async (): Promise<number> => {
+    const activeUser = auth.currentUser ?? user;
+    if (!activeUser) return 0;
+    const res = await fetchWorkerRewards(activeUser.uid);
+    if (!res.ok) return 0;
+    if (res.rewards.length === 0) {
+      setPendingWorkerRewards([]);
+      return 0;
+    }
+    if (engineRef.current && screenRef.current === 'playing') {
+      const outcome = await handleClaimWorkerRewards(res.rewards);
+      return outcome.deliveredCount;
+    }
+    setPendingWorkerRewards(res.rewards);
+    return res.rewards.length;
+  }, [handleClaimWorkerRewards, user]);
+
+  // Automatically deliver verified Worker package rewards once the player enters the 3D world
+  useEffect(() => {
+    if (screen !== 'playing' || !user || pendingWorkerRewards.length === 0) return;
+    if (!engineRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (engineRef.current && screenRef.current === 'playing' && pendingWorkerRewards.length > 0) {
+        void handleClaimWorkerRewards(pendingWorkerRewards);
+      }
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [handleClaimWorkerRewards, pendingWorkerRewards, screen, user]);
   const handleToggleMute = useCallback(() => {
     void soundManager.unlock();
     setMuted((prev) => {
@@ -3309,7 +4353,7 @@ export function App() {
         engineRef.current.sound.muted = next;
       }
       prefsRef.current = { ...prefsRef.current, muted: next };
-      void flushPlayerProgress(true);
+      void flushPlayerProgress(false);
       return next;
     });
   }, [flushPlayerProgress]);
@@ -3330,7 +4374,7 @@ export function App() {
           sfxMuted: false,
           vocalMuted: false,
         };
-        void flushPlayerProgress(true);
+        void flushPlayerProgress(false);
         return next;
       });
     },
@@ -3620,19 +4664,23 @@ export function App() {
     <main
       className={
         screen === 'website'
-          ? 'relative min-h-screen w-full overflow-x-clip bg-[#0a0e17]'
+          ? 'relative min-h-screen w-full overflow-x-clip bg-[#071321]'
           : 'relative h-[100dvh] w-screen overflow-hidden select-none bg-[#07090e]'
       }
     >
-      {/* Live 3D Three.js Viewport (hidden cleanly while browsing Website portal or Character Select) */}
+      {/* Live 3D Three.js Viewport (hidden cleanly while browsing Website portal or Character Select or Maintenance) */}
       <div
         ref={canvasHostRef}
-        className={screen === 'website' || screen === 'charSelect' ? 'hidden' : 'h-full w-full'}
+        className={
+          screen === 'website' || screen === 'charSelect' || serverStatus === 'OFFLINE'
+            ? 'hidden'
+            : 'h-full w-full'
+        }
         aria-label="พื้นที่เล่นเกม 3D Aetherknight"
       />
 
       {/* Responsive MMORPG Website Portal Entry */}
-      {screen === 'website' && (
+      {(screen === 'website' || serverStatus === 'OFFLINE') && (
         <AetherKnightWebsite
           user={user}
           authLoading={authLoading}
@@ -3643,6 +4691,10 @@ export function App() {
           topupOrders={topupOrders}
           aetherPoints={aetherPoints}
           loadingTopups={loadingTopups}
+          serverStatusGate={serverStatus}
+          maintenanceModalOpen={maintenanceModalOpen}
+          onCloseMaintenanceModal={() => setMaintenanceModalOpen(false)}
+          onOpenMaintenanceModal={() => setMaintenanceModalOpen(true)}
           onStartGame={handleLaunchFromWebsite}
           onSignInGoogle={handleSignInGoogle}
           onSignInEmail={handleSignInEmail}
@@ -3652,17 +4704,21 @@ export function App() {
           onSeedPortalAsAdmin={handleSeedPortalAsAdmin}
           characterSlots={Object.values(characterSlots).filter((s): s is PlayerSaveData => Boolean(s))}
           onRedeemCodeSuccess={handleRedeemCodeSuccess}
+          pendingWorkerRewards={pendingWorkerRewards}
+          onClaimWorkerRewards={handleClaimWorkerRewards}
+          onRefreshWorkerRewards={handleRefreshWorkerRewards}
         />
       )}
 
       {/* Pre-Login Patch Gate -> Member Login -> Auto-Load Save Entry Screen */}
-      {screen === 'launcher' && (
+      {screen === 'launcher' && serverStatus !== 'OFFLINE' && (
         <HomeScreen
           user={user}
           authLoading={authLoading}
           authBusy={authBusy}
           authError={authError}
           authDomainStatus={authDomainStatus}
+          serverStatus={serverStatus}
           saveStatus={saveStatus}
           lastSavedAt={lastSavedAt}
           saveErrorMessage={saveErrorMessage}
@@ -3678,7 +4734,13 @@ export function App() {
           onForceRepatch={handleForceRepatch}
           engineReady={engineReady}
           cloudSettled={Boolean(user && cloudLoadSettledUid === user.uid)}
-          isReady={Boolean(user) && engineReady && !mapPreparing && cloudLoadSettledUid === user?.uid}
+          isReady={
+            serverStatus === 'ONLINE' &&
+            Boolean(user) &&
+            engineReady &&
+            !mapPreparing &&
+            cloudLoadSettledUid === user?.uid
+          }
           mapPreparing={mapPreparing}
           playerSave={playerSave}
           onSignInGoogle={() => void handleSignInGoogle()}
@@ -3695,7 +4757,7 @@ export function App() {
       )}
 
       {/* 4-Slot 3D Character Selection & Creation Screen */}
-      {screen === 'charSelect' && user && (
+      {screen === 'charSelect' && serverStatus !== 'OFFLINE' && user && (
         <Suspense fallback={<div className="fixed inset-0 z-30 bg-[#090b10]" />}>
           <CharacterSelectScreen
             user={user}
@@ -3714,7 +4776,7 @@ export function App() {
       )}
 
       {/* Active In-Game HUD + Map Loading Overlay */}
-      {screen === 'playing' && (
+      {screen === 'playing' && serverStatus !== 'OFFLINE' && (
         <Suspense fallback={<div className="fixed inset-0 z-30 bg-[#090b10]" />}>
           <GameHUD
           hud={hud}
@@ -3768,23 +4830,33 @@ export function App() {
           onEquipGearPiece={handleEquipGearPiece}
           onAllocateStat={(stat: StatKey, amount = 1) => {
             if (engineRef.current?.allocateStatPoint(stat, amount)) {
-              void flushPlayerProgress(true);
+              void flushPlayerProgress(false);
             }
           }}
           onResetStats={() => {
             if (engineRef.current?.resetAllocatedStats()) {
-              void flushPlayerProgress(true);
+              void flushPlayerProgress(false);
             }
           }}
           onBuyShopItem={handleBuyShopItem}
           onBuyCashShopItem={handleBuyCashShopItem}
           onBuyCashWarpScrolls={handleBuyCashWarpScrolls}
+          onBuyCashUtilityScroll={handleBuyCashUtilityScroll}
+          onBuyGeneralUtilityScroll={handleBuyGeneralUtilityScroll}
+          onUseOptionResetScroll={handleUseOptionResetScroll}
+          onUseStatResetScroll={handleUseStatResetScroll}
+          onSaveLocationScroll={handleSaveLocationScroll}
+          onDeleteSavedLocation={handleDeleteSavedLocation}
+          onWarpToSavedLocation={handleWarpToSavedLocation}
+          onSealGearOptionsScroll={handleSealGearOptionsScroll}
+          onApplySealedOptionsScroll={handleApplySealedOptionsScroll}
           onWarpScrollSelect={handleWarpScrollDestination}
           openWorldMapCounter={worldMapOpenCounter}
           getMinimapObstacles={handleGetMinimapObstacles}
           currentMapId={activeMapId}
           onBuyShopGear={handleBuyShopGear}
           onSellInventoryItem={handleSellInventoryItem}
+          onSellInventoryItemsBatch={handleSellInventoryItemsBatch}
           onAutoEquipBestGear={handleAutoEquipBestGear}
           onOpenBlacksmith={handleOpenBlacksmith}
           openShopCounter={shopOpenCounter}
@@ -3792,6 +4864,27 @@ export function App() {
           openSkillMasterCounter={skillMasterOpenCounter}
           onLearnSkill={handleLearnSkill}
           openVillageChiefCounter={villageChiefOpenCounter}
+          openWarpScrollCounter={warpScrollOpenCounter}
+          onOpenNpcDialogue={handleOpenNpcDialogue}
+          onOpenStoryCodex={() => {
+            setActiveNpcDialogue(null);
+            setActiveCutsceneId(null);
+            setStoryCodexOpen(true);
+            engineRef.current?.setPaused(true);
+          }}
+          onAcceptStoryQuest={(questId) => {
+            engineRef.current?.acceptStoryQuestAction(questId);
+          }}
+          onCompleteStoryQuest={(questId) => {
+            engineRef.current?.completeStoryQuestAction(questId);
+            void flushPlayerProgress(true);
+          }}
+          onOpenCutsceneReplay={(cutsceneId) => {
+            setActiveNpcDialogue(null);
+            setStoryCodexOpen(false);
+            setActiveCutsceneId(cutsceneId);
+            engineRef.current?.setPaused(true);
+          }}
           onAcceptTransformQuest={handleAcceptTransformQuest}
           onCompleteTransformQuest={handleCompleteTransformQuest}
           onStartMining={handleStartMining}
@@ -3843,6 +4936,12 @@ export function App() {
           onClaimReward={handleClaimReward}
           onStartQuestAutoWalk={handleStartQuestAutoWalk}
           onStopQuestAutoWalk={handleStopQuestAutoWalk}
+          cloudFallbackNotice={cloudFallbackNotice}
+          onManualSave={handleSyncSaveNow}
+          redeemUser={user}
+          playerSave={playerSave}
+          characterSlots={Object.values(characterSlots).filter((s): s is PlayerSaveData => Boolean(s))}
+          onRedeemCodeSuccess={handleRedeemCodeSuccess}
           />
         </Suspense>
       )}
@@ -3858,6 +4957,84 @@ export function App() {
             onExtractStones={handleExtractStones}
             onUpgradeGear={handleUpgradeGear}
             onAwakenGear={handleAwakenGear}
+          />
+        </Suspense>
+      )}
+
+      {/* 5-NPC Story Quest Dialogue Modal */}
+      {screen === 'playing' && activeNpcDialogue && (
+        <Suspense fallback={null}>
+          <NpcQuestModal
+            npcId={activeNpcDialogue}
+            playerLevel={hud.playerLevel}
+            warpScrolls={hud.inventory.magicScrolls ?? 0}
+            currentMapId={activeMapId}
+            playerNearNpc={engineRef.current?.isNearStoryNpc(activeNpcDialogue) ?? false}
+            questState={hud.storyQuestState}
+            onAcceptQuest={(questId) => {
+              engineRef.current?.acceptStoryQuestAction(questId);
+            }}
+            onCompleteQuest={(questId) => {
+              engineRef.current?.completeStoryQuestAction(questId);
+            }}
+            onNavigateToTarget={(quest) => {
+              handleCloseNpcDialogue();
+              engineRef.current?.startStoryQuestAutoWalk(quest);
+            }}
+            onOpenWarpScroll={() => {
+              handleCloseNpcDialogue();
+              setWarpScrollOpenCounter((n) => n + 1);
+            }}
+            onOpenCutsceneReplay={(cutsceneId) => {
+              setActiveNpcDialogue(null);
+              setStoryCodexOpen(false);
+              setActiveCutsceneId(cutsceneId);
+              engineRef.current?.setPaused(true);
+            }}
+            originalFunctionLabel={
+              activeNpcDialogue === 'blacksmith'
+                ? 'เปิดโรงตีเหล็ก (ตีบวก/สกัดหิน)'
+                : activeNpcDialogue === 'shopkeeper'
+                  ? 'เปิดร้านขายของจิปาถะ'
+                  : activeNpcDialogue === 'skill_master'
+                    ? 'เรียนรู้สกิล'
+                    : activeNpcDialogue === 'village_chief'
+                      ? 'กิลด์ & เควสแปลงร่าง Lv.30'
+                      : 'เปิดคำภีวาป (1 ใบ/ครั้ง)'
+            }
+            onOpenOriginalFunction={() => {
+              const target = activeNpcDialogue;
+              handleCloseNpcDialogue();
+              if (target === 'blacksmith') handleOpenBlacksmith();
+              else if (target === 'shopkeeper') handleOpenShop();
+              else if (target === 'skill_master') setSkillMasterOpenCounter((n) => n + 1);
+              else if (target === 'village_chief') setVillageChiefOpenCounter((n) => n + 1);
+              else if (target === 'guard') setWarpScrollOpenCounter((n) => n + 1);
+            }}
+            onClose={handleCloseNpcDialogue}
+          />
+        </Suspense>
+      )}
+
+      {/* 9-Scene Story Cutscene Playback & Codex Replay Modal */}
+      {screen === 'playing' && (activeCutsceneId || storyCodexOpen) && (
+        <Suspense fallback={null}>
+          <StoryCutsceneModal
+            mode={storyCodexOpen ? 'codex' : 'play'}
+            scene={activeCutsceneId ? getStoryCutsceneById(activeCutsceneId) : null}
+            seenCutscenes={hud.storyQuestState.seenCutscenes}
+            unlockedCutsceneIds={getUnlockedCutsceneIds(hud.storyQuestState.completedQuestIds)}
+            onFinished={(sceneId) => {
+              engineRef.current?.markStoryCutsceneSeenAction(sceneId);
+            }}
+            onClose={() => {
+              if (activeCutsceneId) {
+                engineRef.current?.markStoryCutsceneSeenAction(activeCutsceneId);
+              }
+              setActiveCutsceneId(null);
+              setStoryCodexOpen(false);
+              engineRef.current?.setPaused(false);
+            }}
           />
         </Suspense>
       )}

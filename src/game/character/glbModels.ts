@@ -101,6 +101,8 @@ interface CachedCharacterAssetSet {
   bowKillSkillParts: CachedSubMesh[];
   swordAuraSkillParts: CachedSubMesh[];
   armorAccentColors: Record<CharacterClass, Record<ArmorSetTier, THREE.Color>>;
+  armorSecondaryColors: Record<CharacterClass, Record<ArmorSetTier, THREE.Color>>;
+  equippedBowColors: Record<ArmorSetTier, THREE.Color>;
 }
 
 // 26-bone hierarchy mirroring CharacterRig exactly (rigid lengths, unit scale at rest)
@@ -150,6 +152,7 @@ const ARMOR_SET_TIER_RANK: Record<ArmorSetTier, number> = {
   lv30: 4,
   lv40: 5,
   lv50: 6,
+  lv75: 7,
 };
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -162,13 +165,18 @@ interface WeldedGraph {
   canonList: number[];
   rowStart: Int32Array;
   neighbors: Int32Array;
+  edgeLens?: Float32Array;
 }
 
 /**
  * Builds a welded topological vertex adjacency graph (CSR format, zero per-vertex allocations)
  * so UV seams stay seamlessly connected during BFS isolation and harmonic Laplacian weight relaxation.
  */
-function buildWeldedGraph(posAttr: THREE.BufferAttribute, indexAttr: THREE.BufferAttribute): WeldedGraph {
+function buildWeldedGraph(
+  posAttr: THREE.BufferAttribute,
+  indexAttr: THREE.BufferAttribute,
+  includeEdgeLens = false,
+): WeldedGraph {
   const n = posAttr.count;
   const keyMap = new Map<number, number>();
   const canon = new Int32Array(n);
@@ -240,6 +248,7 @@ function buildWeldedGraph(posAttr: THREE.BufferAttribute, indexAttr: THREE.Buffe
   let stamp = 0;
   const cleanRowStart = new Int32Array(n + 1);
   const cleanNbrs = new Int32Array(rawNbrs.length);
+  const cleanLens = includeEdgeLens ? new Float32Array(rawNbrs.length) : undefined;
   let outCursor = 0;
 
   for (let i = 0; i < n; i++) {
@@ -248,11 +257,22 @@ function buildWeldedGraph(posAttr: THREE.BufferAttribute, indexAttr: THREE.Buffe
     const e = rowStart[i + 1];
     if (e > s) {
       stamp++;
+      const ux = includeEdgeLens ? posAttr.getX(i) : 0;
+      const uy = includeEdgeLens ? posAttr.getY(i) : 0;
+      const uz = includeEdgeLens ? posAttr.getZ(i) : 0;
       for (let p = s; p < e; p++) {
         const nb = rawNbrs[p];
         if (nb !== i && seenStamp[nb] !== stamp) {
           seenStamp[nb] = stamp;
-          cleanNbrs[outCursor++] = nb;
+          cleanNbrs[outCursor] = nb;
+          if (cleanLens) {
+            cleanLens[outCursor] = Math.hypot(
+              posAttr.getX(nb) - ux,
+              posAttr.getY(nb) - uy,
+              posAttr.getZ(nb) - uz,
+            );
+          }
+          outCursor++;
         }
       }
     }
@@ -264,6 +284,7 @@ function buildWeldedGraph(posAttr: THREE.BufferAttribute, indexAttr: THREE.Buffe
     canonList,
     rowStart: cleanRowStart,
     neighbors: cleanNbrs.subarray(0, outCursor),
+    edgeLens: cleanLens ? cleanLens.subarray(0, outCursor) : undefined,
   };
 }
 
@@ -290,6 +311,132 @@ function relaxScalarField(
     }
     field.set(next);
   }
+}
+
+function relaxMetricScalarField(
+  graph: WeldedGraph,
+  field: Float32Array,
+  pinned: Uint8Array,
+  passes: number,
+): void {
+  const { canonList, rowStart, neighbors, edgeLens } = graph;
+  if (!edgeLens) {
+    relaxScalarField(graph, field, pinned, passes);
+    return;
+  }
+  for (let p = 0; p < passes; p++) {
+    for (let ci = 0; ci < canonList.length; ci++) {
+      const u = canonList[ci];
+      if (pinned[u]) continue;
+      const s = rowStart[u];
+      const e = rowStart[u + 1];
+      if (e <= s) continue;
+      let wSum = 0;
+      let vSum = 0;
+      for (let k = s; k < e; k++) {
+        const w = 1 / Math.max(edgeLens[k], 0.0005);
+        wSum += w;
+        vSum += w * field[neighbors[k]];
+      }
+      if (wSum > 0) field[u] = vSum / wSum;
+    }
+  }
+}
+
+function computeGeodesicDistFromSeeds(
+  graph: WeldedGraph,
+  seedMask: Uint8Array,
+  maxDist: number,
+): Float32Array {
+  const n = graph.canon.length;
+  const dist = new Float32Array(n);
+  dist.fill(1e6);
+  const inQueue = new Uint8Array(n);
+  const q: number[] = [];
+  const { canonList, rowStart, neighbors, edgeLens } = graph;
+  for (let ci = 0; ci < canonList.length; ci++) {
+    const u = canonList[ci];
+    if (seedMask[u]) {
+      dist[u] = 0;
+      q.push(u);
+      inQueue[u] = 1;
+    }
+  }
+  let head = 0;
+  while (head < q.length) {
+    const u = q[head++];
+    inQueue[u] = 0;
+    const du = dist[u];
+    if (du >= maxDist) continue;
+    const s = rowStart[u];
+    const e = rowStart[u + 1];
+    for (let k = s; k < e; k++) {
+      const v = neighbors[k];
+      const nd = du + (edgeLens ? edgeLens[k] : 0.005);
+      if (nd < dist[v] && nd <= maxDist) {
+        dist[v] = nd;
+        if (!inQueue[v]) {
+          q.push(v);
+          inQueue[v] = 1;
+        }
+      }
+    }
+  }
+  return dist;
+}
+
+/**
+ * Computes a smooth metric geodesic scalar field guaranteeing a minimum surface collar width
+ * between pin0 and pin1 seeds, preventing abrupt tearing across anisotropic high-poly meshes.
+ */
+function solveSafeMetricField(
+  graph: WeldedGraph,
+  pin0Init: Uint8Array,
+  pin1Init: Uint8Array,
+  collarMeters: number,
+  passes: number,
+  pin1DistFactor = 0.65,
+): Float32Array {
+  const n = graph.canon.length;
+  const { canonList } = graph;
+  const d0Raw = computeGeodesicDistFromSeeds(graph, pin0Init, collarMeters * 1.4);
+  const pin1 = new Uint8Array(n);
+  for (let ci = 0; ci < canonList.length; ci++) {
+    const u = canonList[ci];
+    if (pin1Init[u] && !pin0Init[u] && d0Raw[u] >= collarMeters * pin1DistFactor) {
+      pin1[u] = 1;
+    }
+  }
+  const d1 = computeGeodesicDistFromSeeds(graph, pin1, collarMeters * 1.8);
+  const pin0 = new Uint8Array(n);
+  for (let ci = 0; ci < canonList.length; ci++) {
+    const u = canonList[ci];
+    if (pin0Init[u] && !pin1[u] && d1[u] >= collarMeters) {
+      pin0[u] = 1;
+    }
+  }
+  const d0 = computeGeodesicDistFromSeeds(graph, pin0, collarMeters * 1.8);
+  const field = new Float32Array(n);
+  const pinned = new Uint8Array(n);
+  for (let ci = 0; ci < canonList.length; ci++) {
+    const u = canonList[ci];
+    if (pin1[u]) {
+      field[u] = 1;
+      pinned[u] = 1;
+    } else if (pin0[u]) {
+      field[u] = 0;
+      pinned[u] = 1;
+    } else {
+      const a = d0[u];
+      const b = d1[u];
+      if (a >= 1e5 && b >= 1e5) field[u] = 0;
+      else if (b >= 1e5) field[u] = 0;
+      else if (a >= 1e5) field[u] = 1;
+      else field[u] = THREE.MathUtils.clamp(a / Math.max(1e-4, a + b), 0, 1);
+    }
+  }
+  relaxMetricScalarField(graph, field, pinned, passes);
+  return field;
 }
 
 interface PreparedHeroMasks {
@@ -1109,6 +1256,8 @@ interface PreparedArmorData {
   armMask: Uint8Array;
   armWeights: Float32Array;
   handSockets?: HandGripSockets;
+  metricGraph?: WeldedGraph;
+  isLv75Metric?: boolean;
 }
 
 /**
@@ -1437,9 +1586,108 @@ function bakeCharacterSkinAttributes(
   const hasClosedLowerRobe = isMage && !isAssassin && lowerBridgeVertCount >= 8;
   const robeHemY = THREE.MathUtils.clamp(lowestBridgeY, 0.18, 0.46);
 
-  // Build harmonic leg weights for unified bodies so boots/calves/knees follow legs cleanly while tunic/robe hems stay anchored
+  // Build topological + metric geodesic leg weights for Lv.75 high-poly meshes (zero cape/skirt split, zero thigh tears)
+  const lv75Graph = armorData?.isLv75Metric ? armorData.metricGraph : undefined;
+  let lv75LegSide: Uint8Array | undefined;
   let bodyLegWeights = heroMasks?.legWeights;
-  if (!bodyLegWeights && isUnifiedBody && indexAttr) {
+  if (!bodyLegWeights && isUnifiedBody && lv75Graph && indexAttr) {
+    const { canon, canonList, rowStart, neighbors } = lv75Graph;
+    const legSide = new Uint8Array(count);
+    const lq: number[] = [];
+    const legCeilingY = hasClosedLowerRobe ? 0.42 : 0.64;
+    for (let ci = 0; ci < canonList.length; ci++) {
+      const u = canonList[ci];
+      if (armMask && armMask[u]) continue;
+      const x = posAttr.getX(u);
+      const y = posAttr.getY(u);
+      const z = posAttr.getZ(u);
+      const ax = Math.abs(x);
+      if (y <= 0.08 && ax >= 0.045 && ax <= 0.305 && z >= -0.10) {
+        const side = x < 0 ? 1 : 2;
+        legSide[u] = side;
+        lq.push(u);
+      }
+    }
+    let lh = 0;
+    while (lh < lq.length) {
+      const u = lq[lh++];
+      const side = legSide[u];
+      const s = rowStart[u];
+      const e = rowStart[u + 1];
+      for (let k = s; k < e; k++) {
+        const v = neighbors[k];
+        if (legSide[v] || (armMask && armMask[v])) continue;
+        const vx = posAttr.getX(v);
+        const vy = posAttr.getY(v);
+        const sameSide = side === 1 ? vx < -0.012 : vx > 0.012;
+        if (sameSide && vy <= legCeilingY) {
+          legSide[v] = side;
+          lq.push(v);
+        }
+      }
+    }
+
+    const isLowerCapeOrRobe = new Uint8Array(count);
+    const cq: number[] = [];
+    const capeMaxSeedY = hasClosedLowerRobe ? 0.42 : 0.58;
+    for (let ci = 0; ci < canonList.length; ci++) {
+      const u = canonList[ci];
+      if (!(armMask && armMask[u]) && legSide[u] === 0 && posAttr.getY(u) <= capeMaxSeedY) {
+        isLowerCapeOrRobe[u] = 1;
+        cq.push(u);
+      }
+    }
+    let ch = 0;
+    while (ch < cq.length) {
+      const u = cq[ch++];
+      const s = rowStart[u];
+      const e = rowStart[u + 1];
+      for (let k = s; k < e; k++) {
+        const v = neighbors[k];
+        if (isLowerCapeOrRobe[v] || legSide[v] || (armMask && armMask[v])) continue;
+        const vy = posAttr.getY(v);
+        const vz = posAttr.getZ(v);
+        if (vy < 0.86 && vz < 0.02) {
+          isLowerCapeOrRobe[v] = 1;
+          cq.push(v);
+        }
+      }
+    }
+
+    const legPin0Init = new Uint8Array(count);
+    const legPin1Init = new Uint8Array(count);
+    const pelY = hasClosedLowerRobe ? 0.50 : 0.86;
+    const cbY = hasClosedLowerRobe ? 0.16 : 0.62;
+    for (let ci = 0; ci < canonList.length; ci++) {
+      const u = canonList[ci];
+      const y = posAttr.getY(u);
+      if (
+        (armMask && armMask[u]) ||
+        isLowerCapeOrRobe[u] ||
+        y >= pelY ||
+        (centerBridgeVert[u] && y >= cbY)
+      ) {
+        legPin0Init[u] = 1;
+      } else if (legSide[u] !== 0) {
+        legPin1Init[u] = 1;
+      }
+    }
+    const legField = solveSafeMetricField(
+      lv75Graph,
+      legPin0Init,
+      legPin1Init,
+      hasClosedLowerRobe ? 0.14 : 0.15,
+      24,
+      0.45,
+    );
+    bodyLegWeights = new Float32Array(count);
+    lv75LegSide = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      const cu = canon[i];
+      bodyLegWeights[i] = legField[cu];
+      lv75LegSide[i] = legSide[cu];
+    }
+  } else if (!bodyLegWeights && isUnifiedBody && indexAttr) {
     const graph = buildWeldedGraph(posAttr, indexAttr);
     const legMask = new Float32Array(count);
     const pinLeg = new Uint8Array(count);
@@ -1571,8 +1819,9 @@ function bakeCharacterSkinAttributes(
       : armorArmWeights
         ? armorArmWeights[i]
         : 0;
-    // Ignore tiny harmonic bleed (< 0.035) so waist/ribs stay 100% anchored to spine
-    const hasHarmonicArm = armBlendRaw > 0.035;
+    // Ignore tiny harmonic bleed (< 0.035) on non-Lv75 models; Lv.75 metric geodesic field stays C0-continuous from 0
+    const isLv75Metric = Boolean(armorData?.isLv75Metric);
+    const hasHarmonicArm = isLv75Metric ? armBlendRaw > 0.0005 : armBlendRaw > 0.035;
     const isGenericArm =
       !armMask &&
       !heroMasks &&
@@ -1589,7 +1838,9 @@ function bakeCharacterSkinAttributes(
       const wForearmMask = 1 - smoothstep(1.12, 1.34, y);
       wArmSocket = wUpperChestBlend + (1 - wUpperChestBlend) * wForearmMask;
     } else if (hasHarmonicArm) {
-      wArmSocket = THREE.MathUtils.clamp((armBlendRaw - 0.035) / 0.965, 0, 1);
+      wArmSocket = isLv75Metric
+        ? THREE.MathUtils.clamp(armBlendRaw, 0, 1)
+        : THREE.MathUtils.clamp((armBlendRaw - 0.035) / 0.965, 0, 1);
     } else if (isGenericArm) {
       wArmSocket =
         Math.max(smoothstep(0.180, 0.240, absX), 1 - smoothstep(1.10, 1.24, y)) *
@@ -1688,49 +1939,66 @@ function bakeCharacterSkinAttributes(
           wLeg = Math.max(0, 1 - wPel);
         }
 
-        // Prevent ONLY actual centerline bridge triangles (or upper crotch/robe midline) from splitting L/R hips,
-        // while keeping separated boots/ankles/calves/knees 100% attached to leg bones
-        const medialCutoffY = hasClosedLowerRobe ? Math.max(0.20, robeHemY) : isAssassin ? 0.66 : 0.56;
-        if (centerBridgeVert[i] && (!isAssassin || y >= 0.66)) {
-          wLeg = 0;
-        } else if (!hasClosedLowerRobe) {
-          if (centerBridgeRing1[i]) {
-            wLeg *= y >= medialCutoffY ? (isAssassin ? 0.30 : 0.18) : isAssassin ? 0.72 : 0.52;
-          } else if (centerBridgeRing2[i] && y >= medialCutoffY) {
-            wLeg *= isAssassin ? 0.72 : 0.60;
+        if (isLv75Metric && lv75LegSide) {
+          const wPelvisTotal = Math.max(0, 1 - wLeg);
+          const ls = lv75LegSide[i];
+          const isLeft = ls === 1 ? true : ls === 2 ? false : x < 0;
+          const bHip = isLeft ? BONE_L_HIP : BONE_R_HIP;
+          const bKnee = isLeft ? BONE_L_KNEE : BONE_R_KNEE;
+          const bAnkle = isLeft ? BONE_L_ANKLE : BONE_R_ANKLE;
+          const wAnkle = 1 - smoothstep(0.055, 0.145, y);
+          const wBelowKnee = 1 - smoothstep(0.39, 0.55, y);
+          const wKnee = Math.max(0, wBelowKnee - wAnkle);
+          const wHip = Math.max(0, 1 - wBelowKnee);
+          addWeight(s, BONE_PELVIS, wNonArm * wPelvisTotal);
+          addWeight(s, bHip, wNonArm * wLeg * wHip);
+          addWeight(s, bKnee, wNonArm * wLeg * wKnee);
+          addWeight(s, bAnkle, wNonArm * wLeg * wAnkle);
+        } else {
+          // Prevent ONLY actual centerline bridge triangles (or upper crotch/robe midline) from splitting L/R hips,
+          // while keeping separated boots/ankles/calves/knees 100% attached to leg bones
+          const medialCutoffY = hasClosedLowerRobe ? Math.max(0.20, robeHemY) : isAssassin ? 0.66 : 0.56;
+          if (centerBridgeVert[i] && (!isAssassin || y >= 0.66)) {
+            wLeg = 0;
+          } else if (!hasClosedLowerRobe) {
+            if (centerBridgeRing1[i]) {
+              wLeg *= y >= medialCutoffY ? (isAssassin ? 0.30 : 0.18) : isAssassin ? 0.72 : 0.52;
+            } else if (centerBridgeRing2[i] && y >= medialCutoffY) {
+              wLeg *= isAssassin ? 0.72 : 0.60;
+            }
+            if (y >= medialCutoffY) {
+              wLeg *= isAssassin ? smoothstep(0.008, 0.036, absX) : smoothstep(0.010, 0.044, absX);
+            }
           }
-          if (y >= medialCutoffY) {
-            wLeg *= isAssassin ? smoothstep(0.008, 0.036, absX) : smoothstep(0.010, 0.044, absX);
+          const wPelvisTotal = Math.max(0, 1 - wLeg);
+
+          const isLeft = x < 0;
+          const bHip = isLeft ? BONE_L_HIP : BONE_R_HIP;
+          const bKnee = isLeft ? BONE_L_KNEE : BONE_R_KNEE;
+          const bAnkle = isLeft ? BONE_L_ANKLE : BONE_R_ANKLE;
+
+          const wAnkle = 1 - smoothstep(0.055, 0.125, y);
+          const wBelowKnee = isAssassin
+            ? 1 - smoothstep(0.40, 0.53, y)
+            : 1 - smoothstep(0.415, 0.515, y);
+          const wKnee = Math.max(0, wBelowKnee - wAnkle);
+          const wHip = Math.max(0, 1 - wBelowKnee);
+
+          // Gently flow rear floor-length Mage robe hems onto cape bones so hems trail behind cleanly
+          const wMageRearCape =
+            hasClosedLowerRobe && wPelvisTotal > 0.25
+              ? smoothstep(-0.075, -0.22, z) * smoothstep(0.88, 0.35, y) * 0.42 * wPelvisTotal
+              : 0;
+          addWeight(s, BONE_PELVIS, wNonArm * Math.max(0, wPelvisTotal - wMageRearCape));
+          if (wMageRearCape > 0.002) {
+            const wLow = 1 - smoothstep(0.30, 0.62, y);
+            addWeight(s, BONE_CAPE_UPPER, wNonArm * wMageRearCape * (1 - wLow));
+            addWeight(s, BONE_CAPE_MID, wNonArm * wMageRearCape * wLow);
           }
+          addWeight(s, bHip, wNonArm * wLeg * wHip);
+          addWeight(s, bKnee, wNonArm * wLeg * wKnee);
+          addWeight(s, bAnkle, wNonArm * wLeg * wAnkle);
         }
-        const wPelvisTotal = Math.max(0, 1 - wLeg);
-
-        const isLeft = x < 0;
-        const bHip = isLeft ? BONE_L_HIP : BONE_R_HIP;
-        const bKnee = isLeft ? BONE_L_KNEE : BONE_R_KNEE;
-        const bAnkle = isLeft ? BONE_L_ANKLE : BONE_R_ANKLE;
-
-        const wAnkle = 1 - smoothstep(0.055, 0.125, y);
-        const wBelowKnee = isAssassin
-          ? 1 - smoothstep(0.40, 0.53, y)
-          : 1 - smoothstep(0.415, 0.515, y);
-        const wKnee = Math.max(0, wBelowKnee - wAnkle);
-        const wHip = Math.max(0, 1 - wBelowKnee);
-
-        // Gently flow rear floor-length Mage robe hems onto cape bones so hems trail behind cleanly
-        const wMageRearCape =
-          hasClosedLowerRobe && wPelvisTotal > 0.25
-            ? smoothstep(-0.075, -0.22, z) * smoothstep(0.88, 0.35, y) * 0.42 * wPelvisTotal
-            : 0;
-        addWeight(s, BONE_PELVIS, wNonArm * Math.max(0, wPelvisTotal - wMageRearCape));
-        if (wMageRearCape > 0.002) {
-          const wLow = 1 - smoothstep(0.30, 0.62, y);
-          addWeight(s, BONE_CAPE_UPPER, wNonArm * wMageRearCape * (1 - wLow));
-          addWeight(s, BONE_CAPE_MID, wNonArm * wMageRearCape * wLow);
-        }
-        addWeight(s, bHip, wNonArm * wLeg * wHip);
-        addWeight(s, bKnee, wNonArm * wLeg * wKnee);
-        addWeight(s, bAnkle, wNonArm * wLeg * wAnkle);
       }
       // 4. Spine / Torso (continuous pelvis -> waist -> chest -> neck -> head)
       else {
@@ -1742,8 +2010,17 @@ function bakeCharacterSkinAttributes(
           const wChest = smoothstep(1.12, 1.32, y);
           addWeight(s, BONE_WAIST, wNonArm * (1 - wChest));
           addWeight(s, BONE_CHEST, wNonArm * wChest);
-        } else if (y < 1.52) {
+        } else if (y < (isLv75Metric ? 1.50 : 1.52)) {
           addWeight(s, BONE_CHEST, wNonArm);
+        } else if (isLv75Metric) {
+          // Place the neck/head hinge smoothly below the chin (1.565..1.635) so face & hood stay rigid
+          const wHeadMask = 1 - smoothstep(0.115, 0.175, absX);
+          const wHead = wHeadMask * smoothstep(1.565, 1.635, y);
+          const wNeck = (1 - wHead) * wHeadMask * smoothstep(1.495, 1.565, y);
+          const wChest = Math.max(0, 1 - wHead - wNeck);
+          addWeight(s, BONE_CHEST, wNonArm * wChest);
+          addWeight(s, BONE_NECK, wNonArm * wNeck);
+          addWeight(s, BONE_HEAD, wNonArm * wHead);
         } else {
           const wHeadMask = 1 - smoothstep(0.095, 0.145, absX);
           const wNeckMask = 1 - smoothstep(0.115, 0.165, absX);
@@ -2113,6 +2390,8 @@ function resolvePbrProfile(
       return { metalness: 0.6, roughness: 0.32, envMapIntensity: 1.22 };
     case 'lv50':
       return { metalness: 0.66, roughness: 0.28, envMapIntensity: 1.28 };
+    case 'lv75':
+      return { metalness: 0.72, roughness: 0.22, envMapIntensity: 1.38 };
     case 'wing':
       return { metalness: 0.16, roughness: 0.5, envMapIntensity: 0.95 };
     default:
@@ -3363,6 +3642,8 @@ function prepareElfAPoseGeometry(
   geometry: THREE.BufferGeometry,
   isMage = false,
   measureCurledFistCenter = false,
+  isAssassin = false,
+  isLv75Metric = false,
 ): PreparedArmorData {
   const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute;
   const normAttr = geometry.getAttribute('normal') as THREE.BufferAttribute | undefined;
@@ -3370,6 +3651,8 @@ function prepareElfAPoseGeometry(
   const count = posAttr.count;
   const armMask = new Uint8Array(count);
   const armWeights = new Float32Array(count);
+  const isTrueMage = isMage && !isAssassin;
+  let metricGraph: WeldedGraph | undefined;
 
   let maxAbsX = 0;
   for (let i = 0; i < count; i++) {
@@ -3377,7 +3660,81 @@ function prepareElfAPoseGeometry(
     if (ax > maxAbsX) maxAbsX = ax;
   }
 
-  if (indexAttr) {
+  if (indexAttr && isLv75Metric) {
+    metricGraph = buildWeldedGraph(posAttr, indexAttr, true);
+    const { canon, canonList, rowStart, neighbors } = metricGraph;
+
+    const isTopoArm = new Uint8Array(count);
+    const queue = new Int32Array(canonList.length);
+    let qHead = 0;
+    let qTail = 0;
+
+    for (let i = 0; i < count; i++) {
+      const ax = Math.abs(posAttr.getX(i));
+      const y = posAttr.getY(i);
+      const z = posAttr.getZ(i);
+      const seedOk = isTrueMage
+        ? ax > 0.44 && y >= 0.90 && y <= 1.56 && z > 0.0
+        : ax > 0.44 && y >= 0.85 && y <= 1.56 && z > -0.14;
+      if (seedOk) {
+        const c = canon[i];
+        if (!isTopoArm[c]) {
+          isTopoArm[c] = 1;
+          queue[qTail++] = c;
+        }
+      }
+    }
+
+    while (qHead < qTail) {
+      const u = queue[qHead++];
+      const s = rowStart[u];
+      const e = rowStart[u + 1];
+      for (let k = s; k < e; k++) {
+        const v = neighbors[k];
+        if (isTopoArm[v]) continue;
+        const vax = Math.abs(posAttr.getX(v));
+        const vy = posAttr.getY(v);
+        const vz = posAttr.getZ(v);
+        let ok = false;
+        if (isTrueMage) {
+          // Keep Mage forearm/shoulder strictly separated from rear flowing cape ribbons (z <= -0.04 below y=1.30)
+          const minX = vy >= 1.30 ? 0.215 : 0.245;
+          const minZ = vy >= 1.30 ? -0.135 : -0.04;
+          ok = vy >= 0.88 && vy <= 1.66 && vax >= minX && vz > minZ;
+        } else {
+          // Keep full shoulder pauldron spikes up to y=1.66 while isolating arms from chest/ribs
+          const minX = vy >= 1.28 ? 0.205 : 0.245;
+          const minZ = vax < 0.27 ? -0.085 : -0.15;
+          ok = vy >= 0.85 && vy <= 1.66 && vax >= minX && vz > minZ;
+        }
+        if (ok) {
+          isTopoArm[v] = 1;
+          queue[qTail++] = v;
+        }
+      }
+    }
+
+    const pin0Init = new Uint8Array(count);
+    const pin1Init = new Uint8Array(count);
+    for (let ci = 0; ci < canonList.length; ci++) {
+      const u = canonList[ci];
+      const ax = Math.abs(posAttr.getX(u));
+      const y = posAttr.getY(u);
+      const aboveShoulder = ax < 0.235 ? y > 1.59 : y > 1.68;
+      if (!isTopoArm[u] || ax <= 0.165 || y < 0.84 || aboveShoulder) {
+        pin0Init[u] = 1;
+      } else {
+        pin1Init[u] = 1;
+      }
+    }
+
+    const field = solveSafeMetricField(metricGraph, pin0Init, pin1Init, 0.15, 24, 0.72);
+    for (let i = 0; i < count; i++) {
+      const w = field[canon[i]];
+      armWeights[i] = w;
+      if (w >= 0.45) armMask[i] = 1;
+    }
+  } else if (indexAttr) {
     const graph = buildWeldedGraph(posAttr, indexAttr);
     const { canon, canonList, rowStart, neighbors } = graph;
 
@@ -3605,14 +3962,16 @@ function prepareElfAPoseGeometry(
         const y0 = posAttr.getY(i);
         const z0 = posAttr.getZ(i);
 
-        // Rotate upper-arm, forearm & hand rigidly once outside the deltoid socket
-        const rotBlend = isMage
-          ? blend >= 0.82
-            ? 1.0
-            : smoothstep(0.05, 0.82, blend)
-          : blend >= 0.85
-            ? 1.0
-            : smoothstep(0.06, 0.85, blend);
+        // Rotate upper-arm, forearm & hand smoothly (Lv.75 uses linear metric blend to prevent deltoid micro-tears)
+        const rotBlend = isLv75Metric
+          ? blend
+          : isMage
+            ? blend >= 0.82
+              ? 1.0
+              : smoothstep(0.05, 0.82, blend)
+            : blend >= 0.85
+              ? 1.0
+              : smoothstep(0.06, 0.85, blend);
         const localAngle = signedRotZ * rotBlend;
         const cL = rotBlend > 0.999 ? cosA : Math.cos(localAngle);
         const sL = rotBlend > 0.999 ? sinA : Math.sin(localAngle);
@@ -3623,9 +3982,11 @@ function prepareElfAPoseGeometry(
 
         const rx = px + dx * cL - dy * sL;
         const ry = pivotY + dx * sL + dy * cL;
-        const alignT = isMage
-          ? smoothstep(0.14, Math.max(0.36, wristRadius), distArm) * rotBlend
-          : smoothstep(0.24, Math.max(0.36, wristRadius), distArm) * rotBlend;
+        const alignT = isLv75Metric
+          ? smoothstep(0.22, Math.max(0.38, wristRadius), distArm) * rotBlend
+          : isMage
+            ? smoothstep(0.14, Math.max(0.36, wristRadius), distArm) * rotBlend
+            : smoothstep(0.24, Math.max(0.36, wristRadius), distArm) * rotBlend;
         const rz = z0 + shoulderShiftZ * rotBlend + shiftZ * alignT;
 
         posAttr.setXYZ(i, rx, ry, rz);
@@ -3653,7 +4014,7 @@ function prepareElfAPoseGeometry(
   if (normAttr) normAttr.needsUpdate = true;
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
-  return { armMask, armWeights, handSockets };
+  return { armMask, armWeights, handSockets, metricGraph, isLv75Metric };
 }
 
 function extractElfBodySubMeshes(
@@ -3734,7 +4095,13 @@ function extractElfBodySubMeshes(
 
     geo.deleteAttribute('skinIndex');
     geo.deleteAttribute('skinWeight');
-    const armorData = prepareElfAPoseGeometry(geo, isMage, !isMage && !isAssassin);
+    const armorData = prepareElfAPoseGeometry(
+      geo,
+      isMage,
+      !isMage && !isAssassin,
+      isAssassin,
+      tier === 'lv75',
+    );
     bakeCharacterSkinAttributes(geo, 'body', armorData, undefined, isMage, isAssassin);
     if (!geo.getAttribute('normal')) {
       geo.computeVertexNormals();
@@ -4652,14 +5019,16 @@ const ARMOR_CLASS_TIER_FALLBACK_HEX: Record<CharacterClass, Record<ArmorSetTier,
     lv30: 0xc084fc,
     lv40: 0xfbbf24,
     lv50: 0xf43f5e,
+    lv75: 0xf97316,
   },
   elf: {
     lv1: 0x86efac,
     lv10: 0x34d399,
     lv20: 0x38bdf8,
     lv30: 0xd8b4fe,
-    lv40: 0xfde047,
+    lv40: 0x22c55e,
     lv50: 0xfb7185,
+    lv75: 0xf59e0b,
   },
   mage: {
     lv1: 0x93c5fd,
@@ -4668,41 +5037,106 @@ const ARMOR_CLASS_TIER_FALLBACK_HEX: Record<CharacterClass, Record<ArmorSetTier,
     lv30: 0xc084fc,
     lv40: 0xf472b6,
     lv50: 0xe879f9,
+    lv75: 0xa855f7,
   },
   assassin: {
-    lv1: 0x94a3b8,
-    lv10: 0x475569,
-    lv20: 0x38bdf8,
-    lv30: 0xa855f7,
-    lv40: 0xf59e0b,
+    lv1: 0xdc2626,
+    lv10: 0xdc2626,
+    lv20: 0xdc2626,
+    lv30: 0xdc2626,
+    lv40: 0xdc2626,
     lv50: 0xe11d48,
+    lv75: 0xdc2626,
   },
 };
 
-function sampleSubMeshesAccentColor(
+const ARMOR_CLASS_TIER_SECONDARY_HEX: Record<CharacterClass, Record<ArmorSetTier, number>> = {
+  knight: {
+    lv1: 0xffffff,
+    lv10: 0xdcfce7,
+    lv20: 0xe0f2fe,
+    lv30: 0xf3e8ff,
+    lv40: 0xfef9c3,
+    lv50: 0xffe4e6,
+    lv75: 0x1c1917,
+  },
+  elf: {
+    lv1: 0xdcfce7,
+    lv10: 0xa7f3d0,
+    lv20: 0xe0f2fe,
+    lv30: 0xf3e8ff,
+    lv40: 0x86efac,
+    lv50: 0xffe4e6,
+    lv75: 0xdc2626,
+  },
+  mage: {
+    lv1: 0xe0f2fe,
+    lv10: 0xcffafe,
+    lv20: 0xe0e7ff,
+    lv30: 0x1e1b4b,
+    lv40: 0xfce7f3,
+    lv50: 0x1e1b4b,
+    lv75: 0x1e1b4b,
+  },
+  assassin: {
+    lv1: 0x050206,
+    lv10: 0x050206,
+    lv20: 0x050206,
+    lv30: 0x050206,
+    lv40: 0x050206,
+    lv50: 0x050206,
+    lv75: 0x050206,
+  },
+};
+
+const BOW_TIER_FALLBACK_HEX: Record<ArmorSetTier, number> = {
+  lv1: 0x93c5fd,
+  lv10: 0x4ade80,
+  lv20: 0x38bdf8,
+  lv30: 0xc084fc,
+  lv40: 0x22c55e,
+  lv50: 0xf43f5e,
+  lv75: 0xff4500,
+};
+
+function sampleSubMeshesDualColors(
   parts: readonly (CachedSubMesh | null)[],
-  fallbackHex: number,
-): THREE.Color {
-  const fallback = new THREE.Color(fallbackHex);
-  if (typeof document === 'undefined') return fallback;
+  fallbackPrimaryHex: number,
+  fallbackSecondaryHex: number,
+): { primary: THREE.Color; secondary: THREE.Color } {
+  const fallbackPrimary = new THREE.Color(fallbackPrimaryHex);
+  const fallbackSecondary = new THREE.Color(fallbackSecondaryHex);
+  if (typeof document === 'undefined') {
+    return { primary: fallbackPrimary, secondary: fallbackSecondary };
+  }
   try {
     const canvas = document.createElement('canvas');
-    canvas.width = 24;
-    canvas.height = 24;
+    canvas.width = 32;
+    canvas.height = 32;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return fallback;
+    if (!ctx) return { primary: fallbackPrimary, secondary: fallbackSecondary };
 
+    interface ColorSample {
+      r: number;
+      g: number;
+      b: number;
+      w: number;
+      sat: number;
+      luma: number;
+    }
+    const samples: ColorSample[] = [];
     let rSum = 0;
     let gSum = 0;
     let bSum = 0;
     let wSum = 0;
+
     for (const part of parts) {
       if (!part) continue;
       const img = part.material.map?.image as CanvasImageSource | undefined;
       if (!img) continue;
-      ctx.clearRect(0, 0, 24, 24);
-      ctx.drawImage(img, 0, 0, 24, 24);
-      const data = ctx.getImageData(0, 0, 24, 24).data;
+      ctx.clearRect(0, 0, 32, 32);
+      ctx.drawImage(img, 0, 0, 32, 32);
+      const data = ctx.getImageData(0, 0, 32, 32).data;
       for (let i = 0; i < data.length; i += 4) {
         const a = data[i + 3];
         if (a < 64) continue;
@@ -4712,29 +5146,75 @@ function sampleSubMeshesAccentColor(
         const maxC = Math.max(r, g, b);
         const minC = Math.min(r, g, b);
         const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-        if (luma < 0.08 || luma > 0.94) continue;
+        if (luma < 0.04 || luma > 0.96) continue;
         const sat = maxC > 0.01 ? (maxC - minC) / maxC : 0;
-        const w = 0.18 + sat * 3.2;
+        const w = 0.16 + sat * 4.2 + (luma > 0.35 && luma < 0.78 ? 0.35 : 0);
         rSum += r * w;
         gSum += g * w;
         bSum += b * w;
         wSum += w;
+        samples.push({ r, g, b, w, sat, luma });
       }
     }
-    if (wSum > 0.2) {
-      const sampled = new THREE.Color(rSum / wSum, gSum / wSum, bSum / wSum);
-      // Keep healthy luminance & vividness while honoring exact armor palette
-      const hsl = { h: 0, s: 0, l: 0 };
-      sampled.getHSL(hsl);
-      hsl.l = THREE.MathUtils.clamp(hsl.l, 0.48, 0.76);
-      hsl.s = THREE.MathUtils.clamp(Math.max(hsl.s, 0.42), 0.35, 0.92);
-      sampled.setHSL(hsl.h, hsl.s, hsl.l);
-      return sampled.lerp(fallback, 0.22);
+
+    if (wSum <= 0.2 || samples.length === 0) {
+      return { primary: fallbackPrimary, secondary: fallbackSecondary };
     }
+
+    const primary = new THREE.Color(rSum / wSum, gSum / wSum, bSum / wSum);
+    const pHsl = { h: 0, s: 0, l: 0 };
+    primary.getHSL(pHsl);
+    // Keep vivid flame-friendly luminance & saturation anchored tightly to the model's real palette
+    if (pHsl.s < 0.18) {
+      // Mostly achromatic armor (obsidian/silver) -> nudge slightly toward vibrant fallback accent while preserving temperature
+      primary.lerp(fallbackPrimary, 0.35);
+      primary.getHSL(pHsl);
+    }
+    pHsl.l = THREE.MathUtils.clamp(pHsl.l, 0.46, 0.72);
+    pHsl.s = THREE.MathUtils.clamp(Math.max(pHsl.s, 0.44), 0.38, 0.94);
+    primary.setHSL(pHsl.h, pHsl.s, pHsl.l);
+
+    // Find a contrasting secondary color directly from distinct regions of the model texture
+    let sR = 0;
+    let sG = 0;
+    let sB = 0;
+    let sW = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      const distSq =
+        (s.r - primary.r) * (s.r - primary.r) +
+        (s.g - primary.g) * (s.g - primary.g) +
+        (s.b - primary.b) * (s.b - primary.b);
+      if (distSq < 0.055) continue;
+      const cw = (0.35 + distSq * 2.2) * (0.25 + s.sat * 2.2);
+      sR += s.r * cw;
+      sG += s.g * cw;
+      sB += s.b * cw;
+      sW += cw;
+    }
+
+    let secondary: THREE.Color;
+    if (sW > 0.15) {
+      secondary = new THREE.Color(sR / sW, sG / sW, sB / sW);
+      const sHsl = { h: 0, s: 0, l: 0 };
+      secondary.getHSL(sHsl);
+      sHsl.l = THREE.MathUtils.clamp(sHsl.l, 0.14, 0.78);
+      secondary.setHSL(sHsl.h, THREE.MathUtils.clamp(sHsl.s, 0.18, 0.92), sHsl.l);
+    } else {
+      secondary = fallbackSecondary.clone();
+    }
+    return { primary, secondary };
   } catch {
     // Ignore CORS / Canvas taint fallback gracefully
   }
-  return fallback;
+  return { primary: fallbackPrimary, secondary: fallbackSecondary };
+}
+
+function sampleSubMeshesAccentColor(
+  parts: readonly (CachedSubMesh | null)[],
+  fallbackHex: number,
+): THREE.Color {
+  return sampleSubMeshesDualColors(parts, fallbackHex, fallbackHex).primary;
 }
 
 function splitTriangleSubset(
@@ -5121,6 +5601,7 @@ const KNIGHT_CHARACTER_URLS: readonly string[] = [
   '/models/setlv30-v1.glb',
   '/models/setlv40-v1.glb',
   '/models/setlv50-v1.glb',
+  '/models/aknightlv75-v1.glb',
   '/models/aura-v1.glb',
   '/models/flyaura-v1.glb',
   '/models/swordaura.glb',
@@ -5131,6 +5612,7 @@ const KNIGHT_CHARACTER_URLS: readonly string[] = [
   '/models/sword30.glb',
   '/models/sword40.glb',
   '/models/sword50.glb',
+  '/models/knightlv75-v1.glb',
 ];
 const ELF_CHARACTER_URLS: readonly string[] = [
   '/models/hero-eff-v1.glb',
@@ -5140,6 +5622,7 @@ const ELF_CHARACTER_URLS: readonly string[] = [
   '/models/elflv30-v1.glb',
   '/models/elflv40-v1.glb',
   '/models/elflv50-v1.glb',
+  '/models/aelflv75-v1.glb',
   '/models/effaura-v1.glb',
   '/models/effaurafly-v1.glb',
   '/models/effbow-v1.glb',
@@ -5150,6 +5633,7 @@ const ELF_CHARACTER_URLS: readonly string[] = [
   '/models/bow30.glb',
   '/models/bow40.glb',
   '/models/bow50.glb',
+  '/models/elflv75-v1.glb',
 ];
 const MAGE_CHARACTER_URLS: readonly string[] = [
   '/models/mage-hero-v1.glb',
@@ -5159,6 +5643,7 @@ const MAGE_CHARACTER_URLS: readonly string[] = [
   '/models/magelv30-v1.glb',
   '/models/magelv40-v1.glb',
   '/models/magelv50-v1.glb',
+  '/models/amagelv75-v1.glb',
   '/models/mageaura-v1.glb',
   '/models/mageorb-v1.glb',
   '/models/orblv1.glb',
@@ -5167,6 +5652,7 @@ const MAGE_CHARACTER_URLS: readonly string[] = [
   '/models/orblv30.glb',
   '/models/orblv40.glb',
   '/models/orblv50.glb',
+  '/models/magelv75-v1.glb',
 ];
 const ASSASSIN_CHARACTER_URLS: readonly string[] = [
   '/models/ass-hero-v1.glb',
@@ -5176,6 +5662,7 @@ const ASSASSIN_CHARACTER_URLS: readonly string[] = [
   '/models/asslv30-v1.glb',
   '/models/asslv40-v1.glb',
   '/models/asslv50-v1.glb',
+  '/models/aasslv75-v1.glb',
   '/models/assaura-v1.glb',
   '/models/asssword-v1.glb',
   '/models/skillass-v2.glb',
@@ -5185,6 +5672,7 @@ const ASSASSIN_CHARACTER_URLS: readonly string[] = [
   '/models/kitlv30.glb',
   '/models/kitlv40.glb',
   '/models/kitlv50.glb',
+  '/models/asslv75-v1.glb',
 ];
 
 export const ALL_CHARACTER_GLB_URLS: readonly string[] = [
@@ -5217,6 +5705,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/setlv30-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.30...',
   '/models/setlv40-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.40...',
   '/models/setlv50-v1.glb': 'โหลดโมเดลชุดเกราะ Lv.50...',
+  '/models/aknightlv75-v1.glb': 'โหลดโมเดลชุดเกราะไนท์ Lv.75...',
   '/models/aura-v1.glb': 'โหลดร่างแปลงพลังออร่า...',
   '/models/flyaura-v1.glb': 'โหลดปีกออร่าแปลงร่าง...',
   '/models/swordaura.glb': 'โหลดดาบแสงออร่าแปลงร่าง...',
@@ -5227,6 +5716,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/sword30.glb': 'โหลดดาบคู่ Lv.30...',
   '/models/sword40.glb': 'โหลดดาบคู่ Lv.40...',
   '/models/sword50.glb': 'โหลดดาบคู่ Lv.50...',
+  '/models/knightlv75-v1.glb': 'โหลดดาบคู่ Lv.75...',
   '/models/hero-eff-v1.glb': 'โหลดโมเดลเอลฟ์เริ่มต้น...',
   '/models/elflv1-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.1...',
   '/models/elflv10-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.10...',
@@ -5234,6 +5724,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/elflv30-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.30...',
   '/models/elflv40-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.40...',
   '/models/elflv50-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.50...',
+  '/models/aelflv75-v1.glb': 'โหลดชุดเกราะเอลฟ์ Lv.75...',
   '/models/effaura-v1.glb': 'โหลดร่างแปลงเอลฟ์...',
   '/models/effaurafly-v1.glb': 'โหลดปีกเอลฟ์...',
   '/models/effbow-v1.glb': 'โหลดธนูออร่าเอลฟ์...',
@@ -5244,6 +5735,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/bow30.glb': 'โหลดธนู Lv.30...',
   '/models/bow40.glb': 'โหลดธนู Lv.40...',
   '/models/bow50.glb': 'โหลดธนู Lv.50...',
+  '/models/elflv75-v1.glb': 'โหลดธนู Lv.75...',
   '/models/mage-hero-v1.glb': 'โหลดโมเดลจอมเวทเริ่มต้น...',
   '/models/magelv1-v1.glb': 'โหลดชุดจอมเวท Lv.1...',
   '/models/magelv10-v1.glb': 'โหลดชุดจอมเวท Lv.10...',
@@ -5251,6 +5743,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/magelv30-v1.glb': 'โหลดชุดจอมเวท Lv.30...',
   '/models/magelv40-v1.glb': 'โหลดชุดจอมเวท Lv.40...',
   '/models/magelv50-v1.glb': 'โหลดชุดจอมเวท Lv.50...',
+  '/models/amagelv75-v1.glb': 'โหลดชุดจอมเวท Lv.75...',
   '/models/mageaura-v1.glb': 'โหลดร่างแปลงจอมเวท...',
   '/models/mageorb-v1.glb': 'โหลดลูกแก้วเวทแปลงร่าง...',
   '/models/orblv1.glb': 'โหลดคฑาเวท Lv.1...',
@@ -5259,6 +5752,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/orblv30.glb': 'โหลดคฑาเวท Lv.30...',
   '/models/orblv40.glb': 'โหลดคฑาเวท Lv.40...',
   '/models/orblv50.glb': 'โหลดคฑาเวท Lv.50...',
+  '/models/magelv75-v1.glb': 'โหลดคฑาเวท Lv.75...',
   '/models/ass-hero-v1.glb': 'โหลดโมเดลนักฆ่าเริ่มต้น...',
   '/models/asslv1-v1.glb': 'โหลดชุดนักฆ่า Lv.1...',
   '/models/asslv10-v1.glb': 'โหลดชุดนักฆ่า Lv.10...',
@@ -5266,6 +5760,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/asslv30-v1.glb': 'โหลดชุดนักฆ่า Lv.30...',
   '/models/asslv40-v1.glb': 'โหลดชุดนักฆ่า Lv.40...',
   '/models/asslv50-v1.glb': 'โหลดชุดนักฆ่า Lv.50...',
+  '/models/aasslv75-v1.glb': 'โหลดชุดนักฆ่า Lv.75...',
   '/models/assaura-v1.glb': 'โหลดร่างแปลงเงาหมาป่าทมิฬ...',
   '/models/asssword-v1.glb': 'โหลดอาวุธร่างแปลงนักฆ่า (asssword-v1)...',
   '/models/skillass-v2.glb': 'โหลดเอฟเฟกต์สกิล 3 มิติ Assassin (skillass-v2)...',
@@ -5275,6 +5770,7 @@ const CHAR_URL_LABELS: Record<string, string> = {
   '/models/kitlv30.glb': 'โหลดกริชคู่ Lv.30...',
   '/models/kitlv40.glb': 'โหลดกริชคู่ Lv.40...',
   '/models/kitlv50.glb': 'โหลดกริชคู่ Lv.50...',
+  '/models/asslv75-v1.glb': 'โหลดกริชคู่ Lv.75...',
 };
 
 const TIER_NUM_STR: Record<ArmorSetTier, string> = {
@@ -5284,6 +5780,7 @@ const TIER_NUM_STR: Record<ArmorSetTier, string> = {
   lv30: '30',
   lv40: '40',
   lv50: '50',
+  lv75: '75',
 };
 
 const ORB_STAFF_SCALE_BY_TIER: Record<ArmorSetTier, number> = {
@@ -5293,6 +5790,7 @@ const ORB_STAFF_SCALE_BY_TIER: Record<ArmorSetTier, number> = {
   lv30: 1.68,
   lv40: 1.7,
   lv50: 1.72,
+  lv75: 1.78,
 };
 
 const DAGGER_SCALE_BY_TIER: Record<ArmorSetTier, number> = {
@@ -5302,54 +5800,74 @@ const DAGGER_SCALE_BY_TIER: Record<ArmorSetTier, number> = {
   lv30: 0.58,
   lv40: 0.6,
   lv50: 0.62,
+  lv75: 0.65,
 };
 
 function createEmptyCharacterAssetSet(): CachedCharacterAssetSet {
-  const buildAccentRow = (cls: CharacterClass): Record<ArmorSetTier, THREE.Color> => ({
-    lv1: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv1),
-    lv10: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv10),
-    lv20: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv20),
-    lv30: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv30),
-    lv40: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv40),
-    lv50: new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX[cls].lv50),
+  const buildColorRow = (
+    table: Record<CharacterClass, Record<ArmorSetTier, number>>,
+    cls: CharacterClass,
+  ): Record<ArmorSetTier, THREE.Color> => ({
+    lv1: new THREE.Color(table[cls].lv1),
+    lv10: new THREE.Color(table[cls].lv10),
+    lv20: new THREE.Color(table[cls].lv20),
+    lv30: new THREE.Color(table[cls].lv30),
+    lv40: new THREE.Color(table[cls].lv40),
+    lv50: new THREE.Color(table[cls].lv50),
+    lv75: new THREE.Color(table[cls].lv75),
   });
   return {
     hero: null,
-    sets: { lv1: null, lv10: null, lv20: null, lv30: null, lv40: null, lv50: null },
+    sets: { lv1: null, lv10: null, lv20: null, lv30: null, lv40: null, lv50: null, lv75: null },
     auraBody: null,
     wings: { left: null, right: null },
     swordAura: null,
     bowAura: null,
-    equippedSwords: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    equippedSwords: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [], lv75: [] },
     elfHeroParts: [],
-    elfSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    elfSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [], lv75: [] },
     effAuraParts: [],
     elfWings: { left: null, right: null },
     elfBowAuraParts: [],
-    equippedBows: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    equippedBows: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [], lv75: [] },
     equippedBowSpines: {},
     equippedBowStrings: {},
     mageHeroParts: [],
-    mageSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    mageSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [], lv75: [] },
     mageAuraParts: [],
     mageWings: { left: null, right: null },
     mageOrbAuraParts: [],
-    equippedOrbs: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    equippedOrbs: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [], lv75: [] },
     equippedOrbTips: {},
     assHeroParts: [],
-    assSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    assSets: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [], lv75: [] },
     assAuraParts: [],
     assAuraShadowVfxParts: [],
-    equippedDaggers: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [] },
+    equippedDaggers: { lv1: [], lv10: [], lv20: [], lv30: [], lv40: [], lv50: [], lv75: [] },
     assTransformSwordParts: [],
     assSkillVfxParts: [],
     bowKillSkillParts: [],
     swordAuraSkillParts: [],
     armorAccentColors: {
-      knight: buildAccentRow('knight'),
-      elf: buildAccentRow('elf'),
-      mage: buildAccentRow('mage'),
-      assassin: buildAccentRow('assassin'),
+      knight: buildColorRow(ARMOR_CLASS_TIER_FALLBACK_HEX, 'knight'),
+      elf: buildColorRow(ARMOR_CLASS_TIER_FALLBACK_HEX, 'elf'),
+      mage: buildColorRow(ARMOR_CLASS_TIER_FALLBACK_HEX, 'mage'),
+      assassin: buildColorRow(ARMOR_CLASS_TIER_FALLBACK_HEX, 'assassin'),
+    },
+    armorSecondaryColors: {
+      knight: buildColorRow(ARMOR_CLASS_TIER_SECONDARY_HEX, 'knight'),
+      elf: buildColorRow(ARMOR_CLASS_TIER_SECONDARY_HEX, 'elf'),
+      mage: buildColorRow(ARMOR_CLASS_TIER_SECONDARY_HEX, 'mage'),
+      assassin: buildColorRow(ARMOR_CLASS_TIER_SECONDARY_HEX, 'assassin'),
+    },
+    equippedBowColors: {
+      lv1: new THREE.Color(BOW_TIER_FALLBACK_HEX.lv1),
+      lv10: new THREE.Color(BOW_TIER_FALLBACK_HEX.lv10),
+      lv20: new THREE.Color(BOW_TIER_FALLBACK_HEX.lv20),
+      lv30: new THREE.Color(BOW_TIER_FALLBACK_HEX.lv30),
+      lv40: new THREE.Color(BOW_TIER_FALLBACK_HEX.lv40),
+      lv50: new THREE.Color(BOW_TIER_FALLBACK_HEX.lv50),
+      lv75: new THREE.Color(BOW_TIER_FALLBACK_HEX.lv75),
     },
   };
 }
@@ -5498,16 +6016,96 @@ function extractCharacterUrlIntoCache(
       collectSubMeshTextures(assets.assSkillVfxParts, retainedTextures);
       break;
     }
+    case '/models/knightlv75-v1.glb': {
+      const parts = extractEquippedSwordParts(gltfScene, 'lv50');
+      assets.equippedSwords.lv75 = parts;
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
+    case '/models/elflv75-v1.glb': {
+      const parts = extractEquippedBowParts(gltfScene);
+      assets.equippedBows.lv75 = parts;
+      assets.equippedBowSpines.lv75 = computeEquippedBowSpinePoints(parts) ?? undefined;
+      assets.equippedBowStrings.lv75 = computeEquippedBowStringMeta(parts) ?? undefined;
+      // Fiery phoenix orange-red accent to match the recolored Lv.75 phoenix bow model
+      assets.equippedBowColors.lv75 = new THREE.Color(0xff4500);
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
+    case '/models/magelv75-v1.glb': {
+      const parts = extractEquippedStaffParts(gltfScene, ORB_STAFF_SCALE_BY_TIER.lv75);
+      assets.equippedOrbs.lv75 = parts;
+      assets.equippedOrbTips.lv75 = computeEquippedOrbTipMeta(parts);
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
+    case '/models/asslv75-v1.glb': {
+      const parts = extractEquippedDaggerParts(gltfScene, DAGGER_SCALE_BY_TIER.lv75);
+      assets.equippedDaggers.lv75 = parts;
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
+    case '/models/aknightlv75-v1.glb': {
+      const parts = extractElfBodySubMeshes(gltfScene, 'lv75', false, false);
+      assets.sets.lv75 = parts[0] ?? null;
+      const dual = sampleSubMeshesDualColors(
+        parts,
+        ARMOR_CLASS_TIER_FALLBACK_HEX.knight.lv75,
+        ARMOR_CLASS_TIER_SECONDARY_HEX.knight.lv75,
+      );
+      assets.armorAccentColors.knight.lv75 = dual.primary;
+      assets.armorSecondaryColors.knight.lv75 = dual.secondary;
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
+    case '/models/aelflv75-v1.glb': {
+      const parts = extractElfBodySubMeshes(gltfScene, 'lv75');
+      assets.elfSets.lv75 = parts;
+      const dual = sampleSubMeshesDualColors(
+        parts,
+        ARMOR_CLASS_TIER_FALLBACK_HEX.elf.lv75,
+        ARMOR_CLASS_TIER_SECONDARY_HEX.elf.lv75,
+      );
+      assets.armorAccentColors.elf.lv75 = dual.primary;
+      assets.armorSecondaryColors.elf.lv75 = dual.secondary;
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
+    case '/models/amagelv75-v1.glb': {
+      const parts = extractElfBodySubMeshes(gltfScene, 'lv75', true);
+      assets.mageSets.lv75 = parts;
+      const dual = sampleSubMeshesDualColors(
+        parts,
+        ARMOR_CLASS_TIER_FALLBACK_HEX.mage.lv75,
+        ARMOR_CLASS_TIER_SECONDARY_HEX.mage.lv75,
+      );
+      assets.armorAccentColors.mage.lv75 = dual.primary;
+      assets.armorSecondaryColors.mage.lv75 = dual.secondary;
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
+    case '/models/aasslv75-v1.glb': {
+      const parts = extractElfBodySubMeshes(gltfScene, 'lv75', true, true);
+      assets.assSets.lv75 = parts;
+      // Keep Assassin +15 armor aura vividly crimson-red & obsidian-black instead of sampling steel/blue pixels
+      assets.armorAccentColors.assassin.lv75 = new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX.assassin.lv75);
+      assets.armorSecondaryColors.assassin.lv75 = new THREE.Color(ARMOR_CLASS_TIER_SECONDARY_HEX.assassin.lv75);
+      collectSubMeshTextures(parts, retainedTextures);
+      break;
+    }
     default: {
-      for (const tier of ARMOR_SET_ORDER) {
+      for (const tier of ['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'] as const) {
         const n = TIER_NUM_STR[tier];
         if (url === `/models/setlv${n}-v1.glb`) {
           const sub = extractSingleBodySubMesh(gltfScene, tier, 'armor_tpose');
           assets.sets[tier] = sub;
-          assets.armorAccentColors.knight[tier] = sampleSubMeshesAccentColor(
+          const dual = sampleSubMeshesDualColors(
             [sub],
             ARMOR_CLASS_TIER_FALLBACK_HEX.knight[tier],
+            ARMOR_CLASS_TIER_SECONDARY_HEX.knight[tier],
           );
+          assets.armorAccentColors.knight[tier] = dual.primary;
+          assets.armorSecondaryColors.knight[tier] = dual.secondary;
           collectSubMeshTextures([sub], retainedTextures);
           return { retainedTextures, keepRawScene };
         }
@@ -5523,10 +6121,18 @@ function extractCharacterUrlIntoCache(
         if (url === `/models/elflv${n}-v1.glb`) {
           const parts = extractElfBodySubMeshes(gltfScene, tier);
           assets.elfSets[tier] = parts;
-          assets.armorAccentColors.elf[tier] = sampleSubMeshesAccentColor(
-            parts,
-            ARMOR_CLASS_TIER_FALLBACK_HEX.elf[tier],
-          );
+          if (tier === 'lv40') {
+            assets.armorAccentColors.elf[tier] = new THREE.Color(0x22c55e);
+            assets.armorSecondaryColors.elf[tier] = new THREE.Color(0x86efac);
+          } else {
+            const dual = sampleSubMeshesDualColors(
+              parts,
+              ARMOR_CLASS_TIER_FALLBACK_HEX.elf[tier],
+              ARMOR_CLASS_TIER_SECONDARY_HEX.elf[tier],
+            );
+            assets.armorAccentColors.elf[tier] = dual.primary;
+            assets.armorSecondaryColors.elf[tier] = dual.secondary;
+          }
           collectSubMeshTextures(parts, retainedTextures);
           return { retainedTextures, keepRawScene };
         }
@@ -5535,16 +6141,23 @@ function extractCharacterUrlIntoCache(
           assets.equippedBows[tier] = parts;
           assets.equippedBowSpines[tier] = computeEquippedBowSpinePoints(parts) ?? undefined;
           assets.equippedBowStrings[tier] = computeEquippedBowStringMeta(parts) ?? undefined;
+          assets.equippedBowColors[tier] =
+            tier === 'lv40'
+              ? new THREE.Color(0x22c55e)
+              : sampleSubMeshesAccentColor(parts, BOW_TIER_FALLBACK_HEX[tier]);
           collectSubMeshTextures(parts, retainedTextures);
           return { retainedTextures, keepRawScene };
         }
         if (url === `/models/magelv${n}-v1.glb`) {
           const parts = extractElfBodySubMeshes(gltfScene, tier, true);
           assets.mageSets[tier] = parts;
-          assets.armorAccentColors.mage[tier] = sampleSubMeshesAccentColor(
+          const dual = sampleSubMeshesDualColors(
             parts,
             ARMOR_CLASS_TIER_FALLBACK_HEX.mage[tier],
+            ARMOR_CLASS_TIER_SECONDARY_HEX.mage[tier],
           );
+          assets.armorAccentColors.mage[tier] = dual.primary;
+          assets.armorSecondaryColors.mage[tier] = dual.secondary;
           collectSubMeshTextures(parts, retainedTextures);
           return { retainedTextures, keepRawScene };
         }
@@ -5558,10 +6171,8 @@ function extractCharacterUrlIntoCache(
         if (url === `/models/asslv${n}-v1.glb`) {
           const parts = extractElfBodySubMeshes(gltfScene, tier, true, true);
           assets.assSets[tier] = parts;
-          assets.armorAccentColors.assassin[tier] = sampleSubMeshesAccentColor(
-            parts,
-            ARMOR_CLASS_TIER_FALLBACK_HEX.assassin[tier],
-          );
+          assets.armorAccentColors.assassin[tier] = new THREE.Color(ARMOR_CLASS_TIER_FALLBACK_HEX.assassin[tier]);
+          assets.armorSecondaryColors.assassin[tier] = new THREE.Color(ARMOR_CLASS_TIER_SECONDARY_HEX.assassin[tier]);
           collectSubMeshTextures(parts, retainedTextures);
           return { retainedTextures, keepRawScene };
         }
@@ -5651,8 +6262,12 @@ export function getCharacterUrlsForAppearance(options: {
 
   if (cls === 'knight') {
     push('/models/hero-v2.glb');
-    for (const t of armorTiers) push(`/models/setlv${TIER_NUM_STR[t]}-v1.glb`);
-    for (const t of weaponTiers) push(`/models/sword${TIER_NUM_STR[t]}.glb`);
+    for (const t of armorTiers) {
+      push(t === 'lv75' ? '/models/aknightlv75-v1.glb' : `/models/setlv${TIER_NUM_STR[t]}-v1.glb`);
+    }
+    for (const t of weaponTiers) {
+      push(t === 'lv75' ? '/models/knightlv75-v1.glb' : `/models/sword${TIER_NUM_STR[t]}.glb`);
+    }
     if (options.includeTransform) {
       push('/models/aura-v1.glb');
       push('/models/flyaura-v1.glb');
@@ -5661,8 +6276,12 @@ export function getCharacterUrlsForAppearance(options: {
     }
   } else if (cls === 'elf') {
     push('/models/hero-eff-v1.glb');
-    for (const t of armorTiers) push(`/models/elflv${TIER_NUM_STR[t]}-v1.glb`);
-    for (const t of weaponTiers) push(`/models/bow${TIER_NUM_STR[t]}.glb`);
+    for (const t of armorTiers) {
+      push(t === 'lv75' ? '/models/aelflv75-v1.glb' : `/models/elflv${TIER_NUM_STR[t]}-v1.glb`);
+    }
+    for (const t of weaponTiers) {
+      push(t === 'lv75' ? '/models/elflv75-v1.glb' : `/models/bow${TIER_NUM_STR[t]}.glb`);
+    }
     if (options.includeTransform) {
       push('/models/effaura-v1.glb');
       push('/models/effaurafly-v1.glb');
@@ -5671,16 +6290,24 @@ export function getCharacterUrlsForAppearance(options: {
     }
   } else if (cls === 'mage') {
     push('/models/mage-hero-v1.glb');
-    for (const t of armorTiers) push(`/models/magelv${TIER_NUM_STR[t]}-v1.glb`);
-    for (const t of weaponTiers) push(`/models/orblv${TIER_NUM_STR[t]}.glb`);
+    for (const t of armorTiers) {
+      push(t === 'lv75' ? '/models/amagelv75-v1.glb' : `/models/magelv${TIER_NUM_STR[t]}-v1.glb`);
+    }
+    for (const t of weaponTiers) {
+      push(t === 'lv75' ? '/models/magelv75-v1.glb' : `/models/orblv${TIER_NUM_STR[t]}.glb`);
+    }
     if (options.includeTransform) {
       push('/models/mageaura-v1.glb');
       push('/models/mageorb-v1.glb');
     }
   } else {
     push('/models/ass-hero-v1.glb');
-    for (const t of armorTiers) push(`/models/asslv${TIER_NUM_STR[t]}-v1.glb`);
-    for (const t of weaponTiers) push(`/models/kitlv${TIER_NUM_STR[t]}.glb`);
+    for (const t of armorTiers) {
+      push(t === 'lv75' ? '/models/aasslv75-v1.glb' : `/models/asslv${TIER_NUM_STR[t]}-v1.glb`);
+    }
+    for (const t of weaponTiers) {
+      push(t === 'lv75' ? '/models/asslv75-v1.glb' : `/models/kitlv${TIER_NUM_STR[t]}.glb`);
+    }
     if (options.includeTransform) {
       push('/models/assaura-v1.glb');
       push('/models/asssword-v1.glb');
@@ -5931,6 +6558,96 @@ export function createEquippedBowGlbInstance(tier: ArmorSetTier): {
 
   for (const part of parts) {
     const mat = part.material.clone();
+    if (tier === 'lv75' && mat instanceof THREE.MeshStandardMaterial) {
+      // Rich contrasting Phoenix palette: smoked obsidian damascene, fiery scarlet limbs, and flowing burnished gold filigree
+      mat.color.setHex(0xffffff);
+      mat.emissive.setHex(0x000000);
+      mat.emissiveIntensity = 1.0;
+      mat.metalness = Math.max(mat.metalness, 0.42);
+      mat.roughness = Math.min(mat.roughness, 0.36);
+      mat.customProgramCacheKey = () => 'bow-lv75-phoenix-filigree-v2';
+      mat.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            varying vec3 vBowLocalPos;`,
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            vBowLocalPos = position;`,
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            varying vec3 vBowLocalPos;
+            vec4 computeLv75PhoenixPattern(vec3 p, float luma) {
+              float ay = abs(p.y);
+              float archCurve = p.z * 11.5 - ay * 15.0 + sin(ay * 9.5) * 1.35;
+              float featherStream = abs(sin(archCurve + cos(p.z * 21.0 + p.x * 16.0) * 0.72));
+              float goldVein = smoothstep(0.86, 0.965, featherStream);
+
+              float swirl = sin(ay * 26.0 + sin(p.z * 24.0) * 1.7) * cos(ay * 14.0 - p.z * 18.0 + abs(p.x) * 22.0);
+              float obsidianCut = smoothstep(0.22, -0.34, swirl);
+              float filigreeTrim = smoothstep(0.46, 0.78, swirl);
+
+              float gripZone = smoothstep(0.20, 0.05, ay);
+              float wingZone = smoothstep(0.24, 0.62, ay);
+              float ridgeHint = smoothstep(0.30, 0.78, luma);
+
+              float veinMask = clamp(goldVein * (0.45 + 0.55 * wingZone) + filigreeTrim * 0.58 * ridgeHint, 0.0, 1.0);
+              return vec4(veinMask, obsidianCut, gripZone, ridgeHint);
+            }`,
+          )
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+            float phRawLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+            vec4 phPat = computeLv75PhoenixPattern(vBowLocalPos, phRawLuma);
+            vec3 phObsidian = vec3(0.06, 0.025, 0.035);
+            vec3 phCrimson = vec3(0.76, 0.09, 0.03);
+            vec3 phFlameOrange = vec3(1.0, 0.36, 0.04);
+            vec3 phRoyalGold = vec3(1.0, 0.78, 0.22);
+            vec3 phIvoryGold = vec3(1.0, 0.93, 0.68);
+
+            vec3 bodyBase = mix(phObsidian, phCrimson, smoothstep(0.08, 0.44, phRawLuma));
+            bodyBase = mix(bodyBase, phFlameOrange, smoothstep(0.42, 0.84, phRawLuma));
+            bodyBase = mix(bodyBase, phObsidian * 1.15, phPat.y * 0.58 * (1.0 - phRawLuma * 0.35));
+            float gripRing = smoothstep(0.82, 0.95, abs(sin(abs(vBowLocalPos.y) * 68.0))) * phPat.z;
+            bodyBase = mix(bodyBase, phObsidian * 1.35, phPat.z * 0.72);
+
+            float goldAmount = clamp(phPat.x * 0.88 + gripRing * 0.95 + smoothstep(0.72, 0.96, phRawLuma) * 0.48, 0.0, 1.0);
+            vec3 goldCol = mix(phRoyalGold, phIvoryGold, smoothstep(0.55, 0.95, goldAmount));
+            vec3 phFinal = mix(bodyBase, goldCol, goldAmount);
+            diffuseColor.rgb = mix(diffuseColor.rgb, phFinal, 0.90);`,
+          )
+          .replace(
+            '#include <roughnessmap_fragment>',
+            `#include <roughnessmap_fragment>
+            vec4 phPatR = computeLv75PhoenixPattern(vBowLocalPos, dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)));
+            float phGoldR = clamp(phPatR.x * 0.88 + smoothstep(0.72, 0.96, phPatR.w) * 0.45, 0.0, 1.0);
+            roughnessFactor = mix(0.44, 0.18, phGoldR);`,
+          )
+          .replace(
+            '#include <metalnessmap_fragment>',
+            `#include <metalnessmap_fragment>
+            vec4 phPatM = computeLv75PhoenixPattern(vBowLocalPos, dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)));
+            float phGoldM = clamp(phPatM.x * 0.88 + smoothstep(0.72, 0.96, phPatM.w) * 0.45, 0.0, 1.0);
+            metalnessFactor = mix(0.32, 0.90, phGoldM);`,
+          )
+          .replace(
+            '#include <emissivemap_fragment>',
+            `#include <emissivemap_fragment>
+            vec4 phPatE = computeLv75PhoenixPattern(vBowLocalPos, dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)));
+            float phVeinGlow = clamp(phPatE.x * 0.92 + smoothstep(0.76, 0.98, phPatE.w) * 0.42, 0.0, 1.0);
+            totalEmissiveRadiance += mix(vec3(0.95, 0.24, 0.02), vec3(1.0, 0.72, 0.24), phPatE.x) * phVeinGlow * 0.62;`,
+          );
+      };
+      mat.needsUpdate = true;
+    }
     mats.push(mat);
     const mesh = new THREE.Mesh(part.geometry, mat);
     mesh.castShadow = true;
@@ -5949,6 +6666,12 @@ export function createEquippedBowGlbInstance(tier: ArmorSetTier): {
 
 export function getEquippedBowSpinePoints(tier: ArmorSetTier): THREE.Vector3[] | null {
   return cachedAssets?.equippedBowSpines[tier] ?? null;
+}
+
+export function getEquippedBowColor(tier: ArmorSetTier): THREE.Color {
+  return (
+    cachedAssets?.equippedBowColors[tier] ?? new THREE.Color(BOW_TIER_FALLBACK_HEX[tier])
+  );
 }
 
 export function getEquippedBowStringMeta(tier: ArmorSetTier): EquippedBowStringMeta | null {
@@ -6740,7 +7463,7 @@ export function createSkillGlbGroup(
   return { group, mats };
 }
 
-function getActiveBodyArmorTier(
+export function getActiveBodyArmorTier(
   armorEquipped: boolean,
   equippedGear: EquippedGearMap,
 ): ArmorSetTier | null {
@@ -6779,6 +7502,7 @@ export interface GlbCharacterVisualsHandle {
     time: number,
     characterClass?: CharacterClass,
     outAccentColor?: THREE.Color,
+    outSecondaryColor?: THREE.Color,
   ) => void;
   getActiveGripSockets: (
     armorEquipped: boolean,
@@ -6958,7 +7682,9 @@ export function createGlbCharacterVisuals(
   }
   const trackedArmorMats: ArmorTrackedMat[] = [];
 
-  const cloneArmorUpgradeMaterial = (sub: CachedSubMesh): THREE.MeshStandardMaterial => {
+  const cloneArmorUpgradeMaterial = (
+    sub: CachedSubMesh,
+  ): THREE.MeshStandardMaterial => {
     const m = sub.material.clone();
     const baseMetalness = m.metalness;
     const baseRoughness = m.roughness;
@@ -7029,12 +7755,16 @@ export function createGlbCharacterVisuals(
     return m;
   };
 
-  const makeArmorSkinnedSlot = (sub: CachedSubMesh | null): THREE.SkinnedMesh | null => {
+  const makeArmorSkinnedSlot = (
+    sub: CachedSubMesh | null,
+  ): THREE.SkinnedMesh | null => {
     if (!sub) return null;
     return makeSkinnedSlot(sub, cloneArmorUpgradeMaterial(sub));
   };
 
-  const makeArmorSkinnedSlotGroup = (parts: CachedSubMesh[]): THREE.SkinnedMesh[] => {
+  const makeArmorSkinnedSlotGroup = (
+    parts: CachedSubMesh[],
+  ): THREE.SkinnedMesh[] => {
     const out: THREE.SkinnedMesh[] = [];
     for (const part of parts) {
       const sm = makeSkinnedSlot(part, cloneArmorUpgradeMaterial(part));
@@ -7051,6 +7781,7 @@ export function createGlbCharacterVisuals(
     lv30: makeArmorSkinnedSlot(cachedAssets.sets.lv30),
     lv40: makeArmorSkinnedSlot(cachedAssets.sets.lv40),
     lv50: makeArmorSkinnedSlot(cachedAssets.sets.lv50),
+    lv75: makeArmorSkinnedSlot(cachedAssets.sets.lv75),
   };
 
   const elfHeroMeshes = makeSkinnedSlotGroup(cachedAssets.elfHeroParts);
@@ -7061,6 +7792,7 @@ export function createGlbCharacterVisuals(
     lv30: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv30),
     lv40: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv40),
     lv50: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv50),
+    lv75: makeArmorSkinnedSlotGroup(cachedAssets.elfSets.lv75),
   };
 
   const makeAuraBodyMesh = (): THREE.SkinnedMesh | null => {
@@ -7084,6 +7816,7 @@ export function createGlbCharacterVisuals(
     lv30: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv30),
     lv40: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv40),
     lv50: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv50),
+    lv75: makeArmorSkinnedSlotGroup(cachedAssets.mageSets.lv75),
   };
   const mageAuraMeshes = makeSkinnedSlotGroup(cachedAssets.mageAuraParts, true);
 
@@ -7095,6 +7828,7 @@ export function createGlbCharacterVisuals(
     lv30: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv30),
     lv40: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv40),
     lv50: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv50),
+    lv75: makeArmorSkinnedSlotGroup(cachedAssets.assSets.lv75),
   };
   const assAuraMeshes = makeSkinnedSlotGroup(cachedAssets.assAuraParts, true);
 
@@ -7557,6 +8291,7 @@ export function createGlbCharacterVisuals(
     time: number,
     characterClass: CharacterClass = 'knight',
     outAccentColor?: THREE.Color,
+    outSecondaryColor?: THREE.Color,
   ) => {
     const activeTier = getActiveBodyArmorTier(armorEquipped, equippedGear) ?? 'lv1';
     const accent = cachedAssets?.armorAccentColors[characterClass]?.[activeTier];
@@ -7566,6 +8301,12 @@ export function createGlbCharacterVisuals(
     } else if (outAccentColor) {
       outAccentColor.setHex(ARMOR_CLASS_TIER_FALLBACK_HEX[characterClass][activeTier]);
       armorUpgradeUniforms.uUpgColor.value.copy(outAccentColor);
+    }
+    const secondary = cachedAssets?.armorSecondaryColors[characterClass]?.[activeTier];
+    if (secondary) {
+      outSecondaryColor?.copy(secondary);
+    } else if (outSecondaryColor) {
+      outSecondaryColor.setHex(ARMOR_CLASS_TIER_SECONDARY_HEX[characterClass][activeTier]);
     }
 
     // Never alter transformed mode body/armor visuals or shaders

@@ -5,8 +5,10 @@ import {
   CASH_POTION_DEFS,
   getSetPieceIconPath,
   isCashPotionId,
+  isUtilityScrollId,
   parseGearPieceItemId,
   type SetPieceKey,
+  UTILITY_SCROLL_DEFS,
 } from '../../game/inventory';
 import type { ArmorSetTier } from '../../game/progression';
 import type { CharacterClass } from '../../game/mapData';
@@ -15,6 +17,8 @@ import {
   getBowIconSpec,
   getElfArmorIconSpec,
   getElfPieceIconSpec,
+  getLv75ArmorPieceIconSpec,
+  getLv75WeaponIconSpec,
   getMagePieceIconSpec,
   getOrbIconSpec,
   ProcessedIcon,
@@ -120,6 +124,16 @@ const MAGE_TIER_PALETTE: Record<
     clothDark: '#1a0533',
     trim: '#fef08a',
     shaft: '#4a154b',
+  },
+  lv75: {
+    core: '#fffdf5',
+    mid: '#f5ebd1',
+    outer: '#111116',
+    rune: '#18181b',
+    cloth: '#f5ebd1',
+    clothDark: '#111116',
+    trim: '#18181b',
+    shaft: '#18181b',
   },
 };
 
@@ -378,6 +392,14 @@ const ASSASSIN_TIER_PALETTE: Record<
     trim: '#fbbf24',
     shadow: '#991b1b',
   },
+  lv75: {
+    core: '#fef08a',
+    edge: '#fde047',
+    crimson: '#dc2626',
+    dark: '#450a0a',
+    trim: '#f59e0b',
+    shadow: '#991b1b',
+  },
 };
 
 const AssassinDaggerSvg: React.FC<{ tier: ArmorSetTier; className: string }> = ({ tier, className }) => {
@@ -588,6 +610,51 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
   ({ itemId, equippedSet = 'lv1', characterClass = 'knight', className = 'h-full w-full' }) => {
     const parsedPiece = parseGearPieceItemId(itemId);
     if (parsedPiece) {
+      if (parsedPiece.tier === 'lv75') {
+        if (
+          parsedPiece.piece === 'sword' ||
+          parsedPiece.piece === 'bow' ||
+          parsedPiece.piece === 'orb' ||
+          parsedPiece.piece === 'dagger'
+        ) {
+          return (
+            <ProcessedIcon
+              spec={getLv75WeaponIconSpec(parsedPiece.piece)}
+              alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'อาวุธ Lv.75'}
+              className={className}
+              fallback={
+                <RemoteBagIcon
+                  logicalPath={getSetPieceIconPath('lv50', parsedPiece.piece)}
+                  className={className}
+                />
+              }
+            />
+          );
+        }
+        if (
+          parsedPiece.piece === 'helm' ||
+          parsedPiece.piece === 'armor' ||
+          parsedPiece.piece === 'arms' ||
+          parsedPiece.piece === 'boots'
+        ) {
+          const fallbackNode =
+            characterClass === 'assassin' ? (
+              renderAssassinGearSvg(parsedPiece.piece, 'lv75', className)
+            ) : characterClass === 'mage' ? (
+              renderMageGearSvg(parsedPiece.piece, 'lv75', className)
+            ) : (
+              <RemoteBagIcon logicalPath={getSetPieceIconPath('lv50', parsedPiece.piece)} className={className} />
+            );
+          return (
+            <ProcessedIcon
+              spec={getLv75ArmorPieceIconSpec(characterClass, parsedPiece.piece)}
+              alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'ชุดเกราะ Lv.75'}
+              className={className}
+              fallback={fallbackNode}
+            />
+          );
+        }
+      }
       if (parsedPiece.piece === 'dagger') {
         return (
           <ProcessedIcon
@@ -687,6 +754,21 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
 
     const fullSetTier = itemId.startsWith('set_') ? BAG_ITEM_DEFS[itemId]?.setTier : undefined;
     if (fullSetTier) {
+      if (fullSetTier === 'lv75') {
+        return (
+          <ProcessedIcon
+            spec={getLv75ArmorPieceIconSpec(characterClass, 'armor')}
+            alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'เซ็ต Lv.75'}
+            className={className}
+            fallback={
+              <RemoteBagIcon
+                logicalPath={getSetPieceIconPath('lv50', 'armor')}
+                className={className}
+              />
+            }
+          />
+        );
+      }
       if (characterClass === 'assassin') {
         return (
           <ProcessedIcon
@@ -733,6 +815,41 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
 
     const piece = EQUIP_ICON_PIECE[itemId];
     if (piece) {
+      if (equippedSet === 'lv75') {
+        if (piece === 'sword' || piece === 'bow' || piece === 'orb' || piece === 'dagger') {
+          return (
+            <ProcessedIcon
+              spec={getLv75WeaponIconSpec(piece)}
+              alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'อาวุธ Lv.75'}
+              className={className}
+              fallback={
+                <RemoteBagIcon
+                  logicalPath={getSetPieceIconPath('lv50', piece)}
+                  className={className}
+                />
+              }
+            />
+          );
+        }
+        if (piece === 'helm' || piece === 'armor' || piece === 'arms' || piece === 'boots') {
+          const fallbackNode =
+            characterClass === 'assassin' ? (
+              renderAssassinGearSvg(piece, 'lv75', className)
+            ) : characterClass === 'mage' ? (
+              renderMageGearSvg(piece, 'lv75', className)
+            ) : (
+              <RemoteBagIcon logicalPath={getSetPieceIconPath('lv50', piece)} className={className} />
+            );
+          return (
+            <ProcessedIcon
+              spec={getLv75ArmorPieceIconSpec(characterClass, piece)}
+              alt={BAG_ITEM_DEFS[itemId]?.nameTh ?? 'ชุดเกราะ Lv.75'}
+              className={className}
+              fallback={fallbackNode}
+            />
+          );
+        }
+      }
       if (
         characterClass === 'assassin' &&
         (piece === 'helm' || piece === 'armor' || piece === 'arms' || piece === 'boots' || piece === 'dagger')
@@ -819,6 +936,29 @@ export const BagItemIcon: React.FC<BagItemIconProps> = React.memo(
           alt={def.nameTh}
           draggable={false}
           className={`${className} select-none object-contain`}
+        />
+      );
+    }
+
+    if (isUtilityScrollId(itemId)) {
+      const def = UTILITY_SCROLL_DEFS[itemId];
+      return (
+        <img
+          src={resolveAssetUrl(def.icon)}
+          alt={def.nameTh}
+          draggable={false}
+          className={`${className} select-none rounded-[4px] object-contain`}
+        />
+      );
+    }
+
+    if (itemId === 'sealed_option_scroll') {
+      return (
+        <img
+          src={resolveAssetUrl(UTILITY_SCROLL_DEFS.option_seal_scroll.icon)}
+          alt="ใบกักออฟชั่น (บรรจุแล้ว)"
+          draggable={false}
+          className={`${className} select-none rounded-[4px] object-contain ring-2 ring-fuchsia-400/90 shadow-[0_0_10px_rgba(232,121,249,0.75)]`}
         />
       );
     }

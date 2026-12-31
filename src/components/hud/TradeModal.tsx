@@ -23,9 +23,13 @@ import {
 } from '../../game/inventory';
 import {
   ARMOR_SET_DEFS,
+  type ArmorSetTier,
   formatSpecialOptionTh,
-  getHighestSpecialOptionRarity,
   type GearPieceInstance,
+  type GearPieceSlot,
+  type GearSpecialOption,
+  getGearPieceStatBreakdown,
+  getHighestSpecialOptionRarity,
   SPECIAL_OPTION_RARITY_META,
   type SpecialOptionRarity,
 } from '../../game/progression';
@@ -93,9 +97,31 @@ function getRarityTextClass(rarity: SpecialOptionRarity | null): string {
   }
 }
 
+type TradeItemInspectTarget =
+  | {
+      kind: 'consumable';
+      itemId: BagItemId;
+      title: string;
+      qty: number;
+      sourceLabel: string;
+    }
+  | {
+      kind: 'gear';
+      itemId: BagItemId;
+      title: string;
+      tier: ArmorSetTier;
+      piece: GearPieceSlot;
+      upgradeLevel: number;
+      qty: number;
+      specialOptions?: GearSpecialOption[];
+      sourceLabel: string;
+      tradableNote?: string;
+    };
+
 export const TradeModal: React.FC<TradeModalProps> = React.memo(
   ({ trade, inventory, onUpdateOffer, onConfirm, onCancel }) => {
     const [bagFilter, setBagFilter] = useState<BagFilter>('all');
+    const [inspectedItem, setInspectedItem] = useState<TradeItemInspectTarget | null>(null);
     const [goldText, setGoldText] = useState<string>(() =>
       trade.self.offer.gold > 0 ? String(trade.self.offer.gold) : '',
     );
@@ -340,24 +366,49 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                 {party.offer.consumables.map((c) => {
                   const meta = TRADABLE_CONSUMABLE_MAP.get(c.key);
                   const bagDef = BAG_ITEM_DEFS[c.key as BagItemId];
+                  const itemTitle = meta?.nameTh ?? bagDef?.nameTh ?? c.key;
                   return (
                     <div
                       key={c.key}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-stone-700/80 bg-stone-900/85 px-2 py-1.5"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() =>
+                        setInspectedItem({
+                          kind: 'consumable',
+                          itemId: c.key as BagItemId,
+                          title: itemTitle,
+                          qty: c.qty,
+                          sourceLabel: isSelf ? 'ข้อเสนอของคุณ' : `ข้อเสนอของ ${party.name}`,
+                        })
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setInspectedItem({
+                            kind: 'consumable',
+                            itemId: c.key as BagItemId,
+                            title: itemTitle,
+                            qty: c.qty,
+                            sourceLabel: isSelf ? 'ข้อเสนอของคุณ' : `ข้อเสนอของ ${party.name}`,
+                          });
+                        }
+                      }}
+                      title="คลิกเพื่อดูรายละเอียดไอเทม"
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-stone-700/80 bg-stone-900/85 px-2 py-1.5 transition-colors hover:border-amber-400/65"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <BagItemIcon itemId={c.key as BagItemId} className="h-7 w-7 shrink-0" />
                         <div className="min-w-0">
                           <div className="truncate text-[11px] font-bold text-amber-100">
-                            {meta?.nameTh ?? bagDef?.nameTh ?? c.key}
+                            {itemTitle}
                           </div>
                           <div className="text-[10px] font-extrabold text-emerald-300 tabular-nums">
-                            จำนวน ×{c.qty.toLocaleString()}
+                            จำนวน ×{c.qty.toLocaleString()} <span className="font-normal text-amber-200/60">· แตะดูรายละเอียด</span>
                           </div>
                         </div>
                       </div>
                       {isSelf && (
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
                           {c.qty > 1 && (
                             <button
                               type="button"
@@ -389,10 +440,32 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                     `${PIECE_SLOT_LABEL_TH[g.piece]} ${ARMOR_SET_DEFS[g.tier]?.shortName ?? g.tier}`;
                   const highestRarity = getHighestSpecialOptionRarity(g.specialOptions);
                   const rarityMeta = highestRarity ? SPECIAL_OPTION_RARITY_META[highestRarity] : null;
+                  const openInspect = () =>
+                    setInspectedItem({
+                      kind: 'gear',
+                      itemId: pieceItemId,
+                      title: pieceTitle,
+                      tier: g.tier,
+                      piece: g.piece,
+                      upgradeLevel: g.upgradeLevel,
+                      qty: g.qty,
+                      specialOptions: g.specialOptions,
+                      sourceLabel: isSelf ? 'ข้อเสนอของคุณ' : `ข้อเสนอของ ${party.name}`,
+                    });
                   return (
                     <div
                       key={g.gearUid}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-stone-900/90 px-2 py-1.5"
+                      role="button"
+                      tabIndex={0}
+                      onClick={openInspect}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openInspect();
+                        }
+                      }}
+                      title="คลิกเพื่อดูรายละเอียดค่าพลังและออฟชั่น"
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-stone-900/90 px-2 py-1.5 transition-colors hover:border-amber-300"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <BagItemIcon itemId={pieceItemId} className="h-7 w-7 shrink-0" />
@@ -407,6 +480,7 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                             <span className="text-[10px] font-extrabold text-emerald-300 tabular-nums">
                               ×{g.qty}
                             </span>
+                            <span className="text-[9px] font-semibold text-sky-300/80">[ดูรายละเอียด]</span>
                           </div>
                           {g.specialOptions && g.specialOptions.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1 text-[9.5px]">
@@ -423,7 +497,7 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                         </div>
                       </div>
                       {isSelf && (
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
                           {g.qty > 1 && (
                             <button
                               type="button"
@@ -478,6 +552,109 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                 {renderOfferSide(trade.partner, false)}
                 {renderOfferSide(trade.self, true)}
               </div>
+
+              {/* Clicked Item Detail Inspector */}
+              {inspectedItem && (
+                <div className="rounded-xl border border-sky-400/60 bg-stone-950/95 p-3 shadow-[0_8px_24px_rgba(0,0,0,0.75)]">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <div className="h-12 w-12 shrink-0 rounded-lg border border-amber-400/50 bg-stone-900 p-1">
+                        <BagItemIcon
+                          itemId={inspectedItem.itemId}
+                          equippedSet={inspectedItem.kind === 'gear' ? inspectedItem.tier : undefined}
+                          className="h-full w-full"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-display text-sm font-black text-amber-100">
+                            {inspectedItem.title}
+                          </span>
+                          {inspectedItem.kind === 'gear' && inspectedItem.upgradeLevel > 0 && (
+                            <span className="rounded border border-amber-300/70 bg-amber-950 px-1.5 py-0.5 text-[10px] font-black text-amber-200 tabular-nums">
+                              +{inspectedItem.upgradeLevel}
+                            </span>
+                          )}
+                          <span className="rounded bg-sky-950/80 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                            {inspectedItem.sourceLabel} · ×{inspectedItem.qty.toLocaleString()}
+                          </span>
+                        </div>
+                        {inspectedItem.kind === 'gear' ? (
+                          (() => {
+                            const setDef = ARMOR_SET_DEFS[inspectedItem.tier];
+                            const bd = getGearPieceStatBreakdown(
+                              inspectedItem.tier,
+                              inspectedItem.piece,
+                              inspectedItem.upgradeLevel,
+                            );
+                            return (
+                              <div className="mt-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-bold">
+                                  <span style={{ color: setDef.accentColor }}>{setDef.nameTh}</span>
+                                  <span className="text-amber-200/80">ต้องการ Lv.{setDef.requiredLevel}+</span>
+                                  {inspectedItem.tradableNote && (
+                                    <span className="text-rose-300">{inspectedItem.tradableNote}</span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10.5px] font-semibold tabular-nums text-emerald-300">
+                                  {bd.baseAtkPct > 0 && <span>โจมตีพื้นฐาน +{bd.baseAtkPct}%</span>}
+                                  {bd.totalAtk > 0 && <span>ATK +{bd.totalAtk}</span>}
+                                  {bd.totalHp > 0 && <span>HP +{bd.totalHp}</span>}
+                                  {bd.totalDef > 0 && <span>DEF +{bd.totalDef}</span>}
+                                  {bd.totalCritPct > 0 && <span>CRIT +{bd.totalCritPct}%</span>}
+                                  {bd.totalAccuracy > 0 && <span>แม่นยำ +{bd.totalAccuracy}</span>}
+                                  {bd.totalDodge > 0 && <span>หลบหลีก +{bd.totalDodge}</span>}
+                                </div>
+                                {inspectedItem.specialOptions && inspectedItem.specialOptions.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {inspectedItem.specialOptions.map((opt, idx) => {
+                                      const meta = SPECIAL_OPTION_RARITY_META[opt.rarity];
+                                      return (
+                                        <span
+                                          key={`${opt.stat}_${idx}`}
+                                          className="rounded border px-2 py-0.5 text-[10px] font-extrabold"
+                                          style={{
+                                            color: meta.colorHex,
+                                            borderColor: `${meta.colorHex}66`,
+                                            backgroundColor: meta.badgeBg,
+                                          }}
+                                        >
+                                          [{meta.labelTh}] {formatSpecialOptionTh(opt)}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                ) : (
+                                  <div className="text-[10px] text-amber-200/60">
+                                    ไม่มีออฟชั่นพิเศษ (ไขพลังได้เมื่อ +13 ขึ้นไป)
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          <div className="mt-1 space-y-1 text-[10.5px] text-amber-100/85">
+                            <div>{BAG_ITEM_DEFS[inspectedItem.itemId]?.shortEffect ?? 'ไอเทมสำหรับแลกเปลี่ยน'}</div>
+                            {BAG_ITEM_DEFS[inspectedItem.itemId]?.sellGold ? (
+                              <div className="text-amber-300/85">
+                                ราคาขายร้านค้า: {BAG_ITEM_DEFS[inspectedItem.itemId].sellGold?.toLocaleString()} ทอง/ชิ้น
+                              </div>
+                            ) : null}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setInspectedItem(null)}
+                      aria-label="ปิดรายละเอียดไอเทม"
+                      className="rounded border border-stone-700 bg-stone-900 p-1 text-amber-200 hover:border-amber-400"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Dual-Confirm Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-stone-950/92 px-3 py-2">
@@ -579,7 +756,30 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                       return (
                         <div
                           key={meta.key}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-stone-700/80 bg-stone-900/85 px-2.5 py-1.5"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            setInspectedItem({
+                              kind: 'consumable',
+                              itemId: meta.key as BagItemId,
+                              title: meta.nameTh,
+                              qty: owned,
+                              sourceLabel: 'กระเป๋าของคุณ',
+                            })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setInspectedItem({
+                                kind: 'consumable',
+                                itemId: meta.key as BagItemId,
+                                title: meta.nameTh,
+                                qty: owned,
+                                sourceLabel: 'กระเป๋าของคุณ',
+                              });
+                            }
+                          }}
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-stone-700/80 bg-stone-900/85 px-2.5 py-1.5 transition-colors hover:border-amber-400/65"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <BagItemIcon itemId={meta.key as BagItemId} className="h-7 w-7 shrink-0" />
@@ -592,7 +792,7 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                               </div>
                             </div>
                           </div>
-                          <div className="flex shrink-0 items-center gap-1">
+                          <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
                               disabled={!canAdd}
@@ -638,10 +838,31 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                         `${PIECE_SLOT_LABEL_TH[item.piece]} ${ARMOR_SET_DEFS[item.tier]?.shortName ?? item.tier}`;
                       const highestRarity = getHighestSpecialOptionRarity(item.specialOptions);
                       const rarityMeta = highestRarity ? SPECIAL_OPTION_RARITY_META[highestRarity] : null;
+                      const inspectGear = () =>
+                        setInspectedItem({
+                          kind: 'gear',
+                          itemId: pieceItemId,
+                          title: pieceTitle,
+                          tier: item.tier,
+                          piece: item.piece,
+                          upgradeLevel: item.upgradeLevel,
+                          qty: item.count,
+                          specialOptions: item.specialOptions,
+                          sourceLabel: 'กระเป๋าของคุณ',
+                        });
                       return (
                         <div
                           key={item.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-stone-900/90 px-2.5 py-1.5"
+                          role="button"
+                          tabIndex={0}
+                          onClick={inspectGear}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              inspectGear();
+                            }
+                          }}
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-stone-900/90 px-2.5 py-1.5 transition-colors hover:border-amber-300"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <BagItemIcon itemId={pieceItemId} className="h-7 w-7 shrink-0" />
@@ -676,7 +897,10 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                           <button
                             type="button"
                             disabled={!canAdd}
-                            onClick={() => handleAddGear(item.id, 1, tradableMax)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleAddGear(item.id, 1, tradableMax);
+                            }}
                             className={`inline-flex h-8 shrink-0 items-center gap-0.5 rounded border px-2.5 text-[10.5px] font-extrabold ${
                               canAdd
                                 ? 'border-emerald-400/70 bg-emerald-950/80 text-emerald-100 hover:bg-emerald-900'
@@ -697,10 +921,32 @@ export const TradeModal: React.FC<TradeModalProps> = React.memo(
                       const pieceTitle =
                         SET_PIECE_NAMES_TH[item.tier]?.[item.piece] ??
                         `${PIECE_SLOT_LABEL_TH[item.piece]} ${ARMOR_SET_DEFS[item.tier]?.shortName ?? item.tier}`;
+                      const inspectBound = () =>
+                        setInspectedItem({
+                          kind: 'gear',
+                          itemId: pieceItemId,
+                          title: pieceTitle,
+                          tier: item.tier,
+                          piece: item.piece,
+                          upgradeLevel: item.upgradeLevel,
+                          qty: item.count,
+                          specialOptions: item.specialOptions,
+                          sourceLabel: 'กระเป๋าของคุณ',
+                          tradableNote: reason,
+                        });
                       return (
                         <div
                           key={item.id}
-                          className="flex items-center justify-between gap-2 rounded-lg border border-stone-800 bg-stone-950/75 px-2.5 py-1.5 opacity-65"
+                          role="button"
+                          tabIndex={0}
+                          onClick={inspectBound}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              inspectBound();
+                            }
+                          }}
+                          className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-stone-800 bg-stone-950/75 px-2.5 py-1.5 opacity-75 transition-opacity hover:opacity-100"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <BagItemIcon itemId={pieceItemId} className="h-7 w-7 shrink-0 grayscale-[40%]" />

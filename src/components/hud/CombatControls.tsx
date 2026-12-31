@@ -31,6 +31,7 @@ type HotbarSlotDrag = {
 
 interface CombatControlsProps {
   chatSlot?: React.ReactNode;
+  isDesktop?: boolean;
   characterClass?: CharacterClass;
   learnedSkills?: string[];
   skillHotbars?: SkillHotbarsConfig;
@@ -108,6 +109,7 @@ interface CombatControlsProps {
 
 export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
   chatSlot,
+  isDesktop = false,
   characterClass = 'knight',
   learnedSkills = ['knight_ds_1'],
   skillHotbars,
@@ -243,9 +245,9 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
 
   return (
     <div className="pointer-events-none flex min-w-0 flex-1 items-end justify-end gap-[calc(6*var(--hud-u))]">
-      {/* Screen-Centered Chat Stack + Tight Compact Ornate Skill Hotbar (locked bottom-center on all devices) */}
-      <div className="pointer-events-none fixed bottom-[max(calc(7*var(--hud-u)),env(safe-area-inset-bottom))] left-1/2 z-20 flex w-fit max-w-[98vw] -translate-x-1/2 flex-col items-center gap-[calc(4*var(--hud-u))]">
-        {chatSlot && <div className="flex w-full justify-center">{chatSlot}</div>}
+      {/* Screen-Centered Chat Stack (mobile) + Compact PC Quick Action Row + Ornate Skill Hotbar */}
+      <div className="pointer-events-none fixed bottom-[max(calc(7*var(--hud-u)),env(safe-area-inset-bottom))] left-1/2 z-20 flex w-fit max-w-[98vw] -translate-x-1/2 flex-col items-center gap-[calc(5*var(--hud-u))]">
+        {!isDesktop && chatSlot && <div className="flex w-full justify-center">{chatSlot}</div>}
 
         {/* Tightly Fitted, Center-Aligned Ornate Skill Hotbar with 4458 Frame */}
         <div
@@ -587,13 +589,15 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
               title={editMode ? 'เสร็จสิ้นการตั้งค่าช่องลัด' : 'ตั้งค่า/เปลี่ยนสกิลและไอเทมในแถบ'}
               aria-label={editMode ? 'เสร็จสิ้นการตั้งค่าช่องลัด' : 'ตั้งค่าแถบช่องลัด'}
               aria-pressed={editMode}
-              className={`tactile-hud-btn absolute -left-[calc(13*var(--hud-u))] top-1/2 z-20 flex h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] -translate-y-1/2 items-center justify-center rounded-full border shadow-md ${
+              className={`tactile-hud-btn absolute -left-[calc(14*var(--hud-u))] top-1/2 z-20 flex h-[calc(19*var(--hud-u))] w-[calc(19*var(--hud-u))] -translate-y-1/2 items-center justify-center rounded-full border shadow-md transition ${
                 editMode
-                  ? 'border-amber-200 bg-amber-600 text-stone-950 shadow-[0_0_10px_rgba(251,191,36,0.9)]'
-                  : 'border-[#cfa15a]/85 bg-stone-950/90 text-amber-200 hover:brightness-125'
+                  ? 'border-amber-200 bg-amber-400 text-stone-950 shadow-[0_0_12px_rgba(251,191,36,0.95)]'
+                  : isDesktop
+                    ? 'border-amber-200/90 bg-gradient-to-b from-amber-400 via-orange-500 to-amber-700 text-stone-950 shadow-[0_2px_10px_rgba(245,158,11,0.55)] hover:brightness-115'
+                    : 'border-[#cfa15a]/85 bg-stone-950/90 text-amber-200 hover:brightness-125'
               }`}
             >
-              <Settings2 className="h-[calc(9.5*var(--hud-u))] w-[calc(9.5*var(--hud-u))]" aria-hidden="true" />
+              <Settings2 className="h-[calc(10*var(--hud-u))] w-[calc(10*var(--hud-u))]" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -615,7 +619,8 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
         />
       )}
 
-      {/* Right Wing: Left Col (AUTO above side-by-side Potions), Middle Col (Jump above Slide), Right Col (Transform above Attack) */}
+      {/* Mobile Right Wing: Left Col (AUTO above side-by-side Potions), Middle Col (Jump above Slide), Right Col (Transform above Attack) */}
+      {!isDesktop ? (
       <div className="relative flex shrink-0 items-end gap-[calc(6*var(--hud-u))] pb-[calc(2*var(--hud-u))]">
         {/* Left Column: COMBO above AUTO above side-by-side Potions [G][H] */}
         <div className="flex shrink-0 flex-col items-center justify-between gap-[calc(6*var(--hud-u))] pb-[calc(2*var(--hud-u))]">
@@ -1336,6 +1341,341 @@ export const CombatControls: React.FC<CombatControlsProps> = React.memo(({
           </div>
         </div>
       </div>
+      ) : (
+        /* PC Desktop Bottom-Right 2x4 Ornate Rounded-Square Action Grid */
+        <div
+          className="pointer-events-auto grid shrink-0 grid-cols-4 gap-x-[calc(4.5*var(--hud-u))] gap-y-[calc(4.5*var(--hud-u))] pb-[calc(1*var(--hud-u))]"
+          aria-label="ปุ่มควบคุมพีซี"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {/* Row 1, Col 1: [G] Elixir */}
+          {onUseDivineElixir ? (
+            <button
+              type="button"
+              disabled={!pvpActive && !canDrinkElixir}
+              onClick={() => onUseDivineElixir()}
+              title={`ฟื้นฟูเซราฟิมสวรรค์ [G] · คงเหลือ ${divineElixirs}`}
+              aria-label="ฟื้นฟูเซราฟิมสวรรค์ [G]"
+              className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#2b1e13]/95 via-[#17100a]/95 to-[#0d0805]/95 shadow-[0_4px_12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,228,166,0.22)] transition ${
+                pvpActive
+                  ? 'cursor-not-allowed border-rose-500/70 opacity-55 grayscale'
+                  : elixirHotActive
+                    ? 'border-sky-300 shadow-[0_0_14px_rgba(56,189,248,0.8)]'
+                    : canDrinkElixir
+                      ? 'border-[#cfa15a]/90 hover:border-amber-300 hover:brightness-115'
+                      : 'cursor-not-allowed border-[#7a5d34]/65 opacity-70'
+              }`}
+            >
+              <img
+                src={resolveAssetUrl(DIVINE_ELIXIR_ICON_URL)}
+                alt=""
+                draggable={false}
+                className={`mb-[calc(4*var(--hud-u))] h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] object-contain ${elixirCdActive || pvpActive ? 'brightness-45 saturate-50' : ''}`}
+              />
+              {pvpActive ? (
+                <Ban className="absolute h-[calc(12*var(--hud-u))] w-[calc(12*var(--hud-u))] text-rose-400" aria-hidden="true" />
+              ) : elixirCdActive ? (
+                <>
+                  <span aria-hidden="true" className="absolute inset-0 origin-bottom bg-black/68" style={{ transform: `scaleY(${elixirCdRatio})` }} />
+                  <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[calc(9.5*var(--hud-u))] font-extrabold tabular-nums text-sky-100">
+                    {divineElixirCooldown.toFixed(1)}
+                  </span>
+                </>
+              ) : null}
+              <span className="font-display absolute right-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-sky-300/80 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(6.2*var(--hud-u))] font-black leading-tight text-sky-200">
+                G
+              </span>
+              {autoDivineElixirEnabled && (
+                <span className="font-display absolute left-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-sky-300/80 bg-sky-950/95 px-[calc(1.8*var(--hud-u))] text-[calc(5.6*var(--hud-u))] font-black leading-tight text-sky-200">
+                  A
+                </span>
+              )}
+              <span className="font-display pointer-events-none absolute inset-x-0 bottom-[calc(1.2*var(--hud-u))] text-center text-[calc(6.8*var(--hud-u))] font-black leading-none tabular-nums text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+                {divineElixirs}
+              </span>
+            </button>
+          ) : (
+            <div className="h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))]" />
+          )}
+
+          {/* Row 1, Col 2: [Z] Auto Hunt */}
+          <button
+            type="button"
+            onClick={() => onToggleAutoHunt?.()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onOpenAutoSettings?.();
+            }}
+            title="คลิก: เปิด/ปิดออโต้ [Z] · คลิกขวา: ตั้งค่าระยะและสกิล"
+            aria-label="ออโต้ [Z]"
+            aria-pressed={autoHuntEnabled}
+            className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#2b1e13]/95 via-[#17100a]/95 to-[#0d0805]/95 shadow-[0_4px_12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,228,166,0.22)] transition ${
+              autoHuntEnabled
+                ? 'border-amber-300 shadow-[0_0_14px_rgba(251,191,36,0.92)] brightness-115'
+                : 'border-[#cfa15a]/90 hover:border-amber-300 hover:brightness-115'
+            }`}
+          >
+            <img
+              src="/ui/hud_4390/btn_auto.png"
+              alt=""
+              draggable={false}
+              className="mb-[calc(4*var(--hud-u))] h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] object-contain"
+            />
+            <span className="font-display absolute right-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(6.2*var(--hud-u))] font-black leading-tight text-amber-200">
+              Z
+            </span>
+            <span className="pointer-events-none absolute inset-x-0 bottom-[calc(1.4*var(--hud-u))] text-center text-[calc(6.4*var(--hud-u))] font-extrabold leading-none text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+              ออโต้
+            </span>
+          </button>
+
+          {/* Row 1, Col 3: [R] Transform */}
+          <button
+            type="button"
+            onClick={() => onToggleTransform()}
+            title={!transformUnlocked && !isTransformed ? 'ล็อค (ทำเควส Lv.30)' : isTransformed ? `คืนร่าง [R] · ${formatCountdown(Math.ceil(transformRemainingSec))}` : `แปลงร่าง [R] · ใบคัมภีร์ ${transformScrolls}`}
+            aria-label="แปลงร่าง [R]"
+            aria-pressed={isTransformed}
+            className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#2b1e13]/95 via-[#17100a]/95 to-[#0d0805]/95 shadow-[0_4px_12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,228,166,0.22)] transition ${
+              isDivine
+                ? isAssassin
+                  ? 'border-rose-300 shadow-[0_0_14px_rgba(244,63,94,0.88)]'
+                  : 'border-sky-300 shadow-[0_0_14px_rgba(56,189,248,0.88)]'
+                : canActivateTransform
+                  ? 'border-[#cfa15a]/90 hover:border-amber-300 hover:brightness-115'
+                  : 'border-[#7a5d34]/65 opacity-68 grayscale-[45%]'
+            }`}
+          >
+            <img
+              src="/ui/hud_4390/btn_transform.png"
+              alt=""
+              draggable={false}
+              className={`mb-[calc(4*var(--hud-u))] h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] object-contain ${transformCdActive ? 'brightness-45 saturate-50' : ''}`}
+            />
+            {transformCdActive && (
+              <>
+                <span aria-hidden="true" className="absolute inset-0 origin-bottom bg-black/68" style={{ transform: `scaleY(${transformCdRatio})` }} />
+                <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[calc(9.5*var(--hud-u))] font-extrabold tabular-nums text-amber-100">
+                  {Math.ceil(transformCooldownSec)}s
+                </span>
+              </>
+            )}
+            {!transformUnlocked && !isTransformed && (
+              <Lock className="absolute h-[calc(10*var(--hud-u))] w-[calc(10*var(--hud-u))] text-amber-300 drop-shadow" aria-hidden="true" />
+            )}
+            <span className="font-display absolute right-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(6.2*var(--hud-u))] font-black leading-tight text-amber-200">
+              R
+            </span>
+            <span className="pointer-events-none absolute inset-x-0 bottom-[calc(1.4*var(--hud-u))] text-center text-[calc(6.4*var(--hud-u))] font-extrabold leading-none text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+              {isTransformed ? 'คืนร่าง' : 'แปลงร่าง'}
+            </span>
+          </button>
+
+          {/* Row 1, Col 4: [Q] Combo */}
+          {onToggleCombo ? (
+            <button
+              type="button"
+              onClick={() => onToggleCombo()}
+              title={comboActive ? `คอมโบทำงานอยู่ (${comboCount}) [Q]` : comboCooldownSec > 0.05 ? `คูลดาวน์คอมโบ ${Math.ceil(comboCooldownSec)}s` : 'เปิดโหมดคอมโบ [Q]'}
+              aria-label="คอมโบ [Q]"
+              aria-pressed={comboActive}
+              className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#331a12]/95 via-[#1c0e0a]/95 to-[#100705]/95 shadow-[0_4px_12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,228,166,0.22)] transition ${
+                comboActive
+                  ? 'border-amber-300 shadow-[0_0_14px_rgba(251,191,36,0.92)] brightness-115'
+                  : comboCooldownSec > 0.05
+                    ? 'border-[#7a5d34]/65 opacity-68 grayscale'
+                    : 'border-[#d89b52]/90 hover:border-amber-300 hover:brightness-115'
+              }`}
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 100 100"
+                className="mb-[calc(4*var(--hud-u))] h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] select-none"
+              >
+                <defs>
+                  <linearGradient id="pcComboGold" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stopColor="#fef9c3" />
+                    <stop offset="45%" stopColor="#fbbf24" />
+                    <stop offset="100%" stopColor="#ea580c" />
+                  </linearGradient>
+                </defs>
+                <circle cx="50" cy="48" r="37" fill="#2c0b0e" stroke="#f59e0b" strokeWidth="4" />
+                <g transform="rotate(-42 50 48)">
+                  <path d="M47 16 L50 8 L53 16 L53 58 L47 58 Z" fill="url(#pcComboGold)" stroke="#451a03" strokeWidth="1.2" />
+                  <rect x="40" y="57" width="20" height="5" rx="2" fill="#fde68a" stroke="#451a03" strokeWidth="1" />
+                </g>
+                <g transform="rotate(42 50 48)">
+                  <path d="M47 16 L50 8 L53 16 L53 58 L47 58 Z" fill="url(#pcComboGold)" stroke="#451a03" strokeWidth="1.2" />
+                  <rect x="40" y="57" width="20" height="5" rx="2" fill="#fde68a" stroke="#451a03" strokeWidth="1" />
+                </g>
+                <path d="M50 37 L53 45 L61 48 L53 51 L50 59 L47 51 L39 48 L47 45 Z" fill="#fef9c3" />
+              </svg>
+              {!comboActive && comboCooldownSec > 0.05 && (
+                <span className="font-display absolute inset-0 z-10 flex items-center justify-center bg-black/68 text-[calc(9.5*var(--hud-u))] font-extrabold tabular-nums text-amber-100">
+                  {Math.ceil(comboCooldownSec)}s
+                </span>
+              )}
+              {comboActive && comboCount > 0 && (
+                <span className="font-display absolute left-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-amber-300 bg-rose-950/95 px-[calc(2*var(--hud-u))] text-[calc(6*var(--hud-u))] font-black leading-tight tabular-nums text-amber-200">
+                  {comboCount}
+                </span>
+              )}
+              <span className="font-display absolute right-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(6.2*var(--hud-u))] font-black leading-tight text-amber-200">
+                Q
+              </span>
+              <span className="pointer-events-none absolute inset-x-0 bottom-[calc(1.4*var(--hud-u))] text-center text-[calc(6.4*var(--hud-u))] font-extrabold leading-none text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+                คอมโบ
+              </span>
+            </button>
+          ) : (
+            <div className="h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))]" />
+          )}
+
+          {/* Row 2, Col 1: [H] HP Potion */}
+          {onUseHpPotion ? (
+            <button
+              type="button"
+              disabled={!pvpActive && !canDrinkHpPotion}
+              onClick={() => onUseHpPotion()}
+              title={`ยาฟื้นพลัง HP [H] · คงเหลือ ${hpPotions}`}
+              aria-label="ยาฟื้นพลัง HP [H]"
+              className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#2b1e13]/95 via-[#17100a]/95 to-[#0d0805]/95 shadow-[0_4px_12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,228,166,0.22)] transition ${
+                pvpActive
+                  ? 'cursor-not-allowed border-rose-500/70 opacity-55 grayscale'
+                  : hpHotActive
+                    ? 'border-emerald-300 shadow-[0_0_14px_rgba(74,222,128,0.8)]'
+                    : canDrinkHpPotion
+                      ? 'border-[#cfa15a]/90 hover:border-amber-300 hover:brightness-115'
+                      : 'cursor-not-allowed border-[#7a5d34]/65 opacity-70'
+              }`}
+            >
+              <img
+                src={resolveAssetUrl('/ui/btn-potion.webp')}
+                alt=""
+                draggable={false}
+                className={`mb-[calc(4*var(--hud-u))] h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] object-contain ${hpCdActive || pvpActive ? 'brightness-45 saturate-50' : ''}`}
+              />
+              {pvpActive ? (
+                <Ban className="absolute h-[calc(12*var(--hud-u))] w-[calc(12*var(--hud-u))] text-rose-400" aria-hidden="true" />
+              ) : hpCdActive ? (
+                <>
+                  <span aria-hidden="true" className="absolute inset-0 origin-bottom bg-black/68" style={{ transform: `scaleY(${hpCdRatio})` }} />
+                  <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[calc(9.5*var(--hud-u))] font-extrabold tabular-nums text-emerald-100">
+                    {hpPotionCooldown.toFixed(1)}
+                  </span>
+                </>
+              ) : null}
+              <span className="font-display absolute right-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-emerald-300/80 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(6.2*var(--hud-u))] font-black leading-tight text-emerald-200">
+                H
+              </span>
+              {autoHpPotionEnabled && (
+                <span className="font-display absolute left-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-emerald-300/80 bg-emerald-950/95 px-[calc(1.8*var(--hud-u))] text-[calc(5.6*var(--hud-u))] font-black leading-tight text-emerald-200">
+                  A
+                </span>
+              )}
+              <span className="font-display pointer-events-none absolute inset-x-0 bottom-[calc(1.2*var(--hud-u))] text-center text-[calc(6.8*var(--hud-u))] font-black leading-none tabular-nums text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+                {hpPotions}
+              </span>
+            </button>
+          ) : (
+            <div className="h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))]" />
+          )}
+
+          {/* Row 2, Col 2: [C] Slide */}
+          <button
+            type="button"
+            onClick={() => onSlide()}
+            title="สไลด์ / หลบ [C / Shift]"
+            aria-label="สไลด์ [C]"
+            className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#2b1e13]/95 via-[#17100a]/95 to-[#0d0805]/95 shadow-[0_4px_12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,228,166,0.22)] transition ${
+              isSliding
+                ? 'border-emerald-300 shadow-[0_0_14px_rgba(52,211,153,0.85)]'
+                : slideCooldownSec > 0.05
+                  ? 'border-[#7a5d34]/65 opacity-68 grayscale'
+                  : 'border-[#cfa15a]/90 hover:border-amber-300 hover:brightness-115'
+            }`}
+          >
+            <img
+              src="/ui/hud_4390/btn_slide.png"
+              alt=""
+              draggable={false}
+              className={`mb-[calc(4*var(--hud-u))] h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] object-contain ${!isSliding && slideCooldownSec > 0.05 ? 'brightness-45 saturate-50' : ''}`}
+            />
+            {!isSliding && slideCooldownSec > 0.05 && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 origin-bottom bg-black/68"
+                  style={{ transform: `scaleY(${Math.min(1, Math.max(0, slideCooldownSec / Math.max(0.1, slideMaxCooldownSec)))})` }}
+                />
+                <span className="font-display absolute inset-0 z-10 flex items-center justify-center text-[calc(9.5*var(--hud-u))] font-extrabold tabular-nums text-amber-100">
+                  {slideCooldownSec.toFixed(1)}
+                </span>
+              </>
+            )}
+            <span className="font-display absolute right-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(6.2*var(--hud-u))] font-black leading-tight text-amber-200">
+              C
+            </span>
+            <span className="pointer-events-none absolute inset-x-0 bottom-[calc(1.4*var(--hud-u))] text-center text-[calc(6.4*var(--hud-u))] font-extrabold leading-none text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+              สไลด์
+            </span>
+          </button>
+
+          {/* Row 2, Col 3: [Space] Jump */}
+          <button
+            type="button"
+            onClick={() => onJump()}
+            title="กระโดด [Space]"
+            aria-label="กระโดด [Space]"
+            className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#2b1e13]/95 via-[#17100a]/95 to-[#0d0805]/95 shadow-[0_4px_12px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,228,166,0.22)] transition ${
+              isAirborne || isPlunging
+                ? 'border-sky-300 shadow-[0_0_14px_rgba(103,232,249,0.88)]'
+                : 'border-[#cfa15a]/90 hover:border-amber-300 hover:brightness-115'
+            }`}
+          >
+            <img
+              src="/ui/hud_4390/btn_jump.png"
+              alt=""
+              draggable={false}
+              className="mb-[calc(4*var(--hud-u))] h-[calc(18*var(--hud-u))] w-[calc(18*var(--hud-u))] object-contain"
+            />
+            <span className="pointer-events-none absolute inset-x-0 bottom-[calc(1.4*var(--hud-u))] text-center text-[calc(6.4*var(--hud-u))] font-extrabold leading-none text-amber-100 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+              กระโดด
+            </span>
+          </button>
+
+          {/* Row 2, Col 4: [F] Attack */}
+          <button
+            type="button"
+            onClick={() => onPunch()}
+            title="โจมตี [F / J]"
+            aria-label="โจมตี [F]"
+            className={`tactile-hud-btn relative flex h-[calc(28*var(--hud-u))] w-[calc(28*var(--hud-u))] flex-col items-center justify-center overflow-hidden rounded-[calc(6*var(--hud-u))] border-[1.5px] bg-gradient-to-b from-[#4c1c12]/95 via-[#2c0e09]/95 to-[#150604]/95 shadow-[0_4px_14px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(254,215,170,0.3)] transition ${
+              autoAttackActive
+                ? 'border-amber-300 shadow-[0_0_15px_rgba(251,191,36,0.92)] brightness-115'
+                : 'border-[#e09f52]/95 hover:border-amber-200 hover:brightness-115'
+            }`}
+          >
+            <img
+              src="/ui/hud_4390/btn_attack.png"
+              alt=""
+              draggable={false}
+              className="mb-[calc(4*var(--hud-u))] h-[calc(19*var(--hud-u))] w-[calc(19*var(--hud-u))] object-contain"
+            />
+            {autoAttackActive && (
+              <span className="font-display absolute left-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-amber-300/90 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(5.2*var(--hud-u))] font-black leading-tight text-amber-200">
+                AUTO
+              </span>
+            )}
+            <span className="font-display absolute right-[calc(1.8*var(--hud-u))] top-[calc(1.5*var(--hud-u))] rounded border border-amber-300/80 bg-stone-950/90 px-[calc(2*var(--hud-u))] text-[calc(6.2*var(--hud-u))] font-black leading-tight text-amber-200">
+              F
+            </span>
+            <span className="pointer-events-none absolute inset-x-0 bottom-[calc(1.4*var(--hud-u))] text-center text-[calc(6.6*var(--hud-u))] font-black leading-none text-amber-50 drop-shadow-[0_1px_2px_rgba(0,0,0,1)]">
+              โจมตี
+            </span>
+          </button>
+        </div>
+      )}
     </div>
   );
 });

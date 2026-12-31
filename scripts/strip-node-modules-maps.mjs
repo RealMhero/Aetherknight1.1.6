@@ -73,6 +73,7 @@ function walk(dir) {
         lower.endsWith('.md') ||
         lower.endsWith('.flow') ||
         lower.endsWith('.tsbuildinfo') ||
+        lower === 'tsdoc-metadata.json' ||
         lower.startsWith('changelog') ||
         lower.startsWith('readme')
       ) {
@@ -106,6 +107,7 @@ if (fs.existsSync(nmDir)) {
     'ai',
     'analytics',
     'analytics-compat',
+    'analytics-types',
     'app-check',
     'app-check-compat',
     'app-compat',
@@ -126,6 +128,7 @@ if (fs.existsSync(nmDir)) {
     'remote-config-compat',
     'storage',
     'storage-compat',
+    'storage-types',
   ];
   for (const pkg of unusedFirebaseProducts) {
     safePruneDirs.push(path.join(nmDir, '@firebase', pkg));
@@ -147,6 +150,8 @@ if (fs.existsSync(nmDir)) {
     path.join(nmDir, '@firebase', 'auth', 'dist', 'browser-cjs'),
     path.join(nmDir, '@firebase', 'auth', 'dist', 'src'),
     path.join(nmDir, '@firebase', 'auth', 'dist', 'test'),
+    path.join(nmDir, '@firebase', 'auth', 'dist', 'esm', 'src'),
+    path.join(nmDir, '@firebase', 'auth', 'dist', 'esm', 'test'),
     path.join(nmDir, '@firebase', 'database', 'dist', 'node-esm'),
     path.join(nmDir, '@firebase', 'database', 'dist', 'src'),
     path.join(nmDir, 'lucide-react', 'dist', 'cjs'),
@@ -159,6 +164,11 @@ if (fs.existsSync(nmDir)) {
   for (const d of safePruneDirs) {
     removeDirRecursive(d);
   }
+
+  // Prune unused WebWorker typings inside TS native preview (tsconfig targets ES2022 + DOM only)
+  removeMatchingFiles(path.join(nmDir, '@typescript', 'typescript-linux-x64', 'lib'), (name) =>
+    /^lib\.webworker(\..*)?\.d\.ts$/i.test(name),
+  );
 
   // 4. Prune unused standalone firebase-*.js bundles in node_modules/firebase root
   removeMatchingFiles(path.join(nmDir, 'firebase'), (name) =>
@@ -225,6 +235,101 @@ if (fs.existsSync(nmDir)) {
     path.join(nmDir, 'lucide-react', 'dist', 'lucide-react.suffixed.d.ts'),
   ]) {
     removeFile(f);
+  }
+
+  // 8. Prune unused TypeScript localized diagnostics and server/watcher bundles (keep tsc.js + lib.*.d.ts)
+  const tsLibDir = path.join(nmDir, 'typescript', 'lib');
+  if (fs.existsSync(tsLibDir)) {
+    for (const locale of ['cs', 'de', 'es', 'fr', 'it', 'ja', 'ko', 'pl', 'pt-br', 'ru', 'tr', 'zh-cn', 'zh-tw']) {
+      removeDirRecursive(path.join(tsLibDir, locale));
+    }
+    removeMatchingFiles(tsLibDir, (name) =>
+      /^(tsserver|tsserverlibrary|typingsInstaller|watchGuard|cancellationToken)/i.test(name) ||
+      /^lib\.webworker(\..*)?\.d\.ts$/i.test(name),
+    );
+  }
+
+  // 9. In production / Publish builds (outside the live AI Studio dev sandbox),
+  // vite build and build-server.mjs have already completed, so prune all devDependencies
+  // leaving only the runtime dependency closure of package.json "dependencies" (~1.8 MB).
+  const isDevSandbox =
+    fs.existsSync('/app/control-plane-api/control-plane-api') ||
+    Boolean(process.env.CONTROL_PLANE_PORT);
+  const shouldPruneDevDeps =
+    process.env.PRUNE_DEV_DEPS === '1' ||
+    (process.argv.includes('--prune-dev') &&
+      !isDevSandbox &&
+      fs.existsSync(path.resolve(process.cwd(), 'dist', 'index.html')) &&
+      fs.existsSync(path.resolve(process.cwd(), 'server.js')));
+
+  if (shouldPruneDevDeps) {
+    try {
+      const rootPkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
+      const keepTopLevel = new Set();
+      const visited = new Set();
+
+      function resolvePkgDir(name, fromDir) {
+        const candidates = fromDir
+          ? [path.join(fromDir, 'node_modules', name), path.join(nmDir, name)]
+          : [path.join(nmDir, name)];
+        return candidates.find((c) => fs.existsSync(path.join(c, 'package.json')));
+      }
+
+      function collectRuntimeDeps(name, fromDir) {
+        const pkgDir = resolvePkgDir(name, fromDir);
+        if (!pkgDir || visited.has(pkgDir)) return;
+        visited.add(pkgDir);
+        if (pkgDir.startsWith(nmDir + path.sep)) {
+          const rel = path.relative(nmDir, pkgDir).split(path.sep);
+          const topName = rel[0].startsWith('@') && rel.length >= 2 ? path.join(rel[0], rel[1]) : rel[0];
+          keepTopLevel.add(topName);
+        }
+        try {
+          const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'));
+          for (const dep of Object.keys(pkgJson.dependencies || {})) {
+            collectRuntimeDeps(dep, pkgDir);
+          }
+        } catch {
+          // Ignore malformed package.json
+        }
+      }
+
+      for (const dep of Object.keys(rootPkg.dependencies || {})) {
+        collectRuntimeDeps(dep, null);
+      }
+
+      if (keepTopLevel.size > 0) {
+        for (const entry of fs.readdirSync(nmDir, { withFileTypes: true })) {
+          const entryPath = path.join(nmDir, entry.name);
+          if (entry.name.startsWith('@') && entry.isDirectory()) {
+            for (const sub of fs.readdirSync(entryPath, { withFileTypes: true })) {
+              const scopedName = path.join(entry.name, sub.name);
+              if (!keepTopLevel.has(scopedName)) {
+                removeDirRecursive(path.join(entryPath, sub.name));
+              }
+            }
+            try {
+              if (fs.readdirSync(entryPath).length === 0) {
+                fs.rmdirSync(entryPath);
+              }
+            } catch {
+              // Ignore
+            }
+          } else if (!keepTopLevel.has(entry.name)) {
+            if (entry.isDirectory()) {
+              removeDirRecursive(entryPath);
+            } else {
+              removeFile(entryPath);
+            }
+          }
+        }
+        console.log(
+          `[prune-build] Production prune kept ${keepTopLevel.size} runtime packages (${[...keepTopLevel].sort().join(', ')})`,
+        );
+      }
+    } catch (err) {
+      console.warn('[prune-build] Production devDependency prune skipped:', err?.message || err);
+    }
   }
 }
 

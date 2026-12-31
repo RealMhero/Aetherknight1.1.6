@@ -14,12 +14,17 @@ import {
   type EquippedGearMap,
   type GearPieceCounts,
   type GearPieceInstance,
+  type GearPieceSlot,
+  type GearSpecialOption,
   type GearSpecialOptionsMap,
   type GearUpgradeLevels,
   MAX_PLAYER_LEVEL,
   type MonsterKind,
 } from './progression.ts';
 import type { PlayerPreferences } from './settings.ts';
+import type { SavedActiveBuffsState, SavedCashBuffSlot, SavedClassBuffSlot } from './inventory.ts';
+
+export type { SavedActiveBuffsState, SavedCashBuffSlot, SavedClassBuffSlot };
 
 export const PLAYABLE_RADIUS = 84;
 export const TERRAIN_SIZE = 340;
@@ -85,7 +90,7 @@ export const MAP_BIOME_LABELS: Record<MapBiome, string> = {
   heaven_forest: 'ผืนป่าศักดิ์สิทธิ์ · มอนสเตอร์ Lv.3 - Lv.18',
   demon_cave: 'ถ้ำมืดใต้พิภพ · มอนสเตอร์ Lv.20 - Lv.31 · มีทางเข้าดันเจี้ยน',
   ghost_wasteland: 'แดนต้องคำสาป · มอนสเตอร์ Lv.33 - Lv.50',
-  pharaoh_temple: 'วิหารโบราณแห่งฟาโร · มอนสเตอร์ Lv.51 - บอส Lv.60',
+  pharaoh_temple: 'สุสารแห่งอดูบิส · มอนสเตอร์ Lv.51 - บอส Lv.60',
   demon_dungeon: 'ดันเจี้ยน 6 ห้อง · เวลา 10 นาที · มินิบอส Lv.65 · บอส Lv.70',
   ice_valley: 'หุบเขาน้ำแข็ง · มอนสเตอร์ Lv.72 - มหาเทพบอสยอดเขา Lv.105',
 };
@@ -230,6 +235,26 @@ export interface PlayerSaveData {
   gold: number;
   cash?: number;
   cashPotions?: Record<string, number>;
+  utilityScrolls?: Record<string, number>;
+  savedLocations?: Array<{
+    id: string;
+    name: string;
+    mapId: string;
+    mapNameTh: string;
+    x: number;
+    y: number;
+    z: number;
+    savedAt: number;
+  }>;
+  sealedOptionScrolls?: Array<{
+    id: string;
+    sourceTier: ArmorSetTier;
+    sourcePiece: GearPieceSlot;
+    requiredLevel: number;
+    sourceNameTh: string;
+    options: GearSpecialOption[];
+    sealedAt: number;
+  }>;
   hpPotions: number;
   expPotions: number;
   divineElixirs: number;
@@ -264,6 +289,7 @@ export interface PlayerSaveData {
   isTransformed?: boolean;
   transformRemainingSec?: number;
   transformCooldownSec?: number;
+  activeBuffs?: SavedActiveBuffsState;
   transformUnlocked?: boolean;
   transformQuestStatus?: TransformQuestStatus;
   transformQuestKills?: number;
@@ -927,7 +953,7 @@ export function buildGhostWastelandMapData(): WorldMapData {
       },
       {
         id: 'portal_ghost_to_pharaoh',
-        label: 'วิหารแห่งฟาโร',
+        label: 'สุสารแห่งอดูบิส',
         targetMapId: PHARAOH_TEMPLE_MAP_ID,
         x: 60,
         z: -60,
@@ -949,7 +975,7 @@ export function buildGhostWastelandMapData(): WorldMapData {
         x: 60,
         z: -60.2,
         rotY: round2(-Math.PI * 0.25),
-        label: 'ทางเข้าวิหารแห่งฟาโร',
+        label: 'ทางเข้าสุสารแห่งอดูบิส',
       },
     ],
     // Evenly distributed haunted forest zones across all quadrants (clear of portals & boss arena)
@@ -988,12 +1014,12 @@ export function buildGhostWastelandMapData(): WorldMapData {
   };
 }
 
-// 5. Map 5: วิหารแห่งฟาโร (4-Floor Temple: Lv.51 -> Lv.54 -> Lv.57 -> Boss Lv.60)
+// 5. Map 5: สุสารแห่งอดูบิส (4-Floor Temple: Lv.51 -> Lv.54 -> Lv.57 -> Boss Lv.60)
 export function buildPharaohTempleMapData(): WorldMapData {
   const spawnPlan = getPharaohMonsterSpawnPlan();
   return {
     mapId: PHARAOH_TEMPLE_MAP_ID,
-    name: 'วิหารแห่งฟาโร',
+    name: 'สุสารแห่งอดูบิส',
     biome: 'pharaoh_temple',
     version: 7,
     playableRadius: 56,

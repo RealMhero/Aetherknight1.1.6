@@ -285,6 +285,28 @@
           "type": "integer",
           "description": "Gold currency balance (0 to 1,000,000,000)."
         },
+        "cash": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000000,
+          "description": "Account-wide shared Cash currency mirror (0 to 100,000,000)."
+        },
+        "cashPotions": {
+          "type": "object",
+          "description": "Owned Cash Shop buff potion counts keyed by CashPotionId."
+        },
+        "utilityScrolls": {
+          "type": "object",
+          "description": "Owned utility scroll counts keyed by UtilityScrollId."
+        },
+        "savedLocations": {
+          "type": "array",
+          "description": "Up to 10 saved warp locations recorded via Location Save Scrolls."
+        },
+        "sealedOptionScrolls": {
+          "type": "array",
+          "description": "Sealed equipment option scrolls extracted via Option Seal Scrolls."
+        },
         "hpPotions": {
           "type": "integer",
           "description": "HP potion quantity."
@@ -402,7 +424,7 @@
         "equippedSet": {
           "type": "string",
           "description": "Dominant equipped armor set tier.",
-          "enum": ["lv1", "lv10", "lv20", "lv30", "lv40", "lv50"]
+          "enum": ["lv1", "lv10", "lv20", "lv30", "lv40", "lv50", "lv75"]
         },
         "equippedGear": {
           "type": "object",
@@ -428,6 +450,10 @@
         "transformCooldownSec": {
           "type": "integer",
           "description": "Remaining cooldown seconds before Seraph transformation can be used again."
+        },
+        "activeBuffs": {
+          "type": "object",
+          "description": "Real-time buff timers (remainingSec, maxDurationSec, and wall-clock expiresAtMs) for active Lv.5/Lv.45 class buffs, Lv.45 buff cooldown (lv45CooldownUntilMs), and active Cash buff potions stored on the character document."
         },
         "transformUnlocked": {
           "type": "boolean",
@@ -595,6 +621,9 @@
           "type": "array"
         },
         "equippedGearIds": {
+          "type": "object"
+        },
+        "activeBuffs": {
           "type": "object"
         },
         "transformUnlocked": {
@@ -1067,7 +1096,7 @@
     },
     "RedeemCode": {
       "title": "RedeemCode",
-      "description": "Global item code counter and cap record (max 300 accounts per code).",
+      "description": "Global item code counter (1 account per use, expires 14.01.2027).",
       "type": "object",
       "properties": {
         "codeId": { "type": "string" },
@@ -1098,12 +1127,14 @@
       "properties": {
         "rewardId": { "type": "string" },
         "userId": { "type": "string" },
-        "codeId": { "type": "string", "enum": ["ATKTEST01", "ATKTEST02"] },
+        "codeId": { "type": "string", "enum": ["ATK2027", "GB2026", "ATKLOVE2027", "CASHFREETEST"] },
         "targetSlotId": { "type": "string", "enum": ["slot_1", "slot_2", "slot_3", "slot_4"] },
         "titleTh": { "type": "string" },
         "rewardSummaryTh": { "type": "string" },
         "gold": { "type": "integer" },
         "cash": { "type": "integer" },
+        "cashPotions": { "type": "object" },
+        "utilityScrolls": { "type": "object" },
         "gearTier": { "type": "string", "enum": ["", "lv10"] },
         "gearUpgradeLevel": { "type": "integer" },
         "gearDurationDays": { "type": "integer" },

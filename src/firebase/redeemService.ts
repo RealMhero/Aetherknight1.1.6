@@ -12,11 +12,32 @@ import type { User } from 'firebase/auth';
 import { db } from './client';
 import type { CharacterClass, CharacterSlotId } from '../game/mapData';
 import type { GearPieceInstance, GearPieceSlot } from '../game/progression';
+import {
+  CASH_POTION_IDS,
+  type CashPotionId,
+  UTILITY_SCROLL_IDS,
+  type UtilityScrollId,
+} from '../game/inventory';
 
-export type RedeemCodeId = 'ATKTEST01' | 'ATKTEST02';
+export type RedeemCodeId = 'ATK2027' | 'GB2026' | 'ATKLOVE2027' | 'CASHFREETEST';
 
-export const REDEEM_CODE_MAX_USES = 300;
+export function isValidRedeemCodeId(value: unknown): value is RedeemCodeId {
+  return (
+    value === 'ATK2027' ||
+    value === 'GB2026' ||
+    value === 'ATKLOVE2027' ||
+    value === 'CASHFREETEST'
+  );
+}
+
+export const REDEEM_CODE_MAX_USES = 1_000_000;
 export const REDEEM_CODE_3DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+export const REDEEM_CODE_EXPIRES_LABEL_TH = '14.01.2027';
+export const REDEEM_CODE_EXPIRES_AT_MS = new Date('2027-01-14T23:59:59+07:00').getTime();
+
+export function isRedeemCodeExpired(nowMs: number = Date.now()): boolean {
+  return nowMs > REDEEM_CODE_EXPIRES_AT_MS;
+}
 
 export interface RedeemCodeMeta {
   codeId: RedeemCodeId;
@@ -25,33 +46,69 @@ export interface RedeemCodeMeta {
   maxUses: number;
   gold: number;
   cash: number;
+  cashPotions?: Partial<Record<CashPotionId, number>>;
+  utilityScrolls?: Partial<Record<UtilityScrollId, number>>;
   gearTier: '' | 'lv10';
   gearUpgradeLevel: number;
   gearDurationDays: number;
 }
 
 export const REDEEM_CODE_CATALOG: Record<RedeemCodeId, RedeemCodeMeta> = {
-  ATKTEST01: {
-    codeId: 'ATKTEST01',
-    titleTh: 'ของขวัญต้อนรับนักผจญภัย',
-    rewardSummaryTh: 'เงิน 100,000 ทอง และ 5,000 Cash',
+  ATK2027: {
+    codeId: 'ATK2027',
+    titleTh: 'แพ็คยาบัพเพิ่มพลังโจมตี 2027',
+    rewardSummaryTh: 'ยาบัพเพิ่มพลังโจมตีและป้องกัน Lv.1, Lv.2, Lv.3 อย่างละ 5 ชิ้น',
     maxUses: REDEEM_CODE_MAX_USES,
-    gold: 100_000,
-    cash: 5_000,
+    gold: 0,
+    cash: 0,
+    cashPotions: {
+      cash_atk_def_lv1_10m: 5,
+      cash_atk_def_lv2_10m: 5,
+      cash_atk_def_lv3_10m: 5,
+    },
     gearTier: '',
     gearUpgradeLevel: 0,
     gearDurationDays: 0,
   },
-  ATKTEST02: {
-    codeId: 'ATKTEST02',
-    titleTh: 'กล่องยุทโธปกรณ์ทดลอง +15',
-    rewardSummaryTh: 'อาวุธ + ชุดเกราะ 4 ชิ้น + ประดับ 2 ชิ้น ของอาชีพตัวเอง Lv.10+15 (3 วัน แลกเปลี่ยนไม่ได้)',
+  GB2026: {
+    codeId: 'GB2026',
+    titleTh: 'แพ็คยาคูณ EXP พิเศษ 2026',
+    rewardSummaryTh: 'ยาบัพ EXP ×2 จำนวน 5 ขวด',
     maxUses: REDEEM_CODE_MAX_USES,
     gold: 0,
     cash: 0,
-    gearTier: 'lv10',
-    gearUpgradeLevel: 15,
-    gearDurationDays: 3,
+    cashPotions: {
+      cash_exp_x2_1h: 5,
+    },
+    gearTier: '',
+    gearUpgradeLevel: 0,
+    gearDurationDays: 0,
+  },
+  ATKLOVE2027: {
+    codeId: 'ATKLOVE2027',
+    titleTh: 'ของขวัญพิเศษ ATKLOVE 2027',
+    rewardSummaryTh: 'ใบรีสเตตัส 1 ใบ และใบเพิ่มโอกาสตีบวก 1% จำนวน 30 ใบ',
+    maxUses: REDEEM_CODE_MAX_USES,
+    gold: 0,
+    cash: 0,
+    utilityScrolls: {
+      stat_reset_scroll: 1,
+      upgrade_chance_scroll: 30,
+    },
+    gearTier: '',
+    gearUpgradeLevel: 0,
+    gearDurationDays: 0,
+  },
+  CASHFREETEST: {
+    codeId: 'CASHFREETEST',
+    titleTh: 'แพ็คเกจทดสอบ CASH & GOLD 2027',
+    rewardSummaryTh: 'ได้รับ Cash 3,000 และเงินในเกม 200,000 Gold',
+    maxUses: REDEEM_CODE_MAX_USES,
+    gold: 200000,
+    cash: 3000,
+    gearTier: '',
+    gearUpgradeLevel: 0,
+    gearDurationDays: 0,
   },
 };
 
@@ -64,6 +121,8 @@ export interface PendingRewardRecord {
   rewardSummaryTh: string;
   gold: number;
   cash: number;
+  cashPotions?: Partial<Record<CashPotionId, number>>;
+  utilityScrolls?: Partial<Record<UtilityScrollId, number>>;
   gearTier: '' | 'lv10';
   gearUpgradeLevel: number;
   gearDurationDays: number;
@@ -130,7 +189,7 @@ export async function fetchRedeemCodeStatus(
   userId?: string | null,
 ): Promise<{ exists: boolean; redeemedCount: number; maxUses: number; alreadyUsedByUser: boolean }> {
   const codeId = normalizeRedeemCodeInput(codeRaw);
-  if (codeId !== 'ATKTEST01' && codeId !== 'ATKTEST02') {
+  if (!isValidRedeemCodeId(codeId)) {
     return { exists: false, redeemedCount: 0, maxUses: REDEEM_CODE_MAX_USES, alreadyUsedByUser: false };
   }
   const codeSnap = await getDoc(doc(db, 'redeemCodes', codeId));
@@ -164,7 +223,39 @@ export async function fetchPendingRewards(userId: string): Promise<PendingReward
   snap.forEach((docSnap) => {
     const d = docSnap.data() as Record<string, unknown>;
     const codeId = d.codeId;
-    if (codeId !== 'ATKTEST01' && codeId !== 'ATKTEST02') return;
+    if (!isValidRedeemCodeId(codeId)) return;
+    let parsedPotions: Partial<Record<CashPotionId, number>> | undefined;
+    if (d.cashPotions && typeof d.cashPotions === 'object' && !Array.isArray(d.cashPotions)) {
+      const rawPotions = d.cashPotions as Record<string, unknown>;
+      const clean: Partial<Record<CashPotionId, number>> = {};
+      for (const pid of CASH_POTION_IDS) {
+        const v = rawPotions[pid];
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          clean[pid] = Math.min(999, Math.floor(v));
+        }
+      }
+      if (Object.keys(clean).length > 0) {
+        parsedPotions = clean;
+      }
+    } else if (REDEEM_CODE_CATALOG[codeId].cashPotions) {
+      parsedPotions = { ...REDEEM_CODE_CATALOG[codeId].cashPotions };
+    }
+    let parsedScrolls: Partial<Record<UtilityScrollId, number>> | undefined;
+    if (d.utilityScrolls && typeof d.utilityScrolls === 'object' && !Array.isArray(d.utilityScrolls)) {
+      const rawScrolls = d.utilityScrolls as Record<string, unknown>;
+      const cleanScrolls: Partial<Record<UtilityScrollId, number>> = {};
+      for (const sid of UTILITY_SCROLL_IDS) {
+        const v = rawScrolls[sid];
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          cleanScrolls[sid] = Math.min(999, Math.floor(v));
+        }
+      }
+      if (Object.keys(cleanScrolls).length > 0) {
+        parsedScrolls = cleanScrolls;
+      }
+    } else if (REDEEM_CODE_CATALOG[codeId].utilityScrolls) {
+      parsedScrolls = { ...REDEEM_CODE_CATALOG[codeId].utilityScrolls };
+    }
     rows.push({
       rewardId: typeof d.rewardId === 'string' ? d.rewardId : docSnap.id,
       userId: typeof d.userId === 'string' ? d.userId : userId,
@@ -177,6 +268,8 @@ export async function fetchPendingRewards(userId: string): Promise<PendingReward
           : REDEEM_CODE_CATALOG[codeId].rewardSummaryTh,
       gold: typeof d.gold === 'number' && Number.isFinite(d.gold) ? Math.max(0, Math.floor(d.gold)) : 0,
       cash: typeof d.cash === 'number' && Number.isFinite(d.cash) ? Math.max(0, Math.floor(d.cash)) : 0,
+      ...(parsedPotions ? { cashPotions: parsedPotions } : {}),
+      ...(parsedScrolls ? { utilityScrolls: parsedScrolls } : {}),
       gearTier: d.gearTier === 'lv10' ? 'lv10' : '',
       gearUpgradeLevel:
         typeof d.gearUpgradeLevel === 'number' && Number.isFinite(d.gearUpgradeLevel)
@@ -240,11 +333,19 @@ export async function redeemItemCode(params: {
   const { user, slotId, codeRaw } = params;
   const codeId = normalizeRedeemCodeInput(codeRaw);
 
-  if (codeId !== 'ATKTEST01' && codeId !== 'ATKTEST02') {
+  if (!isValidRedeemCodeId(codeId)) {
     return {
       ok: false,
       codeId,
       message: 'ไม่พบไอเทมโค้ดนี้ กรุณาตรวจสอบตัวสะกดอีกครั้ง',
+    };
+  }
+
+  if (isRedeemCodeExpired()) {
+    return {
+      ok: false,
+      codeId,
+      message: `ไอเทมโค้ดนี้หมดอายุตั้งแต่วันที่ ${REDEEM_CODE_EXPIRES_LABEL_TH} แล้ว ไม่สามารถใช้งานได้`,
     };
   }
 
@@ -267,7 +368,7 @@ export async function redeemItemCode(params: {
         throw new Error('ไม่พบตัวละครในช่องที่เลือก กรุณาสร้างตัวละครก่อนกรอกโค้ด');
       }
       if (redemptionSnap.exists() || rewardSnap.exists()) {
-        throw new Error('ไอดีของคุณใช้โค้ดนี้ไปแล้ว (จำกัด 1 ไอดี / 1 ครั้ง ต่อโค้ด)');
+        throw new Error('ไอดีของคุณใช้โค้ดนี้ไปแล้ว (จำกัด 1 บัญชี / 1 ครั้ง ต่อโค้ด)');
       }
 
       const codeData = codeSnap.exists() ? (codeSnap.data() as Record<string, unknown>) : null;
@@ -275,17 +376,14 @@ export async function redeemItemCode(params: {
         codeData && typeof codeData.redeemedCount === 'number' && Number.isFinite(codeData.redeemedCount)
           ? Math.max(0, Math.floor(codeData.redeemedCount))
           : 0;
-      const maxUses =
-        codeData && typeof codeData.maxUses === 'number' && Number.isFinite(codeData.maxUses) && codeData.maxUses >= 1
-          ? Math.floor(codeData.maxUses)
-          : REDEEM_CODE_MAX_USES;
+      const maxUses = REDEEM_CODE_MAX_USES;
       const isActive = codeData ? codeData.active !== false : true;
 
       if (!isActive) {
         throw new Error('ไอเทมโค้ดนี้ปิดการใช้งานแล้ว');
       }
       if (curCount >= maxUses) {
-        throw new Error(`ไอเทมโค้ดนี้ถูกใช้งานครบจำนวน ${maxUses} ไอดีแล้ว`);
+        throw new Error('ไอเทมโค้ดนี้ถูกใช้งานครบสิทธิ์แล้ว');
       }
 
       const charData = charSnap.data() as Record<string, unknown>;
@@ -305,6 +403,7 @@ export async function redeemItemCode(params: {
       } else {
         tx.update(codeRef, {
           redeemedCount: curCount + 1,
+          maxUses: REDEEM_CODE_MAX_USES,
           updatedAt: serverTimestamp(),
         });
       }
@@ -317,7 +416,7 @@ export async function redeemItemCode(params: {
         redeemedAt: serverTimestamp(),
       });
 
-      tx.set(rewardRef, {
+      const rewardDocPayload: Record<string, unknown> = {
         rewardId: codeId,
         userId: user.uid,
         codeId,
@@ -331,7 +430,14 @@ export async function redeemItemCode(params: {
         gearDurationDays: meta.gearDurationDays,
         claimed: false,
         createdAt: serverTimestamp(),
-      });
+      };
+      if (meta.cashPotions && Object.keys(meta.cashPotions).length > 0) {
+        rewardDocPayload.cashPotions = { ...meta.cashPotions };
+      }
+      if (meta.utilityScrolls && Object.keys(meta.utilityScrolls).length > 0) {
+        rewardDocPayload.utilityScrolls = { ...meta.utilityScrolls };
+      }
+      tx.set(rewardRef, rewardDocPayload);
 
       const pendingReward: PendingRewardRecord = {
         rewardId: codeId,
@@ -342,6 +448,8 @@ export async function redeemItemCode(params: {
         rewardSummaryTh: meta.rewardSummaryTh,
         gold: meta.gold,
         cash: meta.cash,
+        ...(meta.cashPotions ? { cashPotions: { ...meta.cashPotions } } : {}),
+        ...(meta.utilityScrolls ? { utilityScrolls: { ...meta.utilityScrolls } } : {}),
         gearTier: meta.gearTier,
         gearUpgradeLevel: meta.gearUpgradeLevel,
         gearDurationDays: meta.gearDurationDays,
@@ -373,7 +481,7 @@ export async function redeemItemCode(params: {
       return {
         ok: false,
         codeId,
-        message: 'ไม่สามารถรับโค้ดได้ (อาจใช้โค้ดนี้ไปแล้ว หรือสิทธิ์ใช้งานครบ 300 ไอดีแล้ว)',
+        message: `ไม่สามารถรับโค้ดได้ (อาจใช้โค้ดนี้ไปแล้ว หรือโค้ดหมดอายุวันที่ ${REDEEM_CODE_EXPIRES_LABEL_TH})`,
       };
     }
     return {

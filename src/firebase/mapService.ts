@@ -24,6 +24,7 @@ import {
   set as rtdbSet,
 } from 'firebase/database';
 import type { User } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ALL_PRELOAD_IMAGE_PATHS,
   preloadImageWithFallback,
@@ -43,7 +44,16 @@ import {
   type WorldMapData,
 } from '../game/mapData';
 import { sanitizePlayerPreferences } from '../game/settings';
-import { DEFAULT_INVENTORY, PIECE_SLOT_LABEL_TH, sanitizeCashPotionsRecord } from '../game/inventory';
+import {
+  DEFAULT_INVENTORY,
+  getActiveBuffsSignature,
+  PIECE_SLOT_LABEL_TH,
+  sanitizeCashPotionsRecord,
+  sanitizeSavedActiveBuffs,
+  sanitizeSavedLocations,
+  sanitizeSealedOptionScrolls,
+  sanitizeUtilityScrollsRecord,
+} from '../game/inventory';
 import { clampGuildLevel, encodeGuildNameKey, MAX_GUILD_MEMBERS, normalizeGuildName } from '../shared/guildConfig';
 import type { GuildMemberInfo, GuildRole, GuildState } from '../shared/multiplayer';
 import { isSuperGmEmail, sanitizeSafeCharacterName, validateCharacterName } from '../shared/moderation';
@@ -90,12 +100,23 @@ import {
   getPendingRegistrationName,
   handleFirestoreError,
   isFirebasePermissionError,
+  isFirestoreQuotaError,
   isTransientFirestoreError,
   OperationType,
   rtdb,
   testConnection,
   USE_REALTIME_DATABASE,
 } from './client';
+import {
+  getCachedRemoteAccountBlob,
+  isSaveApiAvailable,
+  loadFromSaveApi,
+  SaveApiRequestError,
+  saveToSaveApi,
+  sendSaveApiKeepalive,
+  setCachedRemoteAccountBlob,
+  type RemoteAccountSaveBlob,
+} from './saveApiClient';
 import { removeLeaderboardSlot, syncCharacterToLeaderboard } from './portalService';
 
 export type MapLoadSource = 'firebase' | 'cache' | 'local';
@@ -447,6 +468,7 @@ function sanitizeSetCounts(raw: Record<string, unknown>): Record<ArmorSetTier, n
     lv30: Math.min(999, Math.max(0, Math.round(typeof raw.kings2Sets === 'number' ? raw.kings2Sets : 0))),
     lv40: 0,
     lv50: 0,
+    lv75: 0,
   };
   const src = raw.setCounts && typeof raw.setCounts === 'object' ? (raw.setCounts as Record<string, unknown>) : null;
   if (src) {
@@ -737,6 +759,9 @@ export function parsePlayerSaveDoc(
     gold: Math.min(MAX_GOLD, Math.max(0, Math.round(typeof raw.gold === 'number' ? raw.gold : DEFAULT_INVENTORY.gold))),
     cash: Math.min(100_000_000, Math.max(0, Math.round(typeof raw.cash === 'number' ? raw.cash : 0))),
     cashPotions: sanitizeCashPotionsRecord(raw.cashPotions),
+    utilityScrolls: sanitizeUtilityScrollsRecord(raw.utilityScrolls),
+    savedLocations: sanitizeSavedLocations(raw.savedLocations),
+    sealedOptionScrolls: sanitizeSealedOptionScrolls(raw.sealedOptionScrolls),
     hpPotions: Math.min(999, Math.max(0, Math.round(typeof raw.hpPotions === 'number' ? raw.hpPotions : DEFAULT_INVENTORY.hpPotions))),
     expPotions: Math.min(999, Math.max(0, Math.round(typeof raw.expPotions === 'number' ? raw.expPotions : 0))),
     divineElixirs: Math.min(999, Math.max(0, Math.round(typeof raw.divineElixirs === 'number' ? raw.divineElixirs : DEFAULT_INVENTORY.divineElixirs))),
@@ -781,6 +806,7 @@ export function parsePlayerSaveDoc(
     isTransformed: activeTransform,
     transformRemainingSec: activeTransform ? rawRemainingSec : 0,
     transformCooldownSec,
+    activeBuffs: sanitizeSavedActiveBuffs(raw.activeBuffs, characterClass),
     transformUnlocked,
     transformQuestStatus,
     transformQuestKills,
@@ -822,14 +848,161 @@ export function computePlayerSaveDigest(snap: PlayerSaveData): string {
   const rewardsDigest = JSON.stringify(snap.claimedLevelRewards ?? []);
   const skillsDigest = JSON.stringify(snap.learnedSkills ?? []);
   const cashPotionsDigest = Object.entries(snap.cashPotions ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}:${v}`).join(',');
-  return `${snap.slotId ?? ''}|${snap.characterClass}|${snap.displayName}|${snap.characterNameLocked ? 1 : 0}|${snap.guildId ?? ''}|${snap.guildName ?? ''}|${snap.guildRole ?? 'none'}|${snap.level}|${snap.exp}|${snap.monstersSlain}|${snap.bossesSlain}|${snap.manaHits}|${snap.highestDamage}|${snap.gold}|${snap.cash ?? 0}|${cashPotionsDigest}|${snap.hpPotions}|${snap.expPotions}|${snap.divineElixirs}|${snap.warpScrolls}|${snap.transformScrolls ?? 0}|${snap.dungeonTickets ?? 0}|${snap.transformRemainingSec ?? 0}|${snap.transformCooldownSec ?? 0}|${snap.transformUnlocked ? 1 : 0}|${snap.transformQuestStatus ?? 'not_started'}|${snap.transformQuestKills ?? 0}|${rewardsDigest}|${skillsDigest}|${snap.manaShards}|${snap.ancientKeys}|${snap.magicScrolls}|${snap.beastTrophies}|${snap.bossCores}|${snap.crystalSeals}|${snap.upgradeStonesNormal}|${snap.upgradeStonesHigh}|${snap.upgradeStonesSuper}|${snap.miningGloves}|${snap.miningGloveDurability}|${setsDigest}|${snap.equippedSet}|${snap.armorEquipped}|${snap.weaponMode}|${snap.isTransformed ? 1 : 0}|${prefsDigest}|${gearDigest}|${piecesDigest}|${upgradesDigest}|${optionsDigest}|${gearItemsDigest}|${equippedIdsDigest}|${allocDigest}|${snap.lastMapId}|${snap.lastPosX}|${snap.lastPosY ?? 0}|${snap.lastPosZ}|${snap.lastYaw}|${snap.playerHp}`;
+  const utilityScrollsDigest = Object.entries(snap.utilityScrolls ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}:${v}`).join(',');
+  const savedLocationsDigest = JSON.stringify(snap.savedLocations ?? []);
+  const sealedScrollsDigest = JSON.stringify(snap.sealedOptionScrolls ?? []);
+  const activeBuffsDigest = getActiveBuffsSignature(snap.activeBuffs);
+  return `${snap.slotId ?? ''}|${snap.characterClass}|${snap.displayName}|${snap.characterNameLocked ? 1 : 0}|${snap.guildId ?? ''}|${snap.guildName ?? ''}|${snap.guildRole ?? 'none'}|${snap.level}|${snap.exp}|${snap.monstersSlain}|${snap.bossesSlain}|${snap.manaHits}|${snap.highestDamage}|${snap.gold}|${snap.cash ?? 0}|${cashPotionsDigest}|${utilityScrollsDigest}|${savedLocationsDigest}|${sealedScrollsDigest}|${snap.hpPotions}|${snap.expPotions}|${snap.divineElixirs}|${snap.warpScrolls}|${snap.transformScrolls ?? 0}|${snap.dungeonTickets ?? 0}|${snap.transformRemainingSec ?? 0}|${snap.transformCooldownSec ?? 0}|${activeBuffsDigest}|${snap.transformUnlocked ? 1 : 0}|${snap.transformQuestStatus ?? 'not_started'}|${snap.transformQuestKills ?? 0}|${rewardsDigest}|${skillsDigest}|${snap.manaShards}|${snap.ancientKeys}|${snap.magicScrolls}|${snap.beastTrophies}|${snap.bossCores}|${snap.crystalSeals}|${snap.upgradeStonesNormal}|${snap.upgradeStonesHigh}|${snap.upgradeStonesSuper}|${snap.miningGloves}|${snap.miningGloveDurability}|${setsDigest}|${snap.equippedSet}|${snap.armorEquipped}|${snap.weaponMode}|${snap.isTransformed ? 1 : 0}|${prefsDigest}|${gearDigest}|${piecesDigest}|${upgradesDigest}|${optionsDigest}|${gearItemsDigest}|${equippedIdsDigest}|${allocDigest}|${snap.lastMapId}|${snap.lastPosX}|${snap.lastPosY ?? 0}|${snap.lastPosZ}|${snap.lastYaw}|${snap.playerHp}`;
 }
 
 const LOCAL_SAVE_PREFIX = 'aetherknight_player_save_v1_';
 const GUEST_UID_KEY = 'aetherknight_guest_uid_v1';
 const GUEST_NAME_KEY = 'aetherknight_guest_name_v1';
+const SEASON_WIPE_STORY_MARKER = 'aetherknight_season_wipe_v2_done';
+const STORY_QUEST_PREFIX = 'aetherknight_story_v1_';
+const SOCIAL_STORAGE_PREFIX = 'aetherknight_social_';
+
+export function isGmAccountEmail(email: string | null | undefined): boolean {
+  return isSuperGmEmail(email) || isAdminEmail(email);
+}
+
+function isCurrentClientGm(): boolean {
+  return isGmAccountEmail(auth.currentUser?.email);
+}
+
+function clearLegacyKeysFromStorage(
+  storage: Storage | undefined,
+  preserveGmUid?: string | null,
+  purgeStoryQuests = false,
+): void {
+  if (!storage) return;
+  const legacyPrefixes = [
+    LOCAL_SAVE_PREFIX,
+    'aetherknight_save_',
+    'aetherknight_account_cash_v1_',
+    'aetherknight_recovery_v1_',
+    SOCIAL_STORAGE_PREFIX,
+    'ak_player_save',
+    'ak_save_',
+    'ak_character',
+    'aetherknight_character',
+  ];
+  const exactLegacyKeys = new Set([
+    GUEST_UID_KEY,
+    GUEST_NAME_KEY,
+    'aetherknight_pending_sync',
+  ]);
+
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (!k) continue;
+
+      if (exactLegacyKeys.has(k)) {
+        if (k === 'aetherknight_pending_sync' && preserveGmUid) {
+          try {
+            const raw = storage.getItem(k);
+            if (raw) {
+              const parsed = JSON.parse(raw) as unknown;
+              if (Array.isArray(parsed)) {
+                const gmOnly = parsed.filter(
+                  (entry) =>
+                    typeof entry === 'object' &&
+                    entry !== null &&
+                    (entry as { uid?: unknown }).uid === preserveGmUid,
+                );
+                if (gmOnly.length > 0) {
+                  storage.setItem(k, JSON.stringify(gmOnly));
+                } else {
+                  keysToRemove.push(k);
+                }
+              } else {
+                keysToRemove.push(k);
+              }
+            }
+          } catch {
+            keysToRemove.push(k);
+          }
+        } else {
+          keysToRemove.push(k);
+        }
+        continue;
+      }
+
+      if (purgeStoryQuests && k.startsWith(STORY_QUEST_PREFIX)) {
+        if (preserveGmUid && k.startsWith(`${STORY_QUEST_PREFIX}${preserveGmUid}__`)) {
+          continue;
+        }
+        keysToRemove.push(k);
+        continue;
+      }
+
+      const matchedPrefix = legacyPrefixes.find((prefix) => k.startsWith(prefix));
+      if (!matchedPrefix) continue;
+
+      if (
+        preserveGmUid &&
+        (k.startsWith(`${matchedPrefix}${preserveGmUid}_`) ||
+          k === `${matchedPrefix}${preserveGmUid}`)
+      ) {
+        continue;
+      }
+      keysToRemove.push(k);
+    }
+    for (const k of keysToRemove) {
+      storage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function clearStoryQuestsForMissingSlots(
+  uid: string,
+  slots: CharacterSlotsMap,
+): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const keysToRemove: string[] = [];
+    const uidPrefix = `${STORY_QUEST_PREFIX}${uid}__`;
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith(uidPrefix)) continue;
+      const missingSlot = CHARACTER_SLOT_IDS.find(
+        (slotId) => !slots[slotId] && k.startsWith(`${uidPrefix}${slotId}__`),
+      );
+      if (missingSlot) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function purgeLegacyPlayerStorageCaches(preserveGmUid?: string | null): void {
+  if (typeof window === 'undefined') return;
+  let purgeStoryQuests = false;
+  try {
+    if (window.localStorage.getItem(SEASON_WIPE_STORY_MARKER) !== '1') {
+      purgeStoryQuests = true;
+      window.localStorage.setItem(SEASON_WIPE_STORY_MARKER, '1');
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  clearLegacyKeysFromStorage(window.localStorage, preserveGmUid, purgeStoryQuests);
+  clearLegacyKeysFromStorage(window.sessionStorage, preserveGmUid, purgeStoryQuests);
+}
 
 export function getOrCreateGuestProfile(): { uid: string; displayName: string } {
+  if (!isCurrentClientGm()) {
+    return { uid: 'knight_local', displayName: 'อัศวินแห่งเอเธอร์' };
+  }
   let uid = 'knight_local';
   let displayName = 'อัศวินแห่งเอเธอร์';
   try {
@@ -878,6 +1051,9 @@ export function buildInitialGuestSave(
     gold: DEFAULT_INVENTORY.gold,
     cash: 0,
     cashPotions: { ...DEFAULT_INVENTORY.cashPotions },
+    utilityScrolls: sanitizeUtilityScrollsRecord(DEFAULT_INVENTORY.utilityScrolls),
+    savedLocations: [],
+    sealedOptionScrolls: [],
     hpPotions: DEFAULT_INVENTORY.hpPotions,
     expPotions: 0,
     divineElixirs: DEFAULT_INVENTORY.divineElixirs,
@@ -918,6 +1094,7 @@ export function buildInitialGuestSave(
     isTransformed: false,
     transformRemainingSec: 0,
     transformCooldownSec: 0,
+    activeBuffs: {},
     transformUnlocked: false,
     transformQuestStatus: 'not_started',
     transformQuestKills: 0,
@@ -944,6 +1121,9 @@ export function getLocalPlayerSaveById(
   allowGm = false,
 ): PlayerSaveData {
   const fallbackName = (preferredDisplayName?.trim() || 'Knight').slice(0, 48);
+  if (!allowGm && !isCurrentClientGm()) {
+    return buildInitialGuestSave(uid, fallbackName);
+  }
   try {
     const raw = window.localStorage.getItem(`${LOCAL_SAVE_PREFIX}${uid}`);
     if (raw) {
@@ -975,6 +1155,14 @@ export function buildInitialPlayerSave(user: User, preferredDisplayName?: string
 }
 
 export function writeLocalPlayerSave(save: PlayerSaveData): void {
+  if (!isCurrentClientGm()) {
+    try {
+      window.localStorage.removeItem(`${LOCAL_SAVE_PREFIX}${save.userId}`);
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
   try {
     window.localStorage.setItem(`${LOCAL_SAVE_PREFIX}${save.userId}`, JSON.stringify(save));
   } catch {
@@ -986,7 +1174,7 @@ export function getLocalOrInitialPlayerSave(user: User, preferredDisplayName?: s
   const uid = user.uid;
   const allowGm = isSuperGmEmail(user.email);
   const fallbackName = sanitizeDisplayName(preferredDisplayName?.trim() || user.displayName, user.email, allowGm);
-  return getLocalPlayerSaveById(uid, fallbackName, allowGm);
+  return getLocalPlayerSaveById(uid, fallbackName, allowGm || isGmAccountEmail(user.email));
 }
 
 const inFlightInitialSaves = new Map<string, Promise<PlayerSaveData>>();
@@ -1154,6 +1342,7 @@ export async function ensureInitialPlayerSave(user: User, preferredDisplayName?:
       isTransformed: false,
       transformRemainingSec: 0,
       transformCooldownSec: 0,
+      activeBuffs: {},
       transformUnlocked: false,
       transformQuestStatus: 'not_started',
       transformQuestKills: 0,
@@ -1365,6 +1554,7 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
   const transformCooldownSec = activeTransform
     ? 0
     : clampInt(save.transformCooldownSec, 0, 0, TRANSFORM_COOLDOWN_SECONDS);
+  const activeBuffs = sanitizeSavedActiveBuffs(save.activeBuffs, characterClass);
   const claimedLevelRewards = sanitizeClaimedLevelRewards(save.claimedLevelRewards);
   const learnedSkills = sanitizeLearnedSkills(save.learnedSkills, characterClass);
 
@@ -1382,6 +1572,9 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
     gold: clampInt(save.gold, 0, 0, MAX_GOLD),
     cash: clampInt(save.cash, 0, 0, 100_000_000),
     cashPotions: sanitizeCashPotionsRecord(save.cashPotions),
+    utilityScrolls: sanitizeUtilityScrollsRecord(save.utilityScrolls),
+    savedLocations: sanitizeSavedLocations(save.savedLocations),
+    sealedOptionScrolls: sanitizeSealedOptionScrolls(save.sealedOptionScrolls),
     hpPotions: clampInt(save.hpPotions, 0, 0, 999),
     expPotions: clampInt(save.expPotions, 0, 0, 999),
     divineElixirs: clampInt(save.divineElixirs, 0, 0, 999),
@@ -1423,6 +1616,7 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
     isTransformed: activeTransform,
     transformRemainingSec,
     transformCooldownSec,
+    activeBuffs,
     transformUnlocked,
     transformQuestStatus,
     transformQuestKills,
@@ -1466,6 +1660,7 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
     isTransformed: payload.isTransformed,
     transformRemainingSec,
     transformCooldownSec,
+    activeBuffs,
     transformUnlocked,
     transformQuestStatus,
     transformQuestKills,
@@ -1502,24 +1697,254 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
 
 export type CharacterSlotsMap = Partial<Record<CharacterSlotId, PlayerSaveData>>;
 
+const PRIMARY_SAVE_PREFIX = 'aetherknight_save_';
+export const PENDING_SYNC_STORAGE_KEY = 'aetherknight_pending_sync';
+
+export type CloudFallbackReason = 'quota' | 'offline' | 'error';
+
+export interface PendingSyncEntry {
+  key: string;
+  uid: string;
+  slotId: CharacterSlotId;
+  save: PlayerSaveData;
+  updatedAt: number;
+  queuedAt: number;
+  attempts: number;
+  reason: CloudFallbackReason;
+  lastError?: string;
+  preserveServerCash?: boolean;
+}
+
+export interface SaveSlotSmartResult {
+  revision: number;
+  syncedToCloud: boolean;
+  skippedUnchanged: boolean;
+  fallbackReason: CloudFallbackReason | null;
+  errorMessage?: string;
+}
+
+export function getPrimarySaveStorageKey(uid: string, slotId: CharacterSlotId): string {
+  return `${PRIMARY_SAVE_PREFIX}${uid}_${slotId}`;
+}
+
 function getSlotLocalStorageKey(uid: string, slotId: CharacterSlotId): string {
   return `${LOCAL_SAVE_PREFIX}${uid}_slot_${slotId}`;
 }
 
-export function writeLocalCharacterSlot(uid: string, slotId: CharacterSlotId, save: PlayerSaveData): void {
+export function extractSaveEpochMs(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+    return val;
+  }
+  if (typeof val === 'object' && val !== null) {
+    if ('toMillis' in val && typeof (val as { toMillis?: unknown }).toMillis === 'function') {
+      try {
+        const ms = Number((val as { toMillis: () => number }).toMillis());
+        if (Number.isFinite(ms) && ms > 0) return ms;
+      } catch {
+        // Ignore invalid timestamp
+      }
+    }
+    if ('seconds' in val && typeof (val as { seconds?: unknown }).seconds === 'number') {
+      const sec = (val as { seconds: number }).seconds;
+      const nano =
+        'nanoseconds' in val && typeof (val as { nanoseconds?: unknown }).nanoseconds === 'number'
+          ? (val as { nanoseconds: number }).nanoseconds
+          : 0;
+      const ms = Math.round(sec * 1000 + nano / 1_000_000);
+      if (Number.isFinite(ms) && ms > 0) return ms;
+    }
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+export function writeLocalCharacterSlot(
+  uid: string,
+  slotId: CharacterSlotId,
+  save: PlayerSaveData,
+  updatedAtMs: number = Date.now(),
+): void {
+  if (!isCurrentClientGm()) {
+    try {
+      window.localStorage.removeItem(getPrimarySaveStorageKey(uid, slotId));
+      window.localStorage.removeItem(getSlotLocalStorageKey(uid, slotId));
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
+  const safeUpdatedAt =
+    Number.isFinite(updatedAtMs) && updatedAtMs > 0
+      ? Math.round(updatedAtMs)
+      : extractSaveEpochMs(save.updatedAt) || Date.now();
+  const payload = JSON.stringify({
+    ...save,
+    userId: uid,
+    slotId,
+    updatedAt: safeUpdatedAt,
+  });
   try {
-    window.localStorage.setItem(
-      getSlotLocalStorageKey(uid, slotId),
-      JSON.stringify({ ...save, userId: uid, slotId }),
+    window.localStorage.setItem(getPrimarySaveStorageKey(uid, slotId), payload);
+  } catch {
+    // Ignore storage quota errors
+  }
+  try {
+    window.localStorage.setItem(getSlotLocalStorageKey(uid, slotId), payload);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface LocalCharacterSlotWithMeta {
+  save: PlayerSaveData;
+  updatedAt: number;
+}
+
+export function readLocalCharacterSlotWithMeta(
+  uid: string,
+  slotId: CharacterSlotId,
+  allowGm = false,
+): LocalCharacterSlotWithMeta | null {
+  if (!allowGm && !isCurrentClientGm()) {
+    return null;
+  }
+  let best: LocalCharacterSlotWithMeta | null = null;
+  const keys = [getPrimarySaveStorageKey(uid, slotId), getSlotLocalStorageKey(uid, slotId)];
+  for (const storageKey of keys) {
+    try {
+      const rawStr = window.localStorage.getItem(storageKey);
+      if (!rawStr) continue;
+      const rawObj = JSON.parse(rawStr) as Record<string, unknown>;
+      const updatedAt = extractSaveEpochMs(rawObj.updatedAt);
+      const parsed = parsePlayerSaveDoc(uid, rawObj, 'Knight', allowGm);
+      const normalized: PlayerSaveData = {
+        ...parsed,
+        userId: uid,
+        slotId,
+        ...(updatedAt > 0 ? { updatedAt } : {}),
+      };
+      if (!best || updatedAt > best.updatedAt) {
+        best = { save: normalized, updatedAt };
+      }
+    } catch {
+      // Ignore malformed entry
+    }
+  }
+  return best;
+}
+
+export function getLocalSaveTimestamp(uid: string, slotId: CharacterSlotId): number {
+  if (!isCurrentClientGm()) return 0;
+  const keys = [getPrimarySaveStorageKey(uid, slotId), getSlotLocalStorageKey(uid, slotId)];
+  let maxTs = 0;
+  for (const key of keys) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as { updatedAt?: unknown };
+      const ts = extractSaveEpochMs(parsed?.updatedAt);
+      if (ts > maxTs) maxTs = ts;
+    } catch {
+      // Ignore malformed entry
+    }
+  }
+  return maxTs;
+}
+
+export function readPendingSyncQueue(): PendingSyncEntry[] {
+  if (typeof window === 'undefined' || !isCurrentClientGm()) return [];
+  try {
+    const raw = window.localStorage.getItem(PENDING_SYNC_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PendingSyncEntry =>
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as PendingSyncEntry).uid === 'string' &&
+        typeof (item as PendingSyncEntry).slotId === 'string' &&
+        typeof (item as PendingSyncEntry).save === 'object' &&
+        (item as PendingSyncEntry).save !== null,
     );
   } catch {
-    // Ignore quota errors
+    return [];
   }
+}
+
+function writePendingSyncQueue(entries: PendingSyncEntry[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!isCurrentClientGm() || entries.length === 0) {
+      window.localStorage.removeItem(PENDING_SYNC_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(entries));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function enqueuePendingSync(
+  uid: string,
+  slotId: CharacterSlotId,
+  save: PlayerSaveData,
+  updatedAt: number,
+  reason: CloudFallbackReason,
+  lastError?: string,
+  preserveServerCash = false,
+): void {
+  if (!isCurrentClientGm()) return;
+  const key = `${uid}:${slotId}`;
+  const current = readPendingSyncQueue();
+  const prev = current.find((e) => e.key === key);
+  const entry: PendingSyncEntry = {
+    key,
+    uid,
+    slotId,
+    save: { ...save, userId: uid, slotId, updatedAt },
+    updatedAt,
+    queuedAt: prev?.queuedAt ?? Date.now(),
+    attempts: (prev?.attempts ?? 0) + (lastError ? 1 : 0),
+    reason,
+    ...(lastError ? { lastError: lastError.slice(0, 200) } : {}),
+    preserveServerCash: Boolean(prev?.preserveServerCash || preserveServerCash),
+  };
+  const next = current.filter((e) => e.key !== key);
+  next.push(entry);
+  writePendingSyncQueue(next);
+}
+
+export function removePendingSyncEntry(uid: string, slotId: CharacterSlotId): void {
+  const key = `${uid}:${slotId}`;
+  const current = readPendingSyncQueue();
+  const next = current.filter((e) => e.key !== key);
+  if (next.length !== current.length) {
+    writePendingSyncQueue(next);
+  }
+}
+
+export function getPendingSyncStatusForUser(uid: string): {
+  count: number;
+  reason: CloudFallbackReason | null;
+} {
+  const entries = readPendingSyncQueue().filter((e) => e.uid === uid);
+  if (entries.length === 0) return { count: 0, reason: null };
+  const hasQuota = entries.some((e) => e.reason === 'quota');
+  const hasOffline = entries.some((e) => e.reason === 'offline');
+  return {
+    count: entries.length,
+    reason: hasQuota ? 'quota' : hasOffline ? 'offline' : 'error',
+  };
 }
 
 const ACCOUNT_CASH_PREFIX = 'aetherknight_account_cash_v1_';
 
 export function readLocalAccountCash(uid: string): number | null {
+  if (!isCurrentClientGm()) return null;
   try {
     const raw = window.localStorage.getItem(`${ACCOUNT_CASH_PREFIX}${uid}`);
     if (raw === null) return null;
@@ -1532,6 +1957,14 @@ export function readLocalAccountCash(uid: string): number | null {
 }
 
 export function writeLocalAccountCash(uid: string, cash: number): void {
+  if (!isCurrentClientGm()) {
+    try {
+      window.localStorage.removeItem(`${ACCOUNT_CASH_PREFIX}${uid}`);
+    } catch {
+      // Ignore storage errors
+    }
+    return;
+  }
   try {
     const clamped = Math.min(100_000_000, Math.max(0, Math.round(Number.isFinite(cash) ? cash : 0)));
     window.localStorage.setItem(`${ACCOUNT_CASH_PREFIX}${uid}`, String(clamped));
@@ -1541,21 +1974,20 @@ export function writeLocalAccountCash(uid: string, cash: number): void {
 }
 
 export function readLocalCharacterSlots(uid: string, allowGm = false): CharacterSlotsMap {
+  if (!allowGm && !isCurrentClientGm()) {
+    return {};
+  }
   const out: CharacterSlotsMap = {};
   const localAccountCash = readLocalAccountCash(uid);
   for (const slotId of CHARACTER_SLOT_IDS) {
-    try {
-      const raw = window.localStorage.getItem(getSlotLocalStorageKey(uid, slotId));
-      if (!raw) continue;
-      const parsed = parsePlayerSaveDoc(uid, JSON.parse(raw) as Record<string, unknown>, 'Knight', allowGm);
-      out[slotId] = {
-        ...parsed,
-        slotId,
-        ...(localAccountCash !== null ? { cash: localAccountCash } : {}),
-      };
-    } catch {
-      // Ignore malformed entry
-    }
+    const meta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
+    if (!meta) continue;
+    out[slotId] = {
+      ...meta.save,
+      slotId,
+      ...(localAccountCash !== null ? { cash: localAccountCash } : {}),
+      ...(meta.updatedAt > 0 ? { updatedAt: meta.updatedAt } : {}),
+    };
   }
   return out;
 }
@@ -1568,7 +2000,9 @@ function getRecoverySlotKey(uid: string, slotId: CharacterSlotId): string {
 
 function backupLocalCharacterSlotBeforeClear(uid: string, slotId: CharacterSlotId): void {
   try {
-    const raw = window.localStorage.getItem(getSlotLocalStorageKey(uid, slotId));
+    const raw =
+      window.localStorage.getItem(getPrimarySaveStorageKey(uid, slotId)) ??
+      window.localStorage.getItem(getSlotLocalStorageKey(uid, slotId));
     if (raw) {
       window.localStorage.setItem(
         getRecoverySlotKey(uid, slotId),
@@ -1587,7 +2021,9 @@ function removeLocalCharacterSlot(uid: string, slotId: CharacterSlotId, clearRec
     } else {
       window.localStorage.removeItem(getRecoverySlotKey(uid, slotId));
     }
+    window.localStorage.removeItem(getPrimarySaveStorageKey(uid, slotId));
     window.localStorage.removeItem(getSlotLocalStorageKey(uid, slotId));
+    removePendingSyncEntry(uid, slotId);
   } catch {
     // Ignore storage error
   }
@@ -1858,8 +2294,8 @@ export async function saveAccountCash(user: User, cash: number): Promise<void> {
         throw err;
       }
     } catch (err) {
-      if (isTransientFirestoreError(err)) {
-        console.warn('[saveAccountCash] Transient offline/timeout — local account cash preserved:', clampedCash);
+      if (isFirestoreQuotaError(err) || isTransientFirestoreError(err)) {
+        console.warn('[saveAccountCash] Quota/Transient stall — skipping throw cleanly:', clampedCash);
         return;
       }
       throw err;
@@ -1949,6 +2385,7 @@ function buildMutableCharacterFields(user: User, save: PlayerSaveData): Record<s
   const transformCooldownSec = activeTransform
     ? 0
     : clampInt(save.transformCooldownSec, 0, 0, TRANSFORM_COOLDOWN_SECONDS);
+  const activeBuffs = sanitizeSavedActiveBuffs(save.activeBuffs, characterClass);
   const claimedLevelRewards = sanitizeClaimedLevelRewards(save.claimedLevelRewards);
   const learnedSkills = sanitizeLearnedSkills(save.learnedSkills, characterClass);
 
@@ -1970,6 +2407,9 @@ function buildMutableCharacterFields(user: User, save: PlayerSaveData): Record<s
     gold: clampInt(save.gold, 0, 0, MAX_GOLD),
     cash: clampInt(save.cash, 0, 0, 100_000_000),
     cashPotions: sanitizeCashPotionsRecord(save.cashPotions),
+    utilityScrolls: sanitizeUtilityScrollsRecord(save.utilityScrolls),
+    savedLocations: sanitizeSavedLocations(save.savedLocations),
+    sealedOptionScrolls: sanitizeSealedOptionScrolls(save.sealedOptionScrolls),
     hpPotions: clampInt(save.hpPotions, 0, 0, 999),
     expPotions: clampInt(save.expPotions, 0, 0, 999),
     divineElixirs: clampInt(save.divineElixirs, 0, 0, 999),
@@ -2011,6 +2451,7 @@ function buildMutableCharacterFields(user: User, save: PlayerSaveData): Record<s
     isTransformed: activeTransform,
     transformRemainingSec,
     transformCooldownSec,
+    activeBuffs,
     transformUnlocked,
     transformQuestStatus,
     transformQuestKills,
@@ -2047,6 +2488,9 @@ const CHARACTER_SLOT_ALLOWED_KEYS = new Set<string>([
   'gold',
   'cash',
   'cashPotions',
+  'utilityScrolls',
+  'savedLocations',
+  'sealedOptionScrolls',
   'hpPotions',
   'expPotions',
   'divineElixirs',
@@ -2081,6 +2525,7 @@ const CHARACTER_SLOT_ALLOWED_KEYS = new Set<string>([
   'isTransformed',
   'transformRemainingSec',
   'transformCooldownSec',
+  'activeBuffs',
   'transformUnlocked',
   'transformQuestStatus',
   'transformQuestKills',
@@ -2137,6 +2582,120 @@ export interface CharacterSlotsLoadResult {
   slots: CharacterSlotsMap;
   activeSlotId: CharacterSlotId | null;
   fromServer: boolean;
+  quotaExceeded?: boolean;
+  usedLocalNewerSlots?: CharacterSlotId[];
+  errorMessage?: string;
+}
+
+const lastSyncedServerData = new Map<string, Record<string, unknown>>();
+const lastSyncedAccountCash = new Map<string, number>();
+
+function buildRemoteAccountBlobForMutation(
+  user: User,
+  uid: string,
+  allowGm: boolean,
+  mutation: {
+    slotId: CharacterSlotId;
+    save?: PlayerSaveData;
+    mutableFields?: Record<string, unknown>;
+    deleteSlot?: boolean;
+    activeSlotId?: CharacterSlotId | null;
+    preserveServerCash?: boolean;
+  },
+  nowMs: number,
+): RemoteAccountSaveBlob {
+  const prevBlob = getCachedRemoteAccountBlob(uid);
+  const nextSlots: Partial<Record<CharacterSlotId, Record<string, unknown>>> = {};
+  const deletedSet = new Set<CharacterSlotId>(prevBlob?.deletedSlotIds ?? []);
+
+  if (mutation.deleteSlot) {
+    deletedSet.add(mutation.slotId);
+  } else {
+    deletedSet.delete(mutation.slotId);
+  }
+
+  for (const id of CHARACTER_SLOT_IDS) {
+    if (id === mutation.slotId) {
+      if (!mutation.deleteSlot && mutation.save) {
+        const mutable =
+          mutation.mutableFields ?? buildMutableCharacterFields(user, mutation.save);
+        const charClass = sanitizeCharacterClass(mutation.save.characterClass);
+        const slotRecord: Record<string, unknown> = {
+          userId: uid,
+          slotId: id,
+          characterClass: charClass,
+          ...mutable,
+          updatedAt: nowMs,
+        };
+        if (mutation.preserveServerCash) {
+          const prevCash = prevBlob?.slots[id]?.cash ?? lastSyncedAccountCash.get(uid);
+          if (typeof prevCash === 'number' && Number.isFinite(prevCash)) {
+            slotRecord.cash = prevCash;
+          }
+        }
+        nextSlots[id] = slotRecord;
+      }
+      continue;
+    }
+
+    if (deletedSet.has(id)) continue;
+
+    const cachedSlot = prevBlob?.slots[id] ?? lastSyncedServerData.get(`${uid}:${id}`);
+    if (cachedSlot && typeof cachedSlot === 'object') {
+      nextSlots[id] = { ...cachedSlot, userId: uid, slotId: id };
+      continue;
+    }
+
+    const localMeta = readLocalCharacterSlotWithMeta(uid, id, allowGm);
+    if (localMeta) {
+      const localMutable = buildMutableCharacterFields(user, localMeta.save);
+      nextSlots[id] = {
+        userId: uid,
+        slotId: id,
+        characterClass: sanitizeCharacterClass(localMeta.save.characterClass),
+        ...localMutable,
+        updatedAt: localMeta.updatedAt || nowMs,
+      };
+    }
+  }
+
+  const resolvedActive: CharacterSlotId | null =
+    mutation.activeSlotId !== undefined
+      ? mutation.activeSlotId
+      : !mutation.deleteSlot
+        ? mutation.slotId
+        : (prevBlob?.activeSlotId && nextSlots[prevBlob.activeSlotId]
+            ? prevBlob.activeSlotId
+            : (CHARACTER_SLOT_IDS.find((id) => Boolean(nextSlots[id])) ?? null));
+
+  const deletedList = Array.from(deletedSet);
+  return {
+    version: 1,
+    uid,
+    activeSlotId: resolvedActive,
+    slots: nextSlots,
+    ...(deletedList.length > 0 ? { deletedSlotIds: deletedList } : {}),
+    updatedAt: nowMs,
+  };
+}
+
+function stableJson(val: unknown): string {
+  const sortVal = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(sortVal);
+    if (v && typeof v === 'object') {
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(v as Record<string, unknown>).sort()) {
+        sorted[key] = sortVal((v as Record<string, unknown>)[key]);
+      }
+      return sorted;
+    }
+    return v;
+  };
+  try {
+    return JSON.stringify(sortVal(val));
+  } catch {
+    return '__unserializable__';
+  }
 }
 
 export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterSlotsLoadResult> {
@@ -2146,8 +2705,269 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
     throw new Error('รหัสผู้ใช้ไม่ถูกต้อง');
   }
   const allowGm = isSuperGmEmail(activeUser.email);
+  const preserveGmAccount = isGmAccountEmail(activeUser.email);
   const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
   const slots: CharacterSlotsMap = {};
+  const usedLocalNewerSlots: CharacterSlotId[] = [];
+
+  // Purge stale browser storage for non-GM users on every load
+  if (!preserveGmAccount) {
+    purgeLegacyPlayerStorageCaches(null);
+  }
+
+  // Primary backend: XVer Cloud Save API (`GET ${SAVE_API_URL}/load/${uid}` + `x-api-key`)
+  // while keeping Firestore `users/{uid}.cash` authoritative for PromptPay top-ups.
+  try {
+    const saveApiProbe = await loadFromSaveApi(uid);
+    if (saveApiProbe.configured) {
+      let activeSlotFromAccount: CharacterSlotId | null = null;
+      let accountCashFromAccount: number | null = null;
+      let accountDocReadOk = false;
+
+      if (USE_REALTIME_DATABASE && rtdb) {
+        const meta = await ensureUserAccountDoc(activeUser).catch(
+          (): UserAccountMeta => ({ activeSlotId: null, legacyMigrated: false }),
+        );
+        accountDocReadOk = true;
+        activeSlotFromAccount = meta.activeSlotId;
+        if (typeof meta.cash === 'number' && Number.isFinite(meta.cash)) {
+          accountCashFromAccount = clampInt(meta.cash, 0, 0, 100_000_000);
+          lastSyncedAccountCash.set(uid, accountCashFromAccount);
+        }
+      } else {
+        await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000)
+          .then((snap) => {
+            accountDocReadOk = true;
+            if (snap.exists()) {
+              const d = snap.data() as Record<string, unknown>;
+              activeSlotFromAccount = sanitizeSlotId(d.activeSlotId) ?? null;
+              if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
+                accountCashFromAccount = clampInt(d.cash, 0, 0, 100_000_000);
+                lastSyncedAccountCash.set(uid, accountCashFromAccount);
+              }
+            }
+          })
+          .catch(() => undefined);
+      }
+
+      const deletedSet = new Set<CharacterSlotId>(saveApiProbe.blob?.deletedSlotIds ?? []);
+
+      if (saveApiProbe.found && saveApiProbe.blob) {
+        for (const slotId of CHARACTER_SLOT_IDS) {
+          const raw = saveApiProbe.blob.slots[slotId];
+          if (raw && typeof raw === 'object') {
+            const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
+            lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
+            const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || saveApiProbe.updatedAt;
+            const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
+            const strictSlotSave: PlayerSaveData = {
+              ...parsed,
+              userId: uid,
+              slotId,
+              ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+            };
+            const localMeta = preserveGmAccount
+              ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
+              : null;
+            if (
+              localMeta &&
+              localMeta.save.characterClass === strictSlotSave.characterClass &&
+              localMeta.updatedAt > serverUpdatedAt + 1000
+            ) {
+              const mergedNewer: PlayerSaveData = {
+                ...localMeta.save,
+                userId: uid,
+                slotId,
+                characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
+                displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
+                saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
+                updatedAt: localMeta.updatedAt,
+              };
+              slots[slotId] = mergedNewer;
+              usedLocalNewerSlots.push(slotId);
+              enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
+            } else {
+              slots[slotId] = strictSlotSave;
+              if (preserveGmAccount) {
+                writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+              } else {
+                removeLocalCharacterSlot(uid, slotId, true);
+              }
+              removePendingSyncEntry(uid, slotId);
+              void syncCharacterToLeaderboard(activeUser, strictSlotSave);
+            }
+          } else {
+            const localMeta = preserveGmAccount
+              ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
+              : null;
+            const hasPending = preserveGmAccount
+              ? readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId)
+              : false;
+            if (localMeta && hasPending && !deletedSet.has(slotId)) {
+              slots[slotId] = localMeta.save;
+              usedLocalNewerSlots.push(slotId);
+            } else {
+              removeLocalCharacterSlot(uid, slotId, !preserveGmAccount);
+            }
+          }
+        }
+      } else if (preserveGmAccount) {
+        // GM account preservation: recover local pending slots or perform 1-time Firestore legacy read so GM never loses data
+        const localSlots = readLocalCharacterSlots(uid, true);
+        for (const slotId of CHARACTER_SLOT_IDS) {
+          if (localSlots[slotId] && !deletedSet.has(slotId)) {
+            slots[slotId] = localSlots[slotId];
+          }
+        }
+
+        if (Object.keys(slots).length === 0 && !USE_REALTIME_DATABASE) {
+          try {
+            const legacyCharsSnap = await withFirestoreTimeout(
+              getDocsFromServer(collection(db, 'users', uid, 'characters')),
+              8000,
+            );
+            legacyCharsSnap.forEach((docSnap) => {
+              if ((CHARACTER_SLOT_IDS as readonly string[]).includes(docSnap.id)) {
+                const slotId = docSnap.id as CharacterSlotId;
+                if (deletedSet.has(slotId)) return;
+                const raw = docSnap.data() as Record<string, unknown>;
+                const parsed = parsePlayerSaveDoc(uid, { ...raw, userId: uid, slotId }, fallbackName, allowGm);
+                const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt) || Date.now();
+                slots[slotId] = { ...parsed, userId: uid, slotId, updatedAt: serverUpdatedAt };
+                lastSyncedServerData.set(`${uid}:${slotId}`, { ...raw, userId: uid, slotId });
+              }
+            });
+            if (Object.keys(slots).length === 0) {
+              const legacyRoot = await withFirestoreTimeout(getDocFromServer(doc(db, 'playerSaves', uid)), 6000).catch(() => null);
+              if (legacyRoot && legacyRoot.exists()) {
+                const legacyRaw = legacyRoot.data() as Record<string, unknown>;
+                const parsed = parsePlayerSaveDoc(uid, { ...legacyRaw, userId: uid, slotId: 'slot_1' }, fallbackName, allowGm);
+                slots.slot_1 = { ...parsed, userId: uid, slotId: 'slot_1', updatedAt: Date.now() };
+              }
+            }
+          } catch {
+            // Firestore legacy check is strictly best-effort
+          }
+        }
+
+        // If GM characters were rescued, seed them up to the Save API once
+        const rescuedSlots = CHARACTER_SLOT_IDS.filter((id) => Boolean(slots[id]));
+        if (rescuedSlots.length > 0) {
+          const seedNow = Date.now();
+          const seedSlotRecords: Partial<Record<CharacterSlotId, Record<string, unknown>>> = {};
+          for (const id of rescuedSlots) {
+            const s = slots[id]!;
+            seedSlotRecords[id] = {
+              userId: uid,
+              slotId: id,
+              characterClass: sanitizeCharacterClass(s.characterClass),
+              ...buildMutableCharacterFields(activeUser, s),
+              updatedAt: extractSaveEpochMs(s.updatedAt) || seedNow,
+            };
+          }
+          const seedBlob: RemoteAccountSaveBlob = {
+            version: 1,
+            uid,
+            activeSlotId: activeSlotFromAccount ?? rescuedSlots[0],
+            slots: seedSlotRecords,
+            updatedAt: seedNow,
+          };
+          setCachedRemoteAccountBlob(uid, seedBlob);
+          try {
+            await saveToSaveApi(uid, seedBlob, seedNow);
+            for (const id of rescuedSlots) {
+              removePendingSyncEntry(uid, id);
+            }
+          } catch (seedErr) {
+            console.warn('[SaveAPI] Initial seed upload failed, queued locally:', seedErr);
+            enqueuePendingSync(uid, rescuedSlots[0], slots[rescuedSlots[0]]!, seedNow, 'offline', undefined, true);
+          }
+        }
+      } else {
+        // Non-GM account after season wipe: start cleanly from 0 (never resurrect from localStorage or legacy Firestore collections)
+        for (const slotId of CHARACTER_SLOT_IDS) {
+          removeLocalCharacterSlot(uid, slotId, true);
+        }
+      }
+
+      clearStoryQuestsForMissingSlots(uid, slots);
+
+      // Inject canonical PromptPay Cash from Firestore `users/{uid}.cash` (NEVER overridden by localStorage/Save API cache)
+      const legacySlotCashSum = clampInt(
+        CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0),
+        0,
+        0,
+        100_000_000,
+      );
+      const resolvedAccountCash =
+        accountCashFromAccount !== null
+          ? accountCashFromAccount
+          : accountDocReadOk
+            ? legacySlotCashSum
+            : preserveGmAccount
+              ? (readLocalAccountCash(uid) ?? legacySlotCashSum)
+              : legacySlotCashSum;
+
+      if (preserveGmAccount) {
+        writeLocalAccountCash(uid, resolvedAccountCash);
+      }
+      for (const slotId of CHARACTER_SLOT_IDS) {
+        if (slots[slotId]) {
+          slots[slotId] = { ...slots[slotId]!, cash: resolvedAccountCash };
+          if (preserveGmAccount) {
+            writeLocalCharacterSlot(
+              uid,
+              slotId,
+              slots[slotId]!,
+              extractSaveEpochMs(slots[slotId]!.updatedAt) || Date.now(),
+            );
+          }
+        }
+      }
+
+      const resolvedActiveSlot =
+        (saveApiProbe.blob?.activeSlotId && slots[saveApiProbe.blob.activeSlotId]
+          ? saveApiProbe.blob.activeSlotId
+          : null) ??
+        (activeSlotFromAccount && slots[activeSlotFromAccount] ? activeSlotFromAccount : null) ??
+        (CHARACTER_SLOT_IDS.find((id) => Boolean(slots[id])) ?? null);
+
+      return {
+        slots,
+        activeSlotId: resolvedActiveSlot,
+        fromServer: true,
+        usedLocalNewerSlots,
+      };
+    }
+  } catch (err) {
+    const errDetail = err instanceof Error ? err.message : String(err ?? 'Unknown Save API error');
+    const isQuotaErr = err instanceof SaveApiRequestError && err.reason === 'quota';
+    const localSlots = preserveGmAccount ? readLocalCharacterSlots(uid, true) : {};
+    // Still try reading authoritative PromptPay Cash from Firestore even when Save API is down
+    const cashSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 4000).catch(() => null);
+    const remoteCash =
+      cashSnap && cashSnap.exists() && typeof cashSnap.data()?.cash === 'number'
+        ? clampInt(cashSnap.data()?.cash, 0, 0, 100_000_000)
+        : null;
+    if (remoteCash !== null) {
+      lastSyncedAccountCash.set(uid, remoteCash);
+      if (preserveGmAccount) {
+        writeLocalAccountCash(uid, remoteCash);
+      }
+      for (const id of CHARACTER_SLOT_IDS) {
+        if (localSlots[id]) {
+          localSlots[id] = { ...localSlots[id]!, cash: remoteCash };
+        }
+      }
+    }
+    return {
+      slots: localSlots,
+      activeSlotId: CHARACTER_SLOT_IDS.find((id) => Boolean(localSlots[id])) ?? null,
+      fromServer: false,
+      quotaExceeded: isQuotaErr,
+      errorMessage: errDetail,
+    };
+  }
 
   try {
     if (USE_REALTIME_DATABASE && rtdb) {
@@ -2166,15 +2986,38 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       CHARACTER_SLOT_IDS.forEach((slotId, index) => {
         const snap = slotSnaps[index];
         if (snap && snap.exists()) {
-          const parsed = parsePlayerSaveDoc(
-            uid,
-            { ...(snap.val() as Record<string, unknown>), userId: uid, slotId },
-            fallbackName,
-            allowGm,
-          );
-          const strictSlotSave: PlayerSaveData = { ...parsed, userId: uid, slotId };
-          slots[slotId] = strictSlotSave;
-          writeLocalCharacterSlot(uid, slotId, strictSlotSave);
+          const raw: Record<string, unknown> = { ...(snap.val() as Record<string, unknown>), userId: uid, slotId };
+          lastSyncedServerData.set(`${uid}:${slotId}`, raw);
+          const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
+          const parsed = parsePlayerSaveDoc(uid, raw, fallbackName, allowGm);
+          const strictSlotSave: PlayerSaveData = {
+            ...parsed,
+            userId: uid,
+            slotId,
+            ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+          };
+          const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
+          if (
+            localMeta &&
+            localMeta.save.characterClass === strictSlotSave.characterClass &&
+            localMeta.updatedAt > serverUpdatedAt + 1000
+          ) {
+            const mergedNewer: PlayerSaveData = {
+              ...localMeta.save,
+              userId: uid,
+              slotId,
+              characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
+              displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
+              updatedAt: localMeta.updatedAt,
+            };
+            slots[slotId] = mergedNewer;
+            usedLocalNewerSlots.push(slotId);
+            enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
+          } else {
+            slots[slotId] = strictSlotSave;
+            writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+            removePendingSyncEntry(uid, slotId);
+          }
         } else {
           removeLocalCharacterSlot(uid, slotId);
         }
@@ -2182,6 +3025,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       let resolvedAccountCash: number;
       if (typeof accountMeta.cash === 'number' && Number.isFinite(accountMeta.cash)) {
         resolvedAccountCash = clampInt(accountMeta.cash, 0, 0, 100_000_000);
+        lastSyncedAccountCash.set(uid, resolvedAccountCash);
       } else {
         const legacySum = CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0);
         resolvedAccountCash = clampInt(legacySum, 0, 0, 100_000_000);
@@ -2191,7 +3035,12 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       for (const slotId of CHARACTER_SLOT_IDS) {
         if (slots[slotId]) {
           slots[slotId] = { ...slots[slotId]!, cash: resolvedAccountCash };
-          writeLocalCharacterSlot(uid, slotId, slots[slotId]!);
+          writeLocalCharacterSlot(
+            uid,
+            slotId,
+            slots[slotId]!,
+            extractSaveEpochMs(slots[slotId]!.updatedAt) || Date.now(),
+          );
         }
       }
       const resolvedActiveSlot =
@@ -2202,6 +3051,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
         slots,
         activeSlotId: resolvedActiveSlot,
         fromServer: true,
+        usedLocalNewerSlots,
       };
     }
 
@@ -2220,6 +3070,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
           legacyMigratedFromAccount = Boolean(d.legacyMigrated);
           if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
             accountCashFromAccount = clampInt(d.cash, 0, 0, 100_000_000);
+            lastSyncedAccountCash.set(uid, accountCashFromAccount);
           }
         }
       })
@@ -2230,6 +3081,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
     const charsColRef = collection(db, 'users', uid, 'characters');
     const fetchedRawByDocId = new Map<string, Record<string, unknown>>();
     let serverReadSucceeded = false;
+    let quotaHitDuringLoad = false;
 
     const loadAllViaCollection = async (): Promise<void> => {
       const colSnap = await withFirestoreTimeout(getDocsFromServer(charsColRef), 10000);
@@ -2260,6 +3112,10 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
     try {
       await loadAllViaCollection();
     } catch (firstErr) {
+      if (isFirestoreQuotaError(firstErr)) {
+        quotaHitDuringLoad = true;
+        throw firstErr;
+      }
       if (isFirebasePermissionError(firstErr)) {
         await activeUser.getIdToken(true).catch(() => undefined);
         try {
@@ -2271,7 +3127,11 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
         // Transient cold-start timeout fallback: try deterministic slot reads once, then cached getDocs
         try {
           await loadViaDeterministicSlots();
-        } catch {
+        } catch (secondErr) {
+          if (isFirestoreQuotaError(secondErr)) {
+            quotaHitDuringLoad = true;
+            throw secondErr;
+          }
           const cachedSnap = await withFirestoreTimeout(getDocs(charsColRef), 6000);
           cachedSnap.forEach((docSnap) => {
             fetchedRawByDocId.set(docSnap.id, docSnap.data() as Record<string, unknown>);
@@ -2283,21 +3143,49 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
 
     await accountMetaPromise;
 
-    // 1) Map canonical slot_1..slot_4 documents first
+    // 1) Map canonical slot_1..slot_4 documents first and compare updatedAt with localStorage
     const extraOrphanDocs: Array<{ docId: string; raw: Record<string, unknown> }> = [];
     fetchedRawByDocId.forEach((raw, docId) => {
       if ((CHARACTER_SLOT_IDS as readonly string[]).includes(docId)) {
         const slotId = docId as CharacterSlotId;
+        lastSyncedServerData.set(`${uid}:${slotId}`, raw);
+        const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
         const parsed = parsePlayerSaveDoc(
           uid,
           { ...raw, userId: uid, slotId },
           fallbackName,
           allowGm,
         );
-        const strictSlotSave: PlayerSaveData = { ...parsed, userId: uid, slotId };
-        slots[slotId] = strictSlotSave;
-        writeLocalCharacterSlot(uid, slotId, strictSlotSave);
-        void syncCharacterToLeaderboard(activeUser, strictSlotSave);
+        const strictSlotSave: PlayerSaveData = {
+          ...parsed,
+          userId: uid,
+          slotId,
+          ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+        };
+        const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
+        if (
+          localMeta &&
+          localMeta.save.characterClass === strictSlotSave.characterClass &&
+          localMeta.updatedAt > serverUpdatedAt + 1000
+        ) {
+          const mergedNewer: PlayerSaveData = {
+            ...localMeta.save,
+            userId: uid,
+            slotId,
+            characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
+            displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
+            saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
+            updatedAt: localMeta.updatedAt,
+          };
+          slots[slotId] = mergedNewer;
+          usedLocalNewerSlots.push(slotId);
+          enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
+        } else {
+          slots[slotId] = strictSlotSave;
+          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+          removePendingSyncEntry(uid, slotId);
+          void syncCharacterToLeaderboard(activeUser, strictSlotSave);
+        }
       } else {
         extraOrphanDocs.push({ docId, raw });
       }
@@ -2324,13 +3212,21 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       );
     }
 
-    // 3) Only clear stale local cache entries when we got a verified server response
+    // 3) Only clear stale local cache entries when we got a verified server response (and not queued)
     if (serverReadSucceeded) {
       CHARACTER_SLOT_IDS.forEach((slotId) => {
         if (!slots[slotId]) {
           removeLocalCharacterSlot(uid, slotId, false);
         }
       });
+    } else {
+      // Merge any local slots when serverReadSucceeded === false (e.g. Firestore offline cache only)
+      const localSlots = readLocalCharacterSlots(uid, allowGm);
+      for (const slotId of CHARACTER_SLOT_IDS) {
+        if (!slots[slotId] && localSlots[slotId]) {
+          slots[slotId] = localSlots[slotId];
+        }
+      }
     }
 
     const occupiedSlotIds = CHARACTER_SLOT_IDS.filter((id) => Boolean(slots[id]));
@@ -2396,7 +3292,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       }
     }
 
-    // 4) Resolve canonical account-wide shared Cash wallet (users/{uid}.cash)
+    // 4) Resolve canonical account-wide shared Cash wallet (users/{uid}.cash — NEVER overridden by localStorage)
     const legacySlotCashSum = clampInt(
       CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0),
       0,
@@ -2416,7 +3312,12 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
     for (const slotId of CHARACTER_SLOT_IDS) {
       if (slots[slotId]) {
         slots[slotId] = { ...slots[slotId]!, cash: resolvedAccountCash };
-        writeLocalCharacterSlot(uid, slotId, slots[slotId]!);
+        writeLocalCharacterSlot(
+          uid,
+          slotId,
+          slots[slotId]!,
+          extractSaveEpochMs(slots[slotId]!.updatedAt) || Date.now(),
+        );
       }
     }
 
@@ -2441,17 +3342,26 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       slots,
       activeSlotId: resolvedActiveSlot,
       fromServer: serverReadSucceeded,
+      quotaExceeded: quotaHitDuringLoad,
+      usedLocalNewerSlots,
     };
   } catch (err) {
     if (isFirebasePermissionError(err)) {
       handleFirestoreError(err, OperationType.GET, `users/${uid}/characters`);
     }
-    console.warn('loadCharacterSlotsWithMeta offline/timeout fallback:', err);
+    const quotaHit = isFirestoreQuotaError(err);
+    console.warn(
+      quotaHit
+        ? 'loadCharacterSlotsWithMeta quota exceeded fallback (using localStorage):'
+        : 'loadCharacterSlotsWithMeta offline/timeout fallback (using localStorage):',
+      err,
+    );
     const localSlots = readLocalCharacterSlots(uid, allowGm);
     return {
       slots: localSlots,
       activeSlotId: CHARACTER_SLOT_IDS.find((id) => Boolean(localSlots[id])) ?? null,
       fromServer: false,
+      quotaExceeded: quotaHit,
     };
   }
 }
@@ -2471,8 +3381,89 @@ export async function loadSingleCharacterSlot(
     return null;
   }
   const allowGm = isSuperGmEmail(activeUser.email);
+  const preserveGmAccount = isGmAccountEmail(activeUser.email);
   const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
   const slotPath = `users/${uid}/characters/${slotId}`;
+
+  try {
+    const saveApiProbe = await loadFromSaveApi(uid);
+    if (saveApiProbe.configured) {
+      const cashSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 5000).catch(() => null);
+      const remoteCash =
+        cashSnap && cashSnap.exists() && typeof cashSnap.data()?.cash === 'number'
+          ? clampInt(cashSnap.data()?.cash, 0, 0, 100_000_000)
+          : null;
+      const raw = saveApiProbe.blob?.slots[slotId];
+      if (!raw || typeof raw !== 'object') {
+        const localMeta = preserveGmAccount
+          ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
+          : null;
+        const hasPending = preserveGmAccount
+          ? readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId)
+          : false;
+        if (localMeta && hasPending) {
+          const accountCash = remoteCash ?? readLocalAccountCash(uid) ?? localMeta.save.cash ?? 0;
+          return { ...localMeta.save, cash: accountCash };
+        }
+        return null;
+      }
+      const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
+      lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
+      const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || saveApiProbe.updatedAt;
+      const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
+      const accountCash =
+        remoteCash ?? (preserveGmAccount ? readLocalAccountCash(uid) : null) ?? parsed.cash ?? 0;
+      if (remoteCash !== null) {
+        lastSyncedAccountCash.set(uid, remoteCash);
+      }
+      if (preserveGmAccount) {
+        writeLocalAccountCash(uid, accountCash);
+      }
+      const strictSlotSave: PlayerSaveData = {
+        ...parsed,
+        userId: uid,
+        slotId,
+        cash: accountCash,
+        ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+      };
+      const localMeta = preserveGmAccount
+        ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
+        : null;
+      if (
+        localMeta &&
+        localMeta.save.characterClass === strictSlotSave.characterClass &&
+        localMeta.updatedAt > serverUpdatedAt + 1000
+      ) {
+        const merged: PlayerSaveData = {
+          ...localMeta.save,
+          userId: uid,
+          slotId,
+          cash: accountCash,
+          characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
+          displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
+          saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
+          updatedAt: localMeta.updatedAt,
+        };
+        writeLocalCharacterSlot(uid, slotId, merged, localMeta.updatedAt);
+        enqueuePendingSync(uid, slotId, merged, localMeta.updatedAt, 'offline', undefined, true);
+        return merged;
+      }
+      if (preserveGmAccount) {
+        writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+      } else {
+        removeLocalCharacterSlot(uid, slotId, true);
+      }
+      removePendingSyncEntry(uid, slotId);
+      return strictSlotSave;
+    }
+  } catch (saveApiErr) {
+    console.warn(`loadSingleCharacterSlot(${slotId}) Save API fallback:`, saveApiErr);
+    if (!preserveGmAccount) {
+      return null;
+    }
+    const localSlots = readLocalCharacterSlots(uid, true);
+    return localSlots[slotId] ?? null;
+  }
 
   try {
     if (USE_REALTIME_DATABASE && rtdb) {
@@ -2484,20 +3475,48 @@ export async function loadSingleCharacterSlot(
         removeLocalCharacterSlot(uid, slotId);
         return null;
       }
-      const parsed = parsePlayerSaveDoc(
-        uid,
-        { ...(snap.val() as Record<string, unknown>), userId: uid, slotId },
-        fallbackName,
-        allowGm,
-      );
+      const raw: Record<string, unknown> = { ...(snap.val() as Record<string, unknown>), userId: uid, slotId };
+      lastSyncedServerData.set(`${uid}:${slotId}`, raw);
+      const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
+      const parsed = parsePlayerSaveDoc(uid, raw, fallbackName, allowGm);
       const rawAccountCash = userCashSnap && userCashSnap.exists() ? userCashSnap.val() : null;
       const accountCash =
         typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)
           ? clampInt(rawAccountCash, 0, 0, 100_000_000)
           : (readLocalAccountCash(uid) ?? parsed.cash ?? 0);
+      if (typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)) {
+        lastSyncedAccountCash.set(uid, accountCash);
+      }
       writeLocalAccountCash(uid, accountCash);
-      const strictSlotSave: PlayerSaveData = { ...parsed, userId: uid, slotId, cash: accountCash };
-      writeLocalCharacterSlot(uid, slotId, strictSlotSave);
+
+      const strictSlotSave: PlayerSaveData = {
+        ...parsed,
+        userId: uid,
+        slotId,
+        cash: accountCash,
+        ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+      };
+      const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
+      if (
+        localMeta &&
+        localMeta.save.characterClass === strictSlotSave.characterClass &&
+        localMeta.updatedAt > serverUpdatedAt + 1000
+      ) {
+        const merged: PlayerSaveData = {
+          ...localMeta.save,
+          userId: uid,
+          slotId,
+          cash: accountCash,
+          characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
+          displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
+          updatedAt: localMeta.updatedAt,
+        };
+        writeLocalCharacterSlot(uid, slotId, merged, localMeta.updatedAt);
+        enqueuePendingSync(uid, slotId, merged, localMeta.updatedAt, 'offline', undefined, true);
+        return merged;
+      }
+      writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+      removePendingSyncEntry(uid, slotId);
       return strictSlotSave;
     }
 
@@ -2509,26 +3528,55 @@ export async function loadSingleCharacterSlot(
       removeLocalCharacterSlot(uid, slotId);
       return null;
     }
-    const parsed = parsePlayerSaveDoc(
-      uid,
-      { ...(docSnap.data() as Record<string, unknown>), userId: uid, slotId },
-      fallbackName,
-      allowGm,
-    );
+    const raw: Record<string, unknown> = { ...(docSnap.data() as Record<string, unknown>), userId: uid, slotId };
+    lastSyncedServerData.set(`${uid}:${slotId}`, raw);
+    const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
+    const parsed = parsePlayerSaveDoc(uid, raw, fallbackName, allowGm);
     const rawAccountCash = accountSnap && accountSnap.exists() ? accountSnap.data()?.cash : null;
     const accountCash =
       typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)
         ? clampInt(rawAccountCash, 0, 0, 100_000_000)
         : (readLocalAccountCash(uid) ?? parsed.cash ?? 0);
+    if (typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)) {
+      lastSyncedAccountCash.set(uid, accountCash);
+    }
     writeLocalAccountCash(uid, accountCash);
-    const strictSlotSave: PlayerSaveData = { ...parsed, userId: uid, slotId, cash: accountCash };
-    writeLocalCharacterSlot(uid, slotId, strictSlotSave);
+
+    const strictSlotSave: PlayerSaveData = {
+      ...parsed,
+      userId: uid,
+      slotId,
+      cash: accountCash,
+      ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+    };
+    const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
+    if (
+      localMeta &&
+      localMeta.save.characterClass === strictSlotSave.characterClass &&
+      localMeta.updatedAt > serverUpdatedAt + 1000
+    ) {
+      const merged: PlayerSaveData = {
+        ...localMeta.save,
+        userId: uid,
+        slotId,
+        cash: accountCash,
+        characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
+        displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
+        saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
+        updatedAt: localMeta.updatedAt,
+      };
+      writeLocalCharacterSlot(uid, slotId, merged, localMeta.updatedAt);
+      enqueuePendingSync(uid, slotId, merged, localMeta.updatedAt, 'offline', undefined, true);
+      return merged;
+    }
+    writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+    removePendingSyncEntry(uid, slotId);
     return strictSlotSave;
   } catch (err) {
     if (isFirebasePermissionError(err)) {
       handleFirestoreError(err, OperationType.GET, slotPath);
     }
-    console.warn(`loadSingleCharacterSlot(${slotId}) offline fallback:`, err);
+    console.warn(`loadSingleCharacterSlot(${slotId}) fallback to localStorage:`, err);
     const localSlots = readLocalCharacterSlots(uid, allowGm);
     return localSlots[slotId] ?? null;
   }
@@ -2629,6 +3677,79 @@ export async function createCharacterSlot(
 
   const accountDisplayName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
   const accountEmail = (activeUser.email ?? '').slice(0, 320);
+
+  const useSaveApi = await isSaveApiAvailable();
+  if (useSaveApi) {
+    const existingRemote = await loadFromSaveApi(uid).catch(() => null);
+    if (existingRemote?.found && existingRemote.blob?.slots[slotId]) {
+      throw new Error('สล็อตตัวละครนี้ถูกใช้งานแล้ว');
+    }
+    const accountMeta = await ensureUserAccountDoc(activeUser, slotId, false, true).catch(
+      (): UserAccountMeta => ({ activeSlotId: slotId, legacyMigrated: true }),
+    );
+    const accountCash = clampInt(accountMeta.cash ?? readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
+    starter.cash = accountCash;
+    mutable.cash = accountCash;
+    writeLocalAccountCash(uid, accountCash);
+
+    // Best-effort global character name lock check on Firestore without failing if quota is hit
+    if (!USE_REALTIME_DATABASE) {
+      const nameRef = doc(db, 'characterNames', nameKey);
+      try {
+        const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000);
+        if (nameSnap.exists()) {
+          const ownerData = nameSnap.data() as { ownerUid?: string; slotId?: string };
+          if (ownerData.ownerUid !== uid) {
+            throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
+          }
+        }
+        await withFirestoreTimeout(
+          setDoc(nameRef, {
+            ownerUid: uid,
+            slotId,
+            displayName: nameCheck.cleanName,
+            normalizedName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          5000,
+        ).catch(() => undefined);
+      } catch (nameErr) {
+        if (nameErr instanceof Error && nameErr.message.includes('ถูกใช้งานแล้ว')) {
+          throw nameErr;
+        }
+      }
+    }
+
+    const createdAtMs = Date.now();
+    const createdSave: PlayerSaveData = { ...starter, updatedAt: createdAtMs };
+    const blob = buildRemoteAccountBlobForMutation(
+      activeUser,
+      uid,
+      allowGm,
+      { slotId, save: createdSave, mutableFields: mutable, activeSlotId: slotId },
+      createdAtMs,
+    );
+    try {
+      await saveToSaveApi(uid, blob, createdAtMs);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถสร้างตัวละครบน Save API ได้';
+      throw new Error(msg);
+    }
+
+    lastSyncedServerData.set(`${uid}:${slotId}`, {
+      userId: uid,
+      slotId,
+      characterClass,
+      ...mutable,
+      updatedAt: createdAtMs,
+    });
+    lastSyncedAccountCash.set(uid, accountCash);
+    clearPendingRegistrationName(activeUser.email);
+    writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
+    void syncCharacterToLeaderboard(activeUser, createdSave);
+    return createdSave;
+  }
 
   try {
     if (USE_REALTIME_DATABASE && rtdb) {
@@ -3026,12 +4147,23 @@ export async function createCharacterSlot(
     );
   }
 
-  clearPendingRegistrationName(activeUser.email);
-  writeLocalCharacterSlot(uid, slotId, starter);
-  void setActiveCharacterSlot(activeUser, slotId).catch(() => undefined);
-  void syncCharacterToLeaderboard(activeUser, starter);
+  const createdAtMs = Date.now();
+  const createdSave: PlayerSaveData = { ...starter, updatedAt: createdAtMs };
+  lastSyncedServerData.set(`${uid}:${slotId}`, {
+    userId: uid,
+    slotId,
+    characterClass,
+    ...mutable,
+    updatedAt: createdAtMs,
+  });
+  lastSyncedAccountCash.set(uid, clampInt(createdSave.cash, 0, 0, 100_000_000));
 
-  return starter;
+  clearPendingRegistrationName(activeUser.email);
+  writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
+  void setActiveCharacterSlot(activeUser, slotId).catch(() => undefined);
+  void syncCharacterToLeaderboard(activeUser, createdSave);
+
+  return createdSave;
 }
 
 export async function lockCharacterSlotName(
@@ -3056,6 +4188,57 @@ export async function lockCharacterSlotName(
   const nameKey = encodeCharacterNameKey(nameCheck.cleanName);
   const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
   const slotPath = `users/${uid}/characters/${slotId}`;
+
+  const useSaveApi = await isSaveApiAvailable();
+  if (useSaveApi) {
+    const existingRemote = await loadFromSaveApi(uid).catch(() => null);
+    const rawSlot = existingRemote?.blob?.slots[slotId];
+    const localSlot = readLocalCharacterSlots(uid, allowGm)[slotId];
+    const curSave =
+      rawSlot && typeof rawSlot === 'object'
+        ? parsePlayerSaveDoc(uid, { ...rawSlot, userId: uid, slotId }, fallbackName, allowGm)
+        : localSlot;
+    if (!curSave) {
+      throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้');
+    }
+    if (!USE_REALTIME_DATABASE) {
+      try {
+        const nameRef = doc(db, 'characterNames', nameKey);
+        const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000);
+        if (nameSnap.exists()) {
+          const ownerData = nameSnap.data() as { ownerUid?: string; slotId?: string };
+          if (ownerData.ownerUid !== uid) {
+            throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
+          }
+        }
+        await withFirestoreTimeout(
+          setDoc(nameRef, {
+            ownerUid: uid,
+            slotId,
+            displayName: nameCheck.cleanName,
+            normalizedName,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+          5000,
+        ).catch(() => undefined);
+      } catch (nameErr) {
+        if (nameErr instanceof Error && nameErr.message.includes('ถูกใช้งานแล้ว')) {
+          throw nameErr;
+        }
+      }
+    }
+    const updatedSave: PlayerSaveData = {
+      ...curSave,
+      userId: uid,
+      slotId,
+      displayName: nameCheck.cleanName,
+      characterNameLocked: true,
+      updatedAt: Date.now(),
+    };
+    await saveCharacterSlot(activeUser, slotId, updatedSave);
+    return updatedSave;
+  }
 
   try {
     if (USE_REALTIME_DATABASE && rtdb) {
@@ -3379,15 +4562,29 @@ export async function lockCharacterSlotName(
 
 const inFlightSlotSaveChain = new Map<string, Promise<unknown>>();
 
-export async function saveCharacterSlot(
+export interface SaveSlotSmartOptions {
+  updatedAtMs?: number;
+  preserveServerCash?: boolean;
+  skipPendingQueueOnFail?: boolean;
+  forceUpload?: boolean;
+}
+
+export async function saveCharacterSlotSmart(
   user: User,
   slotId: CharacterSlotId,
   save: PlayerSaveData,
-): Promise<number> {
+  options?: SaveSlotSmartOptions,
+): Promise<SaveSlotSmartResult> {
   const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const uid = activeUser.uid;
+  const nowMs = options?.updatedAtMs ?? Date.now();
   if (!MAP_ID_PATTERN.test(uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
-    return clampInt(save.saveRevision, 0, 0, 1_000_000_000);
+    return {
+      revision: clampInt(save.saveRevision, 0, 0, 1_000_000_000),
+      syncedToCloud: false,
+      skippedUnchanged: false,
+      fallbackReason: 'error',
+    };
   }
   // Strict cross-slot / cross-account protection: never allow saving a different slot or account into slotId
   if (save.slotId && save.slotId !== slotId) {
@@ -3424,19 +4621,152 @@ export async function saveCharacterSlot(
           : characterClass === 'assassin'
             ? 'dagger'
             : 'sword',
+    updatedAt: nowMs,
   };
 
-  // Persist local snapshot & account cash immediately so transient network stalls never lose progress
-  writeLocalAccountCash(uid, clampInt(normalizedSave.cash, 0, 0, 100_000_000));
-  writeLocalCharacterSlot(uid, slotId, normalizedSave);
+  // Layer 1 (Local-First): Always persist to aetherknight_save_${uid}_${slotId} immediately
+  writeLocalCharacterSlot(uid, slotId, normalizedSave, nowMs);
 
-  const runSave = async (): Promise<number> => {
+  const runSave = async (): Promise<SaveSlotSmartResult> => {
     const mutable = buildMutableCharacterFields(activeUser, normalizedSave);
+    if (options?.preserveServerCash) {
+      delete mutable.cash;
+    }
     let resolvedRevision = clampInt(mutable.saveRevision, 0, 0, 1_000_000_000);
     let finalOp: OperationType = OperationType.UPDATE;
 
+    const enqueueFallback = (err: unknown, reasonHint?: CloudFallbackReason): SaveSlotSmartResult => {
+      const reason: CloudFallbackReason =
+        reasonHint ??
+        (isFirestoreQuotaError(err)
+          ? 'quota'
+          : isTransientFirestoreError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)
+            ? 'offline'
+            : 'error');
+      const friendlyMsg = formatFirestoreSaveError(err, 'ซิงค์เซฟขึ้นคลาวด์ไม่สำเร็จ');
+      if (!options?.skipPendingQueueOnFail) {
+        enqueuePendingSync(
+          uid,
+          slotId,
+          normalizedSave,
+          nowMs,
+          reason,
+          err instanceof Error ? err.message : String(err ?? ''),
+          Boolean(options?.preserveServerCash),
+        );
+      }
+      console.warn(`[saveCharacterSlotSmart] Fallback (${reason}) -> queued in ${PENDING_SYNC_STORAGE_KEY} for ${slotKey}`);
+      return {
+        revision: resolvedRevision,
+        syncedToCloud: false,
+        skippedUnchanged: false,
+        fallbackReason: reason,
+        errorMessage: friendlyMsg,
+      };
+    };
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return enqueueFallback(new Error('unavailable: browser is offline'), 'offline');
+    }
+
     try {
+      const useSaveApi = await isSaveApiAvailable();
+      if (useSaveApi) {
+        const allowGm = isSuperGmEmail(activeUser.email);
+        const prevServer = lastSyncedServerData.get(slotKey);
+        if (prevServer && !options?.forceUpload) {
+          let changedCount = 0;
+          const serverLocked =
+            prevServer.characterNameLocked === true &&
+            typeof prevServer.displayName === 'string' &&
+            prevServer.displayName.length >= 1;
+          for (const [k, v] of Object.entries(mutable)) {
+            if (k === 'updatedAt' || k === 'saveRevision') continue;
+            if (options?.preserveServerCash && k === 'cash') continue;
+            if (serverLocked && (k === 'displayName' || k === 'characterNameLocked')) continue;
+            if (!(k in prevServer) || stableJson(prevServer[k]) !== stableJson(v)) {
+              changedCount += 1;
+              break;
+            }
+          }
+          const isQueued = readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId);
+          if (changedCount === 0 && !isQueued) {
+            const prevRev =
+              typeof prevServer.saveRevision === 'number' && Number.isFinite(prevServer.saveRevision)
+                ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
+                : resolvedRevision;
+            return {
+              revision: prevRev,
+              syncedToCloud: true,
+              skippedUnchanged: true,
+              fallbackReason: null,
+            };
+          }
+        }
+
+        const accountBlob = buildRemoteAccountBlobForMutation(
+          activeUser,
+          uid,
+          allowGm,
+          {
+            slotId,
+            save: normalizedSave,
+            mutableFields: mutable,
+            preserveServerCash: options?.preserveServerCash,
+          },
+          nowMs,
+        );
+
+        try {
+          await saveToSaveApi(uid, accountBlob, nowMs);
+        } catch (saveApiErr) {
+          if (saveApiErr instanceof SaveApiRequestError) {
+            return enqueueFallback(saveApiErr, saveApiErr.reason);
+          }
+          return enqueueFallback(saveApiErr, 'offline');
+        }
+
+        const syncedSnapshot: Record<string, unknown> = {
+          userId: uid,
+          slotId,
+          characterClass,
+          ...mutable,
+          saveRevision: resolvedRevision,
+          updatedAt: nowMs,
+        };
+        lastSyncedServerData.set(slotKey, syncedSnapshot);
+        removePendingSyncEntry(uid, slotId);
+
+        const syncedSave: PlayerSaveData = {
+          ...normalizedSave,
+          saveRevision: resolvedRevision,
+          updatedAt: nowMs,
+        };
+        writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs);
+
+        // Keep PromptPay / Account-wide Cash synchronized on Firestore only when Cash actually changed
+        const syncedCash = clampInt(syncedSave.cash, 0, 0, 100_000_000);
+        if (!options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash) {
+          await saveAccountCash(activeUser, syncedCash)
+            .then(() => {
+              lastSyncedAccountCash.set(uid, syncedCash);
+            })
+            .catch((cashErr) => {
+              console.warn('[saveCharacterSlotSmart] Account cash sync notice:', cashErr);
+            });
+        }
+        void syncCharacterToLeaderboard(activeUser, syncedSave);
+        return {
+          revision: resolvedRevision,
+          syncedToCloud: true,
+          skippedUnchanged: false,
+          fallbackReason: null,
+        };
+      }
+
       if (USE_REALTIME_DATABASE && rtdb) {
+        const syncedCash = clampInt(normalizedSave.cash, 0, 0, 100_000_000);
+        const shouldSyncCash = !options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash;
         await Promise.all([
           withFirestoreTimeout(
             rtdbSet(rtdbRef(rtdb, slotPath), {
@@ -3448,20 +4778,58 @@ export async function saveCharacterSlot(
             }),
             14000,
           ),
-          saveAccountCash(activeUser, normalizedSave.cash ?? 0),
+          ...(shouldSyncCash ? [saveAccountCash(activeUser, syncedCash)] : []),
         ]);
-        return resolvedRevision;
+        if (shouldSyncCash) lastSyncedAccountCash.set(uid, syncedCash);
+        lastSyncedServerData.set(slotKey, { userId: uid, slotId, characterClass, ...mutable, updatedAt: nowMs });
+        removePendingSyncEntry(uid, slotId);
+        return { revision: resolvedRevision, syncedToCloud: true, skippedUnchanged: false, fallbackReason: null };
       }
 
       const slotRef = doc(db, 'users', uid, 'characters', slotId);
-      // Include immutable identity keys (userId, slotId, characterClass) in updateDoc so Firestore Rules
-      // atomically reject any mismatched class or slot write (unchanged values are ignored by affectedKeys).
       const guardedUpdatePayload: Record<string, unknown> = {
         userId: uid,
         slotId,
         characterClass,
         ...mutable,
       };
+
+      // Build minimal delta patch against last synced Firestore snapshot so unchanged fields (gearItems, etc.) aren't re-sent
+      let payloadForAttempt: Record<string, unknown> = guardedUpdatePayload;
+      const prevServer = lastSyncedServerData.get(slotKey);
+      if (prevServer) {
+        const cleanupPatch = buildLegacyCleanupFields(prevServer);
+        const deltaPatch: Record<string, unknown> = {
+          ...cleanupPatch,
+        };
+        let changedCount = 0;
+        const serverLocked = prevServer.characterNameLocked === true && typeof prevServer.displayName === 'string' && prevServer.displayName.length >= 1;
+        for (const [k, v] of Object.entries(guardedUpdatePayload)) {
+          if (k === 'updatedAt' || k === 'saveRevision' || k in cleanupPatch) continue;
+          if ((k === 'userId' || k === 'slotId' || k === 'characterClass') && prevServer[k] === v) continue;
+          if (serverLocked && (k === 'displayName' || k === 'characterNameLocked')) continue;
+          if (!(k in prevServer) || stableJson(prevServer[k]) !== stableJson(v)) {
+            deltaPatch[k] = v;
+            changedCount += 1;
+          }
+        }
+        if (changedCount === 0 && Object.keys(cleanupPatch).length === 0) {
+          removePendingSyncEntry(uid, slotId);
+          const prevRev =
+            typeof prevServer.saveRevision === 'number' && Number.isFinite(prevServer.saveRevision)
+              ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
+              : resolvedRevision;
+          return {
+            revision: prevRev,
+            syncedToCloud: true,
+            skippedUnchanged: true,
+            fallbackReason: null,
+          };
+        }
+        deltaPatch.saveRevision = resolvedRevision;
+        deltaPatch.updatedAt = serverTimestamp();
+        payloadForAttempt = deltaPatch;
+      }
 
       const writeSlot = async (payloadToWrite: Record<string, unknown>, timeoutMs = 14000): Promise<void> => {
         finalOp = OperationType.UPDATE;
@@ -3473,7 +4841,6 @@ export async function saveCharacterSlot(
               ? String((updateErr as { code: unknown }).code).toLowerCase()
               : '';
           if (code.includes('not-found')) {
-            // Never resurrect a deleted character slot during autosave
             removeLocalCharacterSlot(uid, slotId);
             throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
           }
@@ -3481,13 +4848,15 @@ export async function saveCharacterSlot(
         }
       };
 
+      let finalWrittenPayload: Record<string, unknown> = payloadForAttempt;
       try {
-        await writeSlot(guardedUpdatePayload, 14000);
+        await writeSlot(payloadForAttempt, 14000);
       } catch (firstErr) {
+        if (isFirestoreQuotaError(firstErr)) {
+          return enqueueFallback(firstErr, 'quota');
+        }
         if (isFirebasePermissionError(firstErr)) {
           await activeUser.getIdToken(true).catch(() => undefined);
-          // Inspect existing server document on permission error so legacy fields, stale revisions,
-          // or locked name/class metadata can be reconciled safely via updateDoc ONLY (NEVER deleteDoc!).
           let healedPayload: Record<string, unknown> | null = null;
           let serverDataSnapshot: Record<string, unknown> | null = null;
           try {
@@ -3499,6 +4868,7 @@ export async function saveCharacterSlot(
             }
             const serverData = serverSnap.data() as Record<string, unknown>;
             serverDataSnapshot = serverData;
+            lastSyncedServerData.set(slotKey, serverData);
             const cleanupPatch = buildLegacyCleanupFields(serverData);
             const hasValidServerClass =
               serverData.characterClass === 'knight' ||
@@ -3529,7 +4899,6 @@ export async function saveCharacterSlot(
               ...cleanupPatch,
               saveRevision: nextRev,
             };
-            // Omit already-valid immutable identity keys so strict diff/affectedKeys rules never trip
             if (serverData.userId === uid) delete nextPatch.userId;
             if (serverData.slotId === slotId) delete nextPatch.slotId;
             if (hasValidServerClass) delete nextPatch.characterClass;
@@ -3541,193 +4910,104 @@ export async function saveCharacterSlot(
               nextPatch.displayName = serverDisplayName;
               if (serverLocked) nextPatch.characterNameLocked = true;
             }
-            healedPayload = nextPatch;
+            const deltaPatch: Record<string, unknown> = {
+              ...cleanupPatch,
+              saveRevision: nextRev,
+              updatedAt: serverTimestamp(),
+            };
+            for (const [k, v] of Object.entries(nextPatch)) {
+              if (k === 'updatedAt' || k === 'saveRevision' || k in cleanupPatch) continue;
+              if (!(k in serverData) || stableJson(serverData[k]) !== stableJson(v)) {
+                deltaPatch[k] = v;
+              }
+            }
+            healedPayload = deltaPatch;
           } catch (probeErr) {
             if (probeErr instanceof Error && probeErr.message.includes('ไม่พบข้อมูลตัวละครในสล็อตนี้')) {
               throw probeErr;
             }
-            healedPayload = guardedUpdatePayload;
+            if (isFirestoreQuotaError(probeErr)) {
+              return enqueueFallback(probeErr, 'quota');
+            }
+            healedPayload = payloadForAttempt;
           }
           try {
+            finalWrittenPayload = healedPayload;
             await writeSlot(healedPayload, 14000);
           } catch (retryErr) {
+            if (isFirestoreQuotaError(retryErr)) {
+              return enqueueFallback(retryErr, 'quota');
+            }
+            if (isTransientFirestoreError(retryErr)) {
+              return enqueueFallback(retryErr, 'offline');
+            }
             if (isFirebasePermissionError(retryErr) && serverDataSnapshot) {
-              const failedRules: string[] = [];
-              const p = serverDataSnapshot;
-              const d: Record<string, unknown> = { ...p, ...healedPayload };
-              const isPlainMap = (v: unknown): v is Record<string, unknown> =>
-                typeof v === 'object' && v !== null && !Array.isArray(v);
-              const payloadUnknownKeys = Object.keys(healedPayload).filter((k) => !CHARACTER_SLOT_ALLOWED_KEYS.has(k));
-              const serverUnknownKeys = Object.keys(p).filter((k) => !CHARACTER_SLOT_ALLOWED_KEYS.has(k));
-              const requiredKeys = [
-                'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
-                'level', 'exp', 'gold', 'equippedSet', 'equippedGear',
-                'armorEquipped', 'weaponMode', 'learnedSkills',
-                'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt',
-              ];
-              const missingRequiredKeys = requiredKeys.filter((k) => !(k in d));
-              const isDeleteSentinel = (v: unknown): boolean =>
-                typeof v === 'object' && v !== null && '_methodName' in v && (v as { _methodName?: unknown })._methodName === 'deleteField';
-              const removedRequiredKeys = [...requiredKeys, 'saveRevision', 'createdAt'].filter(
-                (k) => k in p && isDeleteSentinel(healedPayload[k]),
-              );
-              const undefinedKeys = Object.keys(healedPayload).filter((k) => healedPayload[k] === undefined);
-              const cashPotionKeys = new Set([
-                'cash_exp_x2_1h', 'cash_exp_x5_10m', 'cash_guild_exp_x2_1h',
-                'cash_speed_10_10m', 'cash_atk_spd_10_10m',
-                'cash_atk_def_lv1_10m', 'cash_atk_def_lv2_10m', 'cash_atk_def_lv3_10m',
-                'cash_crit_x2_10m',
-              ]);
-              const cashPotionsUnknown = isPlainMap(d.cashPotions)
-                ? Object.keys(d.cashPotions).filter((k) => !cashPotionKeys.has(k))
-                : [];
-              const alloc = isPlainMap(d.allocatedStats) ? d.allocatedStats : null;
-              const allocKeys = alloc ? Object.keys(alloc) : [];
-              const allocSum = alloc
-                ? Number(alloc.str ?? 0) + Number(alloc.agi ?? 0) + Number(alloc.int ?? 0) + Number(alloc.vit ?? 0)
-                : 0;
-              const skills = Array.isArray(d.learnedSkills) ? d.learnedSkills : [];
-              const displayName = typeof d.displayName === 'string' ? d.displayName : '';
-              const guildName = typeof d.guildName === 'string' ? d.guildName : '';
-              const guildId = typeof d.guildId === 'string' ? d.guildId : '';
-              const lastTradeId = typeof d.lastTradeId === 'string' ? d.lastTradeId : '';
-              const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-
-              if (auth.currentUser?.uid !== uid) failedRules.push('authUid!=uid');
-              if (payloadUnknownKeys.length > 0) failedRules.push('payloadUnknownKeys');
-              if (serverUnknownKeys.length > 0) failedRules.push('serverUnknownKeys');
-              if (missingRequiredKeys.length > 0) failedRules.push('missingRequiredKeys');
-              if (removedRequiredKeys.length > 0) failedRules.push('removedRequiredKeys');
-              if (undefinedKeys.length > 0) failedRules.push('undefinedKeys');
-              if (d.userId !== uid) failedRules.push('userId!=uid');
-              if ('userId' in p && p.userId !== d.userId) failedRules.push('userId!=prev');
-              if (d.slotId !== slotId) failedRules.push('slotId!=slot');
-              if ('slotId' in p && p.slotId !== d.slotId) failedRules.push('slotId!=prev');
-              if ('characterClass' in p && p.characterClass !== d.characterClass) failedRules.push('class!=prev');
-              if (typeof d.characterClass !== 'string' || !['knight', 'elf', 'mage', 'assassin'].includes(d.characterClass)) failedRules.push('characterClass');
-              if (typeof d.displayName !== 'string' || displayName.length < 1 || displayName.length > 48) failedRules.push('displayNameLen');
-              if (typeof d.characterNameLocked !== 'boolean') failedRules.push('characterNameLockedType');
-              if (!isFiniteNum(d.level) || d.level < 1 || d.level > 100) failedRules.push('levelBounds');
-              if (!isFiniteNum(d.exp) || d.exp < 0 || d.exp > 10_000_000) failedRules.push('expBounds');
-              if (!isFiniteNum(d.gold) || d.gold < 0 || d.gold > MAX_GOLD) failedRules.push('goldBounds');
-              if ('cash' in d && (!isFiniteNum(d.cash) || d.cash < 0 || d.cash > 100_000_000)) failedRules.push('cashBounds');
-              if ('cashPotions' in d && (!isPlainMap(d.cashPotions) || cashPotionsUnknown.length > 0)) failedRules.push('cashPotions');
-              if ('dungeonTickets' in d && (!isFiniteNum(d.dungeonTickets) || d.dungeonTickets < 0 || d.dungeonTickets > 999)) failedRules.push('dungeonTicketsBounds');
-              if (!isFiniteNum(d.playerHp) || d.playerHp < 0 || d.playerHp > 500_000) failedRules.push('playerHpBounds');
-              if (!['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'].includes(String(d.equippedSet))) failedRules.push('equippedSet');
-              if (!isPlainMap(d.equippedGear)) failedRules.push('equippedGearType');
-              if ('allocatedStats' in d) {
-                if (
-                  !alloc ||
-                  allocKeys.length !== 4 ||
-                  !['str', 'agi', 'int', 'vit'].every((k) => k in alloc && isFiniteNum(alloc[k]) && (alloc[k] as number) >= 0 && (alloc[k] as number) <= 500) ||
-                  allocSum > 500
-                ) {
-                  failedRules.push('allocatedStats');
-                }
-              }
-              if ('gearSpecialOptions' in d && (!isPlainMap(d.gearSpecialOptions) || Object.keys(d.gearSpecialOptions).length > 60)) failedRules.push('gearSpecialOptions');
-              if ('gearItems' in d && (!Array.isArray(d.gearItems) || d.gearItems.length > 220)) failedRules.push('gearItems');
-              if ('equippedGearIds' in d && !isPlainMap(d.equippedGearIds)) failedRules.push('equippedGearIdsType');
-              if ('guildId' in d && (typeof d.guildId !== 'string' || guildId.length > 128)) failedRules.push('guildId');
-              if ('guildName' in d && (typeof d.guildName !== 'string' || guildName.length > 48)) failedRules.push('guildName');
-              if ('guildRole' in d && (typeof d.guildRole !== 'string' || !['none', 'leader', 'vice_leader', 'member'].includes(d.guildRole))) failedRules.push('guildRole');
-              if ('transformUnlocked' in d && typeof d.transformUnlocked !== 'boolean') failedRules.push('transformUnlockedType');
-              if ('transformQuestStatus' in d && (typeof d.transformQuestStatus !== 'string' || d.transformQuestStatus.length > 16 || !['not_started', 'active', 'completed'].includes(d.transformQuestStatus))) failedRules.push('transformQuestStatus');
-              if ('transformQuestKills' in d && (!isFiniteNum(d.transformQuestKills) || d.transformQuestKills < 0 || d.transformQuestKills > 50)) failedRules.push('transformQuestKills');
-              if ('saveRevision' in d && (!isFiniteNum(d.saveRevision) || d.saveRevision < 0 || d.saveRevision > 1_000_000_000)) failedRules.push('saveRevision');
-              if ('lastTradeId' in d && (typeof d.lastTradeId !== 'string' || lastTradeId.length > 64)) failedRules.push('lastTradeId');
-              if (typeof d.armorEquipped !== 'boolean') failedRules.push('armorEquippedType');
-              if (typeof d.weaponMode !== 'string' || !['sword', 'bow', 'orb', 'dagger'].includes(d.weaponMode)) failedRules.push('weaponMode');
-              if (!Array.isArray(d.learnedSkills) || skills.length < 1 || skills.length > 64 || typeof skills[0] !== 'string' || skills[0].length < 1 || skills[0].length > 48) failedRules.push('learnedSkills');
-              if (typeof d.lastMapId !== 'string' || d.lastMapId.length < 1 || d.lastMapId.length > 64 || !MAP_ID_PATTERN.test(d.lastMapId)) failedRules.push('lastMapId');
-              if (!isFiniteNum(d.lastPosX) || ('lastPosY' in d && !isFiniteNum(d.lastPosY)) || !isFiniteNum(d.lastPosZ) || !isFiniteNum(d.lastYaw)) failedRules.push('coords');
-              if ('createdAt' in p && !isFirestoreTimestampLike(p.createdAt)) failedRules.push('prevCreatedAtNotTs');
-              if (!('updatedAt' in healedPayload)) failedRules.push('missingUpdatedAt');
-
-              let docBytesApprox = -1;
-              try {
-                docBytesApprox = JSON.stringify(d).length;
-              } catch {
-                docBytesApprox = -2;
-              }
-
               console.error('[saveCharacterSlot] Retry permission-denied; preserving existing server document (no delete):', {
                 slotId,
-                failedRules,
-                payloadUnknownKeys,
-                serverUnknownKeys,
-                missingRequiredKeys,
-                removedRequiredKeys,
-                undefinedKeys,
-                authUidMatch: auth.currentUser?.uid === uid,
-                payloadKeysCount: Object.keys(healedPayload).length,
-                serverKeysCount: Object.keys(p).length,
-                mergedKeysCount: Object.keys(d).length,
-                docBytesApprox,
-                serverHasUserId: 'userId' in p,
-                serverUserIdMatch: p.userId === uid,
-                serverSlotIdMatch: p.slotId === slotId,
-                serverClass: p.characterClass,
-                serverNameLocked: p.characterNameLocked === true,
-                displayNameLen: displayName.length,
-                guildNameLen: guildName.length,
-                level: d.level,
-                exp: d.exp,
-                gold: d.gold,
-                cash: d.cash,
-                dungeonTickets: d.dungeonTickets,
-                playerHp: d.playerHp,
-                equippedSet: d.equippedSet,
-                weaponMode: d.weaponMode,
-                alloc,
-                allocKeys,
-                allocSum,
-                skillsLen: skills.length,
-                skill0: skills[0],
-                coords: [d.lastPosX, d.lastPosY, d.lastPosZ, d.lastYaw],
-                transformUnlocked: d.transformUnlocked,
-                transformQuestStatus: d.transformQuestStatus,
-                transformQuestKills: d.transformQuestKills,
-                serverSaveRevision: p.saveRevision,
-                nextSaveRevision: d.saveRevision,
-                hasLastTradeId: 'lastTradeId' in d,
-                cashPotionsUnknown,
-                createdAtIsTs: isFirestoreTimestampLike(p.createdAt),
-                lastMapId: d.lastMapId,
-                specialOptCount: isPlainMap(d.gearSpecialOptions) ? Object.keys(d.gearSpecialOptions).length : -1,
-                gearItemsLen: Array.isArray(d.gearItems) ? d.gearItems.length : -1,
-                updatedAtType: typeof healedPayload.updatedAt,
+                deltaKeys: Object.keys(healedPayload).filter((k) => k !== 'updatedAt'),
               });
             }
             throw retryErr;
           }
         } else if (isTransientFirestoreError(firstErr)) {
-          // Single backoff retry for temporary WebChannel/mobile stalls
           await new Promise<void>((resolve) => {
             globalThis.setTimeout(resolve, 600);
           });
-          await writeSlot(guardedUpdatePayload, 16000);
+          try {
+            await writeSlot(payloadForAttempt, 16000);
+          } catch (retryTransientErr) {
+            if (isFirestoreQuotaError(retryTransientErr)) {
+              return enqueueFallback(retryTransientErr, 'quota');
+            }
+            if (isTransientFirestoreError(retryTransientErr)) {
+              return enqueueFallback(retryTransientErr, 'offline');
+            }
+            throw retryTransientErr;
+          }
         } else {
           throw firstErr;
         }
       }
 
-      const syncedSave: PlayerSaveData = { ...normalizedSave, saveRevision: resolvedRevision };
-      writeLocalCharacterSlot(uid, slotId, syncedSave);
-      await saveAccountCash(activeUser, syncedSave.cash ?? 0).catch((cashErr) => {
-        console.warn('[saveCharacterSlot] Account cash sync notice:', cashErr);
-      });
+      const prevBaseline = lastSyncedServerData.get(slotKey) ?? {};
+      const nextBaseline: Record<string, unknown> = {
+        ...prevBaseline,
+        ...finalWrittenPayload,
+        saveRevision: resolvedRevision,
+        updatedAt: nowMs,
+      };
+      lastSyncedServerData.set(slotKey, nextBaseline);
+      removePendingSyncEntry(uid, slotId);
+
+      const syncedSave: PlayerSaveData = { ...normalizedSave, saveRevision: resolvedRevision, updatedAt: nowMs };
+      writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs);
+
+      const syncedCash = clampInt(syncedSave.cash, 0, 0, 100_000_000);
+      if (!options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash) {
+        await saveAccountCash(activeUser, syncedCash)
+          .then(() => {
+            lastSyncedAccountCash.set(uid, syncedCash);
+          })
+          .catch((cashErr) => {
+            console.warn('[saveCharacterSlot] Account cash sync notice:', cashErr);
+          });
+      }
       void syncCharacterToLeaderboard(activeUser, syncedSave);
-      return resolvedRevision;
+      return {
+        revision: resolvedRevision,
+        syncedToCloud: true,
+        skippedUnchanged: false,
+        fallbackReason: null,
+      };
     } catch (err) {
       if (err instanceof Error && err.message.includes('ไม่พบข้อมูลตัวละครในสล็อตนี้')) {
         throw err;
       }
+      if (isFirestoreQuotaError(err)) {
+        return enqueueFallback(err, 'quota');
+      }
       if (isTransientFirestoreError(err)) {
-        // Local progress is already saved above; surface a recoverable warning without a fatal Firestore error log
-        console.warn('[saveCharacterSlot] Transient timeout/network stall on', slotPath, '— keeping local backup for next sync.');
-        throw new Error('unavailable: firestore operation timed out');
+        return enqueueFallback(err, 'offline');
       }
       handleFirestoreError(err, finalOp, slotPath);
     }
@@ -3746,14 +5026,248 @@ export async function saveCharacterSlot(
   }
 }
 
+export async function saveCharacterSlot(
+  user: User,
+  slotId: CharacterSlotId,
+  save: PlayerSaveData,
+): Promise<number> {
+  const res = await saveCharacterSlotSmart(user, slotId, save);
+  return res.revision;
+}
+
+/**
+ * Synchronous, non-blocking save designed for:
+ * - pagehide / beforeunload / visibilitychange (hidden)
+ * - switching character slots
+ * - switching account / logout
+ * Writes to localStorage immediately first, then dispatches `fetch(..., { keepalive: true })`
+ * (with `sendBeacon` fallback) and queues into `aetherknight_pending_sync` on error.
+ */
+export function flushCharacterSlotKeepalive(
+  user: User,
+  slotId: CharacterSlotId,
+  save: PlayerSaveData,
+  options?: { updatedAtMs?: number; preserveServerCash?: boolean },
+): boolean {
+  const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const uid = activeUser.uid;
+  if (!MAP_ID_PATTERN.test(uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
+    return false;
+  }
+  if ((save.slotId && save.slotId !== slotId) || (save.userId && save.userId !== uid)) {
+    return false;
+  }
+
+  const nowMs = options?.updatedAtMs ?? Date.now();
+  const characterClass = sanitizeCharacterClass(save.characterClass);
+  const normalizedSave: PlayerSaveData = {
+    ...save,
+    userId: uid,
+    slotId,
+    characterClass,
+    weaponMode:
+      characterClass === 'elf'
+        ? 'bow'
+        : characterClass === 'mage'
+          ? 'orb'
+          : characterClass === 'assassin'
+            ? 'dagger'
+            : 'sword',
+    updatedAt: nowMs,
+  };
+
+  // Layer 1 (Local-First): always persist immediately before network dispatch
+  writeLocalCharacterSlot(uid, slotId, normalizedSave, nowMs);
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    enqueuePendingSync(
+      uid,
+      slotId,
+      normalizedSave,
+      nowMs,
+      'offline',
+      'Browser is offline during keepalive save',
+      Boolean(options?.preserveServerCash),
+    );
+    return false;
+  }
+
+  const allowGm = isSuperGmEmail(activeUser.email);
+  const mutable = buildMutableCharacterFields(activeUser, normalizedSave);
+  if (options?.preserveServerCash) {
+    delete mutable.cash;
+  }
+  const accountBlob = buildRemoteAccountBlobForMutation(
+    activeUser,
+    uid,
+    allowGm,
+    {
+      slotId,
+      save: normalizedSave,
+      mutableFields: mutable,
+      preserveServerCash: options?.preserveServerCash,
+    },
+    nowMs,
+  );
+
+  // Optimistically queue so even abrupt tab termination before response never loses data
+  enqueuePendingSync(
+    uid,
+    slotId,
+    normalizedSave,
+    nowMs,
+    'offline',
+    'Keepalive save dispatched',
+    Boolean(options?.preserveServerCash),
+  );
+
+  const resolvedRevision = clampInt(mutable.saveRevision, 0, 0, 1_000_000_000);
+  const slotKey = `${uid}:${slotId}`;
+
+  return sendSaveApiKeepalive(uid, accountBlob, nowMs, {
+    onSuccess: () => {
+      lastSyncedServerData.set(slotKey, {
+        userId: uid,
+        slotId,
+        characterClass,
+        ...mutable,
+        saveRevision: resolvedRevision,
+        updatedAt: nowMs,
+      });
+      removePendingSyncEntry(uid, slotId);
+    },
+    onError: (reason, message) => {
+      enqueuePendingSync(
+        uid,
+        slotId,
+        normalizedSave,
+        nowMs,
+        reason,
+        message,
+        Boolean(options?.preserveServerCash),
+      );
+    },
+  });
+}
+
+let pendingQueueFlushInFlight: Promise<{
+  syncedCount: number;
+  remainingCount: number;
+  hitQuota: boolean;
+  lastErrorReason: CloudFallbackReason | null;
+}> | null = null;
+
+export async function flushPendingSyncQueue(user: User): Promise<{
+  syncedCount: number;
+  remainingCount: number;
+  hitQuota: boolean;
+  lastErrorReason: CloudFallbackReason | null;
+}> {
+  if (pendingQueueFlushInFlight) return pendingQueueFlushInFlight;
+  const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const uid = activeUser.uid;
+  const task = (async () => {
+    const allEntries = readPendingSyncQueue();
+    const userEntries = allEntries.filter((e) => e.uid === uid);
+    if (userEntries.length === 0) {
+      return { syncedCount: 0, remainingCount: 0, hitQuota: false, lastErrorReason: null };
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return {
+        syncedCount: 0,
+        remainingCount: userEntries.length,
+        hitQuota: false,
+        lastErrorReason: 'offline' as const,
+      };
+    }
+    let syncedCount = 0;
+    let hitQuota = false;
+    let lastErrorReason: CloudFallbackReason | null = null;
+    for (const entry of userEntries) {
+      try {
+        const res = await saveCharacterSlotSmart(activeUser, entry.slotId, entry.save, {
+          updatedAtMs: entry.updatedAt || Date.now(),
+          // CRITICAL: Never let offline localStorage overwrite Firestore/Worker PromptPay Cash balance
+          preserveServerCash: true,
+        });
+        if (res.syncedToCloud) {
+          syncedCount += 1;
+        } else {
+          lastErrorReason = res.fallbackReason;
+          if (res.fallbackReason === 'quota') {
+            hitQuota = true;
+            break;
+          }
+          if (res.fallbackReason === 'offline') {
+            break;
+          }
+        }
+      } catch (err) {
+        if (isFirestoreQuotaError(err)) {
+          hitQuota = true;
+          lastErrorReason = 'quota';
+          break;
+        }
+        lastErrorReason = isTransientFirestoreError(err) ? 'offline' : 'error';
+      }
+    }
+    const remaining = readPendingSyncQueue().filter((e) => e.uid === uid).length;
+    return { syncedCount, remainingCount: remaining, hitQuota, lastErrorReason };
+  })();
+
+  pendingQueueFlushInFlight = task;
+  try {
+    return await task;
+  } finally {
+    if (pendingQueueFlushInFlight === task) {
+      pendingQueueFlushInFlight = null;
+    }
+  }
+}
+
 export async function deleteCharacterSlot(user: User, slotId: CharacterSlotId): Promise<void> {
   const uid = user.uid;
   if (!MAP_ID_PATTERN.test(uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
     throw new Error('สล็อตตัวละครไม่ถูกต้อง');
   }
   const slotPath = `users/${uid}/characters/${slotId}`;
-  const localSlots = readLocalCharacterSlots(uid, isSuperGmEmail(user.email));
-  const localName = localSlots[slotId]?.displayName;
+  const allowGm = isSuperGmEmail(user.email);
+  const preserveGmAccount = isGmAccountEmail(user.email);
+  const localSlots = preserveGmAccount ? readLocalCharacterSlots(uid, true) : {};
+  const lastServerDisplayName =
+    typeof lastSyncedServerData.get(`${uid}:${slotId}`)?.displayName === 'string'
+      ? (lastSyncedServerData.get(`${uid}:${slotId}`)!.displayName as string)
+      : undefined;
+  const localName = localSlots[slotId]?.displayName ?? lastServerDisplayName;
+
+  const useSaveApi = await isSaveApiAvailable();
+  if (useSaveApi) {
+    try {
+      const nowMs = Date.now();
+      const activeUser = auth.currentUser && auth.currentUser.uid === uid ? auth.currentUser : user;
+      const nextBlob = buildRemoteAccountBlobForMutation(
+        activeUser,
+        uid,
+        allowGm,
+        { slotId, deleteSlot: true },
+        nowMs,
+      );
+      await saveToSaveApi(uid, nextBlob, nowMs);
+      lastSyncedServerData.delete(`${uid}:${slotId}`);
+      removeLocalCharacterSlot(uid, slotId, true);
+      if (localName && !USE_REALTIME_DATABASE) {
+        void withFirestoreTimeout(
+          deleteDoc(doc(db, 'characterNames', encodeCharacterNameKey(localName))),
+          5000,
+        ).catch(() => undefined);
+      }
+      void removeLeaderboardSlot(user, slotId);
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถลบตัวละครบน Save API ได้';
+      throw new Error(msg);
+    }
+  }
 
   try {
     if (USE_REALTIME_DATABASE && rtdb) {
@@ -4493,22 +6007,39 @@ export async function leaveGuildInFirebase(
       await saveGuildToFirebase({ ...loaded, members: remainingMembers });
       return;
     }
-    await withFirestoreTimeout(
-      updateDoc(doc(db, 'guilds', guildId), {
-        members: remainingMembers,
-        memberUids: Array.from(memberUidSet).slice(0, MAX_GUILD_MEMBERS),
-        updatedAt: serverTimestamp(),
-      }),
-      8000,
-    );
-    await syncPublicGuildRankingDoc(guildId, {
-      name: loaded.name,
-      leaderName: loaded.leaderName,
-      level: loaded.level ?? 1,
-      points: loaded.points ?? 0,
-      totalPoints: loaded.totalPoints ?? loaded.points ?? 0,
+    const publicMembers = remainingMembers.slice(0, MAX_GUILD_MEMBERS).map((m) => ({
+      name: (m.name || 'Knight').slice(0, 48),
+      level: Math.max(1, Math.min(100, Math.round(m.level || 1))),
+      characterClass:
+        m.characterClass === 'elf' ||
+        m.characterClass === 'mage' ||
+        m.characterClass === 'assassin'
+          ? m.characterClass
+          : 'knight',
+      role:
+        m.role === 'leader' || m.role === 'vice_leader' ? m.role : 'member',
+      contributedPoints: Math.max(0, Math.round(m.contributedPoints || 0)),
+    }));
+    const cleanPoints = clampInt(loaded.points ?? 0, 0, 0, 10000000);
+    const cleanTotalPoints = clampInt(loaded.totalPoints ?? loaded.points ?? 0, cleanPoints, 0, 100000000);
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'guilds', guildId), {
       members: remainingMembers,
+      memberUids: Array.from(memberUidSet).slice(0, MAX_GUILD_MEMBERS),
+      updatedAt: serverTimestamp(),
     });
+    batch.set(doc(db, 'guildRankings', guildId), {
+      guildId,
+      name: loaded.name.slice(0, 48),
+      leaderName: loaded.leaderName.slice(0, 48),
+      level: clampGuildLevel(loaded.level ?? 1),
+      points: cleanPoints,
+      totalPoints: cleanTotalPoints,
+      memberCount: publicMembers.length,
+      members: publicMembers,
+      updatedAt: serverTimestamp(),
+    });
+    await withFirestoreTimeout(batch.commit(), 8000);
   } catch (err) {
     if (isFirebasePermissionError(err)) {
       handleFirestoreError(err, OperationType.WRITE, guildPath);

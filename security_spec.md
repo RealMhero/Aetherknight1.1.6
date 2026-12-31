@@ -57,7 +57,15 @@
 - **Monotonic Anti-Rollback Revision**: Once `saveRevision` exists on a character slot, updates cannot decrease `saveRevision`.
 - **Immutable Trade Audit Log (`/trades/{tradeId}`)**: Trade receipts require two distinct participant UIDs (`partyAUid != partyBUid`), authenticated caller participation, server timestamp (`createdAt == request.time`), bounded gold/item lists (`<= 12`), and forbid all updates and deletes.
 
-## 4. Public Non-PII Portal Collections
-- **`/serverStats/{statId}`**: Public `get` only (`list` denied). Admin create/update requires verified admin email; signed-in users may atomically increment `totalAccounts` by `+1` on `global` **only** inside the same transaction that creates their brand-new `/users/{uid}` document (`!exists(/users/{uid}) && existsAfter(/users/{uid})`).
-- **`/leaderboard/{entryId}`**: Zero-PII public ranking entries keyed strictly by `{ownerUid}_{slotId}`. Owners may create/update/delete only their own entry and cannot set `isGm: true` (unless verified admin) or `isSeeded: true`.
-- **`/news/{newsId}` & `/libraryGuides/{guideId}`**: Public read; create, update, and delete restricted strictly to verified admins.
+## 4. Website Portal Collections Invariants
+6. **Public Leaderboard (`/leaderboard/{entryId}`)**:
+   - Strictly non-PII character summary (`entryId == ownerUid + '_' + slotId`), `ownerUid == request.auth.uid`, `level` bounded `1..70`, `combatPower` bounded `0..10000000`.
+   - `isGm` can ONLY be `true` when `isVerifiedAdmin()` is true.
+   - Public `get` and `list` allowed (no PII stored); `create`/`update` requires authenticated owner (`ownerUid == request.auth.uid`) or verified admin; `createdAt == request.time` on create and immutable on update.
+7. **News & Library Guides (`/news/{newsId}`, `/libraryGuides/{guideId}`)**:
+   - Public `get` and `list` allowed; `create`, `update`, `delete` restricted strictly to `isVerifiedAdmin()` (`email_verified == true`).
+8. **Aggregate Server Telemetry (`/serverStats/{statId}`)**:
+   - Public `get` allowed (`list` disabled); creation restricted to `isVerifiedAdmin()`.
+   - Non-admin signed-in members may ONLY execute an atomic `+1` `totalAccounts` increment (`incoming().totalAccounts == existing().totalAccounts + 1 && affectedKeys().hasOnly(['totalAccounts', 'updatedAt'])`).
+9. **Immutable Top-Up Receipts (`/users/{userId}/topups/{topupId}`)**:
+   - Enforces Master Gate (`exists(/databases/$(database)/documents/users/$(userId))`), strict owner identity (`isOwner(userId)` & `userId == request.auth.uid`), valid package ID allowlist, server-validated math (`totalPoints == basePoints + bonusPoints`), `createdAt == request.time`, and forbids all updates and deletes (`allow update, delete: if false;`).

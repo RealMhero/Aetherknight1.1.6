@@ -3,6 +3,7 @@ import {
   ARMOR_SET_ORDER,
   DEFAULT_EQUIPPED_GEAR,
   getDominantArmorTier,
+  type ArmorPlus15PieceFlags,
   type ArmorSetTier,
   type EquippedGearMap,
   type GearPieceSlot,
@@ -57,6 +58,7 @@ import {
   KNIGHT_SWORD_GRIP_CONFIG,
   type AttackImpactEvent,
   type BodyElectricSlot,
+  type BowCurveLightningSlot,
   type CharacterLocomotionState,
   type CharacterRig,
   type CircleLightningSlot,
@@ -69,7 +71,9 @@ import {
 } from './types';
 import {
   buildCurvedBowAuraMeshGroup,
+  sampleBowSpinePolyline,
   updateBodyElectricRibbon,
+  updateBowCurveLightningRibbon,
   updateCircleLightningRibbon,
   updateLightningRibbon,
 } from './geometry';
@@ -86,6 +90,7 @@ import {
   createSwordAuraGlbInstance,
   DEFAULT_HAND_GRIP_SOCKETS,
   ensureCharacterSliceLoaded,
+  getEquippedBowColor,
   getEquippedBowSpinePoints,
   getEquippedBowStringMeta,
   getEquippedOrbTipMeta,
@@ -109,6 +114,21 @@ import {
   type HeadNeckClampOut,
   type PoseClampTargets,
 } from './poseGuard';
+
+const _bowSpineFallbackPts: readonly THREE.Vector3[] = Array.from({ length: 13 }, (_, idx) => {
+  const u = (idx / 12) * 2 - 1;
+  return new THREE.Vector3(0, u * 0.66, -0.24 * u * u);
+});
+const _bowSamplePt = new THREE.Vector3();
+const _bowSamplePrev = new THREE.Vector3();
+const _bowSampleNext = new THREE.Vector3();
+const _bowTanVec = new THREE.Vector3();
+const _bowNormVec = new THREE.Vector3();
+const _bowBinormVec = new THREE.Vector3();
+const _bowXAxis = new THREE.Vector3(1, 0, 0);
+const _bowZAxis = new THREE.Vector3(0, 0, 1);
+const _bowWhiteColor = new THREE.Color(0xffffff);
+const _bowTintScratch = new THREE.Color();
 
 export type {
   AttackImpactEvent,
@@ -175,6 +195,8 @@ export class ArticulatedCharacter {
   private selfIsGm = false;
   private selfGuildName = '';
   private selfNameSprite: THREE.Sprite | null = null;
+  private selfNameBaseW = 1;
+  private selfNameBaseH = 0.5;
   private selfNameplateHandle: ReturnType<typeof createBannerNameplateTexture> | null = null;
   private chatBubbleSprite: THREE.Sprite | null = null;
   private chatBubbleTexture: THREE.CanvasTexture | null = null;
@@ -223,6 +245,8 @@ export class ArticulatedCharacter {
   private transformBurstFired = false;
   private pendingTransformBurst = false;
   private shadowVanished = false;
+  private miningActive = false;
+  private miningAnimTime = 0;
   private transformBlend = 0;
   private hoverBlend = 0;
   private wingPhase = 0;
@@ -235,6 +259,7 @@ export class ArticulatedCharacter {
   private baseSwordLightningSlots: LightningRibbonSlot[] = [];
   private leftBaseSwordLightningSlots: LightningRibbonSlot[] = [];
   private baseBowLightningSlots: CircleLightningSlot[] = [];
+  private bowCurveLightningSlots: BowCurveLightningSlot[] = [];
   private baseOrbLightningSlots: CircleLightningSlot[] = [];
   private leftBaseOrbLightningSlots: CircleLightningSlot[] = [];
   private seraphOrbLightningSlots: CircleLightningSlot[] = [];
@@ -261,8 +286,12 @@ export class ArticulatedCharacter {
   private baseOrbRingMat!: THREE.ShaderMaterial;
   private orbSeraphRingMat!: THREE.ShaderMaterial;
   private upgradeOrbTipMistMat!: THREE.ShaderMaterial;
+  private armorPlus15BodyMat!: THREE.ShaderMaterial;
   private armorPlus15AuraMat!: THREE.ShaderMaterial;
+  private armorPlus15Pieces: ArmorPlus15PieceFlags = { chest: false, arms: false, legs: false };
+  private readonly armorPlus15Fades: [number, number, number] = [0, 0, 0];
   private readonly armorAccentColorScratch = new THREE.Color(0x93c5fd);
+  private readonly armorSecondaryColorScratch = new THREE.Color(0xf8fafc);
   private bowStringMat!: THREE.MeshStandardMaterial;
   private weaponMaterials!: WeaponMaterialPaletteRefs;
   private featherWindUniforms = {
@@ -280,6 +309,7 @@ export class ArticulatedCharacter {
   private wolfDarkMistPhases!: Float32Array;
   private wolfDarkMistSpeeds!: Float32Array;
   private bowMotePositions!: Float32Array;
+  private bowMoteColors!: Float32Array;
   private bowMoteSeeds!: Float32Array;
   private bowMistPositions!: Float32Array;
   private bowMistSeeds!: Float32Array;
@@ -458,6 +488,7 @@ export class ArticulatedCharacter {
     this.baseSwordLightningSlots = built.baseSwordLightningSlots;
     this.leftBaseSwordLightningSlots = built.leftBaseSwordLightningSlots;
     this.baseBowLightningSlots = built.baseBowLightningSlots;
+    this.bowCurveLightningSlots = built.bowCurveLightningSlots;
     this.baseOrbLightningSlots = built.baseOrbLightningSlots;
     this.leftBaseOrbLightningSlots = built.leftBaseOrbLightningSlots;
     this.seraphOrbLightningSlots = built.seraphOrbLightningSlots;
@@ -482,6 +513,7 @@ export class ArticulatedCharacter {
     this.baseOrbRingMat = built.baseOrbRingMat;
     this.orbSeraphRingMat = built.orbSeraphRingMat;
     this.upgradeOrbTipMistMat = built.upgradeOrbTipMistMat;
+    this.armorPlus15BodyMat = built.armorPlus15BodyMat;
     this.armorPlus15AuraMat = built.armorPlus15AuraMat;
     this.bowStringMat = built.bowStringMat;
     this.weaponMaterials = built.weaponMaterials;
@@ -497,6 +529,7 @@ export class ArticulatedCharacter {
     this.wolfDarkMistPhases = built.wolfDarkMistPhases;
     this.wolfDarkMistSpeeds = built.wolfDarkMistSpeeds;
     this.bowMotePositions = built.bowMotePositions;
+    this.bowMoteColors = built.bowMoteColors;
     this.bowMoteSeeds = built.bowMoteSeeds;
     this.bowMistPositions = built.bowMistPositions;
     this.bowMistSeeds = built.bowMistSeeds;
@@ -547,11 +580,10 @@ export class ArticulatedCharacter {
       this.selfNameSprite = null;
     }
 
-    const hasLvAlready = /\bLv\.\d+/i.test(cleanName);
-    const displayLabel = isGm ? cleanName : (hasLvAlready ? cleanName : `${cleanName} Lv.${lv}`);
+    const displayLabel = cleanName.replace(/\s*\bLv\.\d+\s*/gi, ' ').trim() || cleanName;
     const handle = createBannerNameplateTexture({
       text: displayLabel,
-      subtitle: isGm ? `[GM] Lv.${lv}` : undefined,
+      subtitle: isGm ? '[GM]' : undefined,
       guildName: cleanGuild || undefined,
       variant: 'player',
       isMaxLevel: lv >= 50,
@@ -565,20 +597,37 @@ export class ArticulatedCharacter {
       toneMapped: false,
     });
     const sprite = new THREE.Sprite(mat);
-    const scaleFactor = 0.62;
+    const scaleFactor = 0.90;
     const widthScale = isGm
-      ? Math.max(0.85, Math.min(14.0, handle.worldWidth * scaleFactor))
-      : Math.min(14.0, handle.worldWidth * scaleFactor);
+      ? Math.max(1.25, Math.min(18.0, handle.worldWidth * scaleFactor))
+      : Math.min(18.0, handle.worldWidth * scaleFactor);
     const aspect = handle.worldHeight / Math.max(0.01, handle.worldWidth);
-    sprite.scale.set(widthScale, widthScale * aspect, 1);
-    const guildLift = cleanGuild ? 0.09 : 0;
-    const baseHeadY = isGm ? 2.42 : 2.24;
+    this.selfNameBaseW = widthScale;
+    this.selfNameBaseH = widthScale * aspect;
+    sprite.scale.set(this.selfNameBaseW, this.selfNameBaseH, 1);
+    const guildLift = cleanGuild ? 0.14 : 0;
+    const baseHeadY = isGm ? 2.52 : 2.34;
     sprite.position.set(0, baseHeadY + guildLift + this.hoverBlend * 0.36, 0);
     sprite.renderOrder = 25;
     this.group.add(sprite);
 
     this.selfNameplateHandle = handle;
     this.selfNameSprite = sprite;
+  }
+
+  public syncNameplateScale(cameraPos: THREE.Vector3): void {
+    if (!this.selfNameSprite || !this.selfNameSprite.visible) return;
+    const wx = this.group.position.x + this.selfNameSprite.position.x;
+    const wy = this.group.position.y + this.selfNameSprite.position.y;
+    const wz = this.group.position.z + this.selfNameSprite.position.z;
+    const dist = Math.hypot(cameraPos.x - wx, cameraPos.y - wy, cameraPos.z - wz);
+    const mult = THREE.MathUtils.clamp(dist / 10.5, 0.72, 3.0);
+    this.selfNameSprite.scale.set(this.selfNameBaseW * mult, this.selfNameBaseH * mult, 1);
+    const guildLift = this.selfGuildName ? 0.14 : 0;
+    const baseHeadY = this.selfIsGm ? 2.52 : 2.34;
+    const hoverLift = this.hoverBlend * 0.36;
+    const zoomLift = Math.max(0, mult - 1) * this.selfNameBaseH * 0.45;
+    this.selfNameSprite.position.y = baseHeadY + guildLift + hoverLift + zoomLift;
   }
 
   private clearChatBubble(): void {
@@ -1212,10 +1261,17 @@ export class ArticulatedCharacter {
     weaponTier: UpgradeVisualTier,
     armorButterflyTier: UpgradeVisualTier,
     armorUpgradeLevel?: number,
+    armorPlus15Pieces?: ArmorPlus15PieceFlags,
   ): void {
     this.weaponUpgradeTier = weaponTier;
     this.armorButterflyTier = armorButterflyTier;
-    this.armorUpgradeLevel = armorUpgradeLevel ?? armorButterflyTier;
+    const effArmorLv = armorUpgradeLevel ?? armorButterflyTier;
+    this.armorUpgradeLevel = effArmorLv;
+    this.armorPlus15Pieces = armorPlus15Pieces ?? {
+      chest: effArmorLv >= 15,
+      arms: effArmorLv >= 15,
+      legs: effArmorLv >= 15,
+    };
     this.refreshAppearanceVisibility();
   }
 
@@ -1230,7 +1286,15 @@ export class ArticulatedCharacter {
     const effective: ArmorSetTier = tier === 'none' ? 'lv1' : tier;
 
     if (slot === 'sword') {
-      if (effective === 'lv50') {
+      if (effective === 'lv75') {
+        m.swordBladeMat.color.setHex(0xfef9c3);
+        m.swordBladeMat.emissive.setHex(0xfacc15);
+        m.swordBladeMat.emissiveIntensity = 1.05;
+        m.swordGuardMat.color.setHex(0x18181b);
+        m.swordGuardMat.emissive.setHex(0xca8a04);
+        m.swordGuardMat.emissiveIntensity = 0.65;
+        m.shieldBodyMat.color.setHex(0xfacc15);
+      } else if (effective === 'lv50') {
         m.swordBladeMat.color.setHex(0xffe4e6);
         m.swordBladeMat.emissive.setHex(0xe11d48);
         m.swordBladeMat.emissiveIntensity = 0.92;
@@ -1283,16 +1347,21 @@ export class ArticulatedCharacter {
     }
 
     if (slot === 'bow') {
-      if (effective === 'lv50') {
+      if (effective === 'lv75') {
+        m.bowStaveMat.color.setHex(0x991b1b);
+        m.bowTrimMat.color.setHex(0xfbbf24);
+        m.bowTrimMat.emissive.setHex(0xf97316);
+        m.bowTrimMat.emissiveIntensity = 0.68;
+      } else if (effective === 'lv50') {
         m.bowStaveMat.color.setHex(0xffe4e6);
         m.bowTrimMat.color.setHex(0xfde047);
         m.bowTrimMat.emissive.setHex(0xe11d48);
         m.bowTrimMat.emissiveIntensity = 0.78;
       } else if (effective === 'lv40') {
-        m.bowStaveMat.color.setHex(0xfef3c7);
-        m.bowTrimMat.color.setHex(0xfbbf24);
-        m.bowTrimMat.emissive.setHex(0xd97706);
-        m.bowTrimMat.emissiveIntensity = 0.62;
+        m.bowStaveMat.color.setHex(0xdcfce7);
+        m.bowTrimMat.color.setHex(0x4ade80);
+        m.bowTrimMat.emissive.setHex(0x16a34a);
+        m.bowTrimMat.emissiveIntensity = 0.68;
       } else if (effective === 'lv30') {
         m.bowStaveMat.color.setHex(0xf3e8ff);
         m.bowTrimMat.color.setHex(0xd8b4fe);
@@ -1857,6 +1926,14 @@ export class ArticulatedCharacter {
     return this.shadowVanished;
   }
 
+  public setMiningActive(active: boolean): void {
+    if (this.miningActive === active) return;
+    this.miningActive = active;
+    if (active) {
+      this.miningAnimTime = 0;
+    }
+  }
+
   private refreshAppearanceVisibility(): void {
     const showSeraph = this.transformed;
     const useBow = this.weaponMode === 'bow';
@@ -2002,8 +2079,16 @@ export class ArticulatedCharacter {
     );
 
     if (this.bowStringMat) {
-      this.bowStringMat.emissive.setHex(showSeraph ? 0x0369a1 : 0x0c4a6e);
-      this.bowStringMat.emissiveIntensity = showSeraph ? 0.36 : 0.14;
+      if (showSeraph) {
+        this.bowStringMat.emissive.setHex(0x0369a1);
+        this.bowStringMat.emissiveIntensity = 0.36;
+      } else if (equippedBowTier && this.weaponUpgradeTier >= 15) {
+        this.bowStringMat.emissive.copy(getEquippedBowColor(equippedBowTier));
+        this.bowStringMat.emissiveIntensity = 0.42;
+      } else {
+        this.bowStringMat.emissive.setHex(0x0c4a6e);
+        this.bowStringMat.emissiveIntensity = 0.14;
+      }
     }
 
     this.syncWeaponHandMounts(showSeraph ? 1 : 0);
@@ -2100,16 +2185,27 @@ export class ArticulatedCharacter {
         this.idleTime,
         this.characterClass,
         this.armorAccentColorScratch,
+        this.armorSecondaryColorScratch,
       );
-      const showPlus15LimbAura =
+      (this.armorPlus15BodyMat.uniforms.uPrimaryColor.value as THREE.Color).copy(this.armorAccentColorScratch);
+      (this.armorPlus15BodyMat.uniforms.uSecondaryColor.value as THREE.Color).copy(this.armorSecondaryColorScratch);
+      (this.armorPlus15AuraMat.uniforms.uPrimaryColor.value as THREE.Color).copy(this.armorAccentColorScratch);
+      (this.armorPlus15AuraMat.uniforms.uSecondaryColor.value as THREE.Color).copy(this.armorSecondaryColorScratch);
+      const showBasePlus15Aura =
         !showSeraph &&
         !this.dead &&
         this.armorEquipped &&
-        this.armorUpgradeLevel >= 15 &&
         !this.shadowVanished &&
         this.mageBlinkTimer <= 0.04;
+      const slotStates = [
+        this.armorPlus15Pieces.chest,
+        this.armorPlus15Pieces.arms,
+        this.armorPlus15Pieces.legs,
+      ];
       for (let i = 0; i < this.rig.armorPlus15AuraNodes.length; i++) {
-        this.rig.armorPlus15AuraNodes[i].visible = showPlus15LimbAura;
+        const node = this.rig.armorPlus15AuraNodes[i];
+        const slotIdx = (node.userData.armorSlotIndex as number) ?? 0;
+        node.visible = showBasePlus15Aura && Boolean(slotStates[slotIdx]);
       }
     }
   }
@@ -2490,7 +2586,7 @@ export class ArticulatedCharacter {
       this.skillSlamHoldTimer = Math.max(0, this.skillSlamHoldTimer - dt);
     }
     if (this.attackCooldown > 0) {
-      this.attackCooldown = Math.max(0, this.attackCooldown - frameDt);
+      this.attackCooldown = Math.max(0, this.attackCooldown - frameDt * this.attackSpeedMult);
     }
     if (this.slideCooldown > 0) {
       this.slideCooldown = Math.max(0, this.slideCooldown - frameDt);
@@ -5589,11 +5685,31 @@ export class ArticulatedCharacter {
     const spineRate = assassinActionSnap ? 24 : swordAttackSnap ? 21 : runSmooth ? 16 : 14;
     const armRate = assassinActionSnap ? 29 : swordAttackSnap ? 24 : runSmooth ? 18.5 : 16;
 
-    this.rig.waist.rotation.x = THREE.MathUtils.damp(this.rig.waist.rotation.x, spineLeanX * 0.48, spineRate, dt);
+    const isMiningPose =
+      this.miningActive && !this.dead && !this.attackActive && !this.skillActive && moveIntensity < 0.25;
+    let miningSwing = 0;
+    if (isMiningPose) {
+      this.miningAnimTime += dt;
+      // Cycle ~0.95s: raise overhead (0..0.42), fast chop down (0.42..0.68), brief impact hold/recover (0.68..1.0)
+      const phase = (this.miningAnimTime / 0.95) % 1;
+      if (phase < 0.42) {
+        miningSwing = -THREE.MathUtils.smoothstep(phase, 0, 0.42);
+      } else if (phase < 0.68) {
+        const tDown = (phase - 0.42) / 0.26;
+        miningSwing = THREE.MathUtils.lerp(-1.0, 0.85, tDown * tDown);
+      } else {
+        miningSwing = THREE.MathUtils.lerp(0.85, 0.0, THREE.MathUtils.smoothstep(phase, 0.68, 1.0));
+      }
+    } else if (!this.miningActive) {
+      this.miningAnimTime = 0;
+    }
+
+    const miningTorsoLean = isMiningPose ? 0.16 + miningSwing * 0.14 : 0;
+    this.rig.waist.rotation.x = THREE.MathUtils.damp(this.rig.waist.rotation.x, spineLeanX * 0.48 + miningTorsoLean * 0.45, spineRate, dt);
     this.rig.waist.rotation.y = THREE.MathUtils.damp(this.rig.waist.rotation.y, spineTwistY * 0.45, spineRate + 1, dt);
     this.rig.waist.rotation.z = THREE.MathUtils.damp(this.rig.waist.rotation.z, spineSideZ * 0.45, spineRate, dt);
 
-    this.rig.chest.rotation.x = THREE.MathUtils.damp(this.rig.chest.rotation.x, spineLeanX * 0.52, spineRate, dt);
+    this.rig.chest.rotation.x = THREE.MathUtils.damp(this.rig.chest.rotation.x, spineLeanX * 0.52 + miningTorsoLean * 0.55, spineRate, dt);
     this.rig.chest.rotation.y = THREE.MathUtils.damp(this.rig.chest.rotation.y, spineTwistY * 0.55, spineRate + 1, dt);
     this.rig.chest.rotation.z = THREE.MathUtils.damp(this.rig.chest.rotation.z, spineSideZ * 0.55, spineRate, dt);
 
@@ -5764,11 +5880,15 @@ export class ArticulatedCharacter {
         0.38,
       );
     } else {
-      this.rig.leftShoulder.rotation.x = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.x, leftShoulderX, armRate, dt);
-      this.rig.leftShoulder.rotation.z = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.z, leftShoulderZ, armRate, dt);
-      this.rig.leftShoulder.rotation.y = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.y, leftShoulderY, armRate, dt);
+      const mLeftShoulderX = isMiningPose ? -0.92 + miningSwing * 0.52 : leftShoulderX;
+      const mLeftShoulderZ = isMiningPose ? -0.26 : leftShoulderZ;
+      const mLeftShoulderY = isMiningPose ? 0.34 : leftShoulderY;
+      const mLeftElbowX = isMiningPose ? -0.96 - Math.max(0, -miningSwing) * 0.25 : leftElbowX;
+      this.rig.leftShoulder.rotation.x = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.x, mLeftShoulderX, armRate, dt);
+      this.rig.leftShoulder.rotation.z = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.z, mLeftShoulderZ, armRate, dt);
+      this.rig.leftShoulder.rotation.y = THREE.MathUtils.damp(this.rig.leftShoulder.rotation.y, mLeftShoulderY, armRate, dt);
       this.rig.leftElbow.rotation.x = THREE.MathUtils.clamp(
-        THREE.MathUtils.damp(this.rig.leftElbow.rotation.x, THREE.MathUtils.clamp(leftElbowX, -1.48, -0.06), armRate + 1, dt),
+        THREE.MathUtils.damp(this.rig.leftElbow.rotation.x, THREE.MathUtils.clamp(mLeftElbowX, -1.48, -0.06), armRate + 1, dt),
         -1.48,
         -0.06,
       );
@@ -5906,15 +6026,20 @@ export class ArticulatedCharacter {
         0.38,
       );
     } else {
-      this.rig.rightShoulder.rotation.x = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.x, rightShoulderX, armRate + 1, dt);
-      this.rig.rightShoulder.rotation.z = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.z, rightShoulderZ, armRate, dt);
-      this.rig.rightShoulder.rotation.y = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.y, rightShoulderY, armRate, dt);
+      const mRightShoulderX = isMiningPose ? -1.35 + miningSwing * 1.15 : rightShoulderX;
+      const mRightShoulderZ = isMiningPose ? 0.14 : rightShoulderZ;
+      const mRightShoulderY = isMiningPose ? -0.22 : rightShoulderY;
+      const mRightElbowX = isMiningPose ? -0.68 - Math.max(0, -miningSwing) * 0.55 : rightElbowX;
+      const mRightWristX = isMiningPose ? 0.25 + miningSwing * 0.35 : rightWristX;
+      this.rig.rightShoulder.rotation.x = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.x, mRightShoulderX, armRate + 1, dt);
+      this.rig.rightShoulder.rotation.z = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.z, mRightShoulderZ, armRate, dt);
+      this.rig.rightShoulder.rotation.y = THREE.MathUtils.damp(this.rig.rightShoulder.rotation.y, mRightShoulderY, armRate, dt);
       this.rig.rightElbow.rotation.x = THREE.MathUtils.clamp(
-        THREE.MathUtils.damp(this.rig.rightElbow.rotation.x, THREE.MathUtils.clamp(rightElbowX, -1.48, -0.06), armRate + 2, dt),
+        THREE.MathUtils.damp(this.rig.rightElbow.rotation.x, THREE.MathUtils.clamp(mRightElbowX, -1.48, -0.06), armRate + 2, dt),
         -1.48,
         -0.06,
       );
-      this.rig.rightWrist.rotation.x = THREE.MathUtils.damp(this.rig.rightWrist.rotation.x, rightWristX, armRate + 1, dt);
+      this.rig.rightWrist.rotation.x = THREE.MathUtils.damp(this.rig.rightWrist.rotation.x, mRightWristX, armRate + 1, dt);
       this.rig.rightWrist.rotation.y = THREE.MathUtils.damp(this.rig.rightWrist.rotation.y, rightWristY, armRate + 1, dt);
       this.rig.rightWrist.rotation.z = THREE.MathUtils.damp(this.rig.rightWrist.rotation.z, rightWristZ, armRate + 1, dt);
     }
@@ -6182,8 +6307,16 @@ export class ArticulatedCharacter {
     slashMat.uniforms.uOpacity.value = slashOpacity;
     slashMat.uniforms.uProgress.value = slashProgress;
     slashMat.uniforms.uTime.value = this.idleTime;
-    (slashMat.uniforms.uCoreColor.value as THREE.Color).setRGB(slashCoreR, slashCoreG, slashCoreB);
-    (slashMat.uniforms.uEdgeColor.value as THREE.Color).setRGB(slashEdgeR, slashEdgeG, slashEdgeB);
+    const isStandardKnightTrail =
+      !isAssassinBasicSilver && !isWolfBasicOrSkill && !isCrimsonSlash;
+    if (isStandardKnightTrail) {
+      // Reference 6-stage dual-tone Azure Blue + Radiant Gold blades
+      (slashMat.uniforms.uCoreColor.value as THREE.Color).setRGB(1.16, 0.88, 0.34);
+      (slashMat.uniforms.uEdgeColor.value as THREE.Color).setRGB(0.18, 0.66, 1.06);
+    } else {
+      (slashMat.uniforms.uCoreColor.value as THREE.Color).setRGB(slashCoreR, slashCoreG, slashCoreB);
+      (slashMat.uniforms.uEdgeColor.value as THREE.Color).setRGB(slashEdgeR, slashEdgeG, slashEdgeB);
+    }
     this.rig.slashTrailMesh.visible = slashOpacity > 0.004;
     this.rig.slashTrailMesh.scale.setScalar(slashScale);
 
@@ -6191,8 +6324,14 @@ export class ArticulatedCharacter {
     leftSlashMat.uniforms.uOpacity.value = leftSlashOpacity;
     leftSlashMat.uniforms.uProgress.value = leftSlashProgress;
     leftSlashMat.uniforms.uTime.value = this.idleTime;
-    (leftSlashMat.uniforms.uCoreColor.value as THREE.Color).setRGB(slashCoreR, slashCoreG, slashCoreB);
-    (leftSlashMat.uniforms.uEdgeColor.value as THREE.Color).setRGB(slashEdgeR, slashEdgeG, slashEdgeB);
+    if (isStandardKnightTrail) {
+      // Opposite blade swaps core/edge for intertwining gold & cyan ribbons
+      (leftSlashMat.uniforms.uCoreColor.value as THREE.Color).setRGB(0.56, 0.94, 1.24);
+      (leftSlashMat.uniforms.uEdgeColor.value as THREE.Color).setRGB(1.02, 0.68, 0.16);
+    } else {
+      (leftSlashMat.uniforms.uCoreColor.value as THREE.Color).setRGB(slashCoreR, slashCoreG, slashCoreB);
+      (leftSlashMat.uniforms.uEdgeColor.value as THREE.Color).setRGB(slashEdgeR, slashEdgeG, slashEdgeB);
+    }
     this.rig.leftSlashTrailMesh.visible = leftSlashOpacity > 0.004;
     this.rig.leftSlashTrailMesh.scale.setScalar(leftSlashScale);
 
@@ -6377,6 +6516,10 @@ export class ArticulatedCharacter {
 
     // Weapon Upgrade Effects (+6 subtle, +8 stronger, +13 hand lightning, +15 flowing weapon/orb lightning)
     const wTier = this.weaponUpgradeTier;
+    const activeBowTier: ArmorSetTier =
+      this.equippedGear.bow !== 'none' ? this.equippedGear.bow : 'lv1';
+    const bowWeaponCol = getEquippedBowColor(activeBowTier);
+
     if (!this.transformed && wTier >= 6) {
       const glowLevel = wTier >= 15 ? 0.82 : wTier >= 13 ? 0.68 : wTier >= 8 ? 0.56 : 0.30;
       const combatBoost = this.attackActive || this.skillActive ? 0.18 : 0;
@@ -6388,7 +6531,17 @@ export class ArticulatedCharacter {
         this.upgradeDaggerAuraMat.uniforms.uIntensity.value = glowLevel + combatBoost;
       } else if (this.weaponMode === 'bow') {
         this.upgradeBowAuraMat.uniforms.uTime.value = this.idleTime;
-        this.upgradeBowAuraMat.uniforms.uIntensity.value = glowLevel * 0.56 + combatBoost * 0.36;
+        this.upgradeBowAuraMat.uniforms.uIntensity.value = glowLevel * 0.72 + combatBoost * 0.38;
+        (this.upgradeBowAuraMat.uniforms.uColor.value as THREE.Vector3).set(
+          bowWeaponCol.r * 1.18 + 0.08,
+          bowWeaponCol.g * 1.18 + 0.08,
+          bowWeaponCol.b * 1.18 + 0.08,
+        );
+        (this.upgradeBowAuraMat.uniforms.uCoreColor.value as THREE.Vector3).set(
+          bowWeaponCol.r * 0.62 + 0.74,
+          bowWeaponCol.g * 0.62 + 0.74,
+          bowWeaponCol.b * 0.62 + 0.74,
+        );
       } else if (this.weaponMode === 'orb') {
         this.upgradeOrbAuraMat.uniforms.uTime.value = this.idleTime;
         this.upgradeOrbAuraMat.uniforms.uIntensity.value = glowLevel * 0.72 + combatBoost;
@@ -6430,17 +6583,26 @@ export class ArticulatedCharacter {
           this.rig.handLightningLeftGroup.rotation.z = this.idleTime * 2.1;
           for (let i = 0; i < this.handLightningLeftSlots.length; i++) {
             const slot = this.handLightningLeftSlots[i];
-            (slot.mesh.material as THREE.MeshBasicMaterial).opacity = slot.isWhite ? 0.96 : 0.88;
+            const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+            mat.color.setHex(slot.isWhite ? 0xffffff : 0x7dd3fc);
+            mat.opacity = slot.isWhite ? 0.96 : 0.88;
             updateCircleLightningRibbon(slot, this.idleTime, wTier >= 15 ? 0.35 : 0.05);
           }
         }
       } else if (this.weaponMode === 'bow' && this.rig.handLightningLeftGroup.visible) {
-        this.rig.handLightningLeftGroup.rotation.y = -this.idleTime * 2.1;
-        this.rig.handLightningLeftGroup.rotation.z = this.idleTime * 1.4;
+        this.rig.handLightningLeftGroup.rotation.y = -this.idleTime * 2.4;
+        this.rig.handLightningLeftGroup.rotation.z = this.idleTime * 1.6;
         for (let i = 0; i < this.handLightningLeftSlots.length; i++) {
           const slot = this.handLightningLeftSlots[i];
-          (slot.mesh.material as THREE.MeshBasicMaterial).opacity = slot.isWhite ? 0.24 : 0.16;
-          updateCircleLightningRibbon(slot, this.idleTime, wTier >= 15 ? 0.14 : 0.03);
+          const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+          if (slot.isWhite) {
+            mat.color.copy(bowWeaponCol).lerp(_bowWhiteColor, 0.72);
+            mat.opacity = wTier >= 15 ? 0.54 : 0.36;
+          } else {
+            mat.color.copy(bowWeaponCol);
+            mat.opacity = wTier >= 15 ? 0.44 : 0.28;
+          }
+          updateCircleLightningRibbon(slot, this.idleTime, wTier >= 15 ? 0.22 : 0.05);
         }
       } else if (this.weaponMode === 'orb' && this.rig.orbHandLightningRightGroup.visible) {
         this.rig.orbHandLightningRightGroup.rotation.y = this.idleTime * 3.8;
@@ -6479,46 +6641,108 @@ export class ArticulatedCharacter {
       } else if (this.weaponMode === 'bow' && this.rig.baseBowLightningGroup.visible) {
         const bt = this.idleTime;
         const drawBoost = this.bowDrawAmount + (this.skillActive ? 0.4 : 0);
-        for (let i = 0; i < this.baseBowLightningSlots.length; i++) {
-          updateCircleLightningRibbon(this.baseBowLightningSlots[i], bt, drawBoost * 0.45);
-        }
+        const spinePts = getEquippedBowSpinePoints(activeBowTier) ?? _bowSpineFallbackPts;
+
+        // Tint soft riser aura & grip arcs to match the equipped bow's color
+        (this.baseBowRingMat.uniforms.uOuterColor.value as THREE.Vector3).set(
+          bowWeaponCol.r * 1.12 + 0.06,
+          bowWeaponCol.g * 1.12 + 0.06,
+          bowWeaponCol.b * 1.12 + 0.06,
+        );
+        (this.baseBowRingMat.uniforms.uCoreColor.value as THREE.Vector3).set(
+          bowWeaponCol.r * 0.55 + 0.72,
+          bowWeaponCol.g * 0.55 + 0.72,
+          bowWeaponCol.b * 0.55 + 0.72,
+        );
         this.baseBowRingMat.uniforms.uTime.value = bt;
         this.baseBowRingMat.uniforms.uIntensity.value =
-          0.30 + Math.sin(bt * 2.6) * 0.04 + drawBoost * 0.14;
+          0.28 + Math.sin(bt * 2.5) * 0.04 + drawBoost * 0.14;
 
-        // Drifting misty light-dust particles along the bow stave & limbs
+        for (let i = 0; i < this.baseBowLightningSlots.length; i++) {
+          const slot = this.baseBowLightningSlots[i];
+          const mat = slot.mesh.material as THREE.MeshBasicMaterial;
+          if (slot.isWhite) {
+            mat.color.copy(bowWeaponCol).lerp(_bowWhiteColor, 0.72);
+            mat.opacity = 0.44;
+          } else {
+            mat.color.copy(bowWeaponCol);
+            mat.opacity = 0.34;
+          }
+          updateCircleLightningRibbon(slot, bt, drawBoost * 0.42);
+        }
+
+        // Continuous tip-to-tip lightning arcs hugging the full curved bow silhouette
+        for (let i = 0; i < this.bowCurveLightningSlots.length; i++) {
+          const slot = this.bowCurveLightningSlots[i];
+          if (slot.isCore) {
+            slot.mat.color.copy(bowWeaponCol).lerp(_bowWhiteColor, 0.76);
+            slot.mat.opacity = 0.92;
+          } else {
+            slot.mat.color.copy(bowWeaponCol);
+            slot.mat.opacity = 0.84;
+          }
+          updateBowCurveLightningRibbon(slot, spinePts, bt, drawBoost);
+        }
+
+        // Shimmering diamond-dust sparkles orbiting along the exact bow stave & aura
         const mCount = this.bowMoteSeeds.length;
         for (let i = 0; i < mCount; i++) {
           const seed = this.bowMoteSeeds[i];
-          const phase = (bt * (0.28 + (i % 4) * 0.07) + i / mCount) % 1;
-          const u = phase * 2 - 1; // -1 (bottom tip) -> +1 (top tip)
-          const y = u * 0.66;
-          const spineZ = -0.24 * u * u;
-          const swirlAng = bt * (1.2 + (i % 3) * 0.35) + seed;
-          const driftRad = 0.035 + (i % 5) * 0.016 + Math.sin(bt * 2.1 + seed) * 0.012;
-          this.bowMotePositions[i * 3] = Math.cos(swirlAng) * driftRad;
-          this.bowMotePositions[i * 3 + 1] = y + Math.sin(bt * 1.8 + seed) * 0.03;
-          this.bowMotePositions[i * 3 + 2] = spineZ + Math.sin(swirlAng) * driftRad;
+          const phase = (bt * (0.24 + (i % 5) * 0.055) + i / mCount) % 1;
+          sampleBowSpinePolyline(spinePts, phase, _bowSamplePt);
+          sampleBowSpinePolyline(spinePts, Math.max(0, phase - 0.02), _bowSamplePrev);
+          sampleBowSpinePolyline(spinePts, Math.min(1, phase + 0.02), _bowSampleNext);
+          _bowTanVec.subVectors(_bowSampleNext, _bowSamplePrev);
+          if (_bowTanVec.lengthSq() < 1e-6) _bowTanVec.set(0, 1, 0);
+          else _bowTanVec.normalize();
+          const refAx = Math.abs(_bowTanVec.dot(_bowXAxis)) > 0.92 ? _bowZAxis : _bowXAxis;
+          _bowNormVec.crossVectors(_bowTanVec, refAx).normalize();
+          _bowBinormVec.crossVectors(_bowTanVec, _bowNormVec).normalize();
+
+          const swirlAng = bt * (1.45 + (i % 4) * 0.35) + seed;
+          const tipFade = Math.sin(phase * Math.PI);
+          const driftRad =
+            (0.036 + (i % 5) * 0.022 + Math.sin(bt * 2.2 + seed) * 0.014) *
+            (0.45 + 0.55 * tipFade);
+          const ox = Math.cos(swirlAng) * driftRad;
+          const oz = Math.sin(swirlAng) * driftRad;
+
+          this.bowMotePositions[i * 3] =
+            _bowSamplePt.x + _bowNormVec.x * ox + _bowBinormVec.x * oz;
+          this.bowMotePositions[i * 3 + 1] =
+            _bowSamplePt.y + _bowNormVec.y * ox + _bowBinormVec.y * oz + Math.sin(bt * 2.0 + seed) * 0.022;
+          this.bowMotePositions[i * 3 + 2] =
+            _bowSamplePt.z + _bowNormVec.z * ox + _bowBinormVec.z * oz;
+
+          // Independent rapid starlight twinkle between bow weapon color & brilliant white gleam
+          const twWave = 0.5 + 0.5 * Math.sin(bt * (4.6 + (i % 5) * 1.35) + seed * 3.1);
+          const twinkle = Math.pow(twWave, 4.0);
+          const lum = 0.34 + twinkle * 0.95 + drawBoost * 0.22;
+          _bowTintScratch.copy(bowWeaponCol).lerp(_bowWhiteColor, 0.28 + twinkle * 0.68);
+          this.bowMoteColors[i * 3] = Math.min(1.6, _bowTintScratch.r * lum);
+          this.bowMoteColors[i * 3 + 1] = Math.min(1.6, _bowTintScratch.g * lum);
+          this.bowMoteColors[i * 3 + 2] = Math.min(1.6, _bowTintScratch.b * lum);
         }
         (this.rig.bowUpgradeMotes.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+        (this.rig.bowUpgradeMotes.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
         const bowMoteMat = this.rig.bowUpgradeMotes.material as THREE.PointsMaterial;
-        bowMoteMat.opacity = 0.48 + Math.sin(bt * 3.1) * 0.08 + drawBoost * 0.18;
+        bowMoteMat.opacity = THREE.MathUtils.clamp(0.84 + Math.sin(bt * 3.3) * 0.1 + drawBoost * 0.12, 0, 1);
 
-        // Soft volumetric mist puffs gently enveloping the bow arc
+        // Soft volumetric mist puffs gently enveloping the full bow curve
         const mistCount = this.bowMistSeeds.length;
         for (let i = 0; i < mistCount; i++) {
           const seed = this.bowMistSeeds[i];
-          const u = ((i / Math.max(1, mistCount - 1)) * 2 - 1) * 0.92;
-          const y = u * 0.64 + Math.sin(bt * 1.15 + seed) * 0.045;
-          const spineZ = -0.23 * u * u;
-          const sway = 0.025 + Math.sin(bt * 1.45 + seed) * 0.018;
-          this.bowMistPositions[i * 3] = Math.cos(bt * 0.9 + seed) * sway;
-          this.bowMistPositions[i * 3 + 1] = y;
-          this.bowMistPositions[i * 3 + 2] = spineZ + Math.sin(bt * 0.95 + seed) * sway;
+          const u = 0.06 + (i / Math.max(1, mistCount - 1)) * 0.88;
+          sampleBowSpinePolyline(spinePts, u, _bowSamplePt);
+          const sway = 0.028 + Math.sin(bt * 1.35 + seed) * 0.022;
+          this.bowMistPositions[i * 3] = _bowSamplePt.x + Math.cos(bt * 0.95 + seed) * sway;
+          this.bowMistPositions[i * 3 + 1] = _bowSamplePt.y + Math.sin(bt * 1.15 + seed) * 0.036;
+          this.bowMistPositions[i * 3 + 2] = _bowSamplePt.z + Math.sin(bt * 0.9 + seed) * sway;
         }
         (this.rig.bowUpgradeMist.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
         const bowMistMat = this.rig.bowUpgradeMist.material as THREE.PointsMaterial;
-        bowMistMat.opacity = 0.14 + Math.sin(bt * 2.4) * 0.025 + drawBoost * 0.06;
+        bowMistMat.color.copy(bowWeaponCol).lerp(_bowWhiteColor, 0.22);
+        bowMistMat.opacity = 0.15 + Math.sin(bt * 2.2) * 0.025 + drawBoost * 0.06;
       } else if (this.weaponMode === 'orb' && this.rig.baseOrbLightningGroup.visible) {
         const orbBoost = this.attackActive || this.skillActive ? 0.4 : 0.06;
         for (let i = 0; i < this.baseOrbLightningSlots.length; i++) {
@@ -6540,22 +6764,51 @@ export class ArticulatedCharacter {
       this.idleTime,
       this.characterClass,
       this.armorAccentColorScratch,
+      this.armorSecondaryColorScratch,
     );
-    const showPlus15LimbAura =
+    const showBasePlus15LimbAura =
       !this.transformed &&
       !this.dead &&
       this.armorEquipped &&
-      this.armorUpgradeLevel >= 15 &&
       !isCharacterVanished;
-    if (showPlus15LimbAura) {
+    const chestTarget = showBasePlus15LimbAura && this.armorPlus15Pieces.chest ? 1 : 0;
+    const armsTarget = showBasePlus15LimbAura && this.armorPlus15Pieces.arms ? 1 : 0;
+    const legsTarget = showBasePlus15LimbAura && this.armorPlus15Pieces.legs ? 1 : 0;
+    const fadeLerp = Math.min(1, dt * 6.5);
+    this.armorPlus15Fades[0] += (chestTarget - this.armorPlus15Fades[0]) * fadeLerp;
+    this.armorPlus15Fades[1] += (armsTarget - this.armorPlus15Fades[1]) * fadeLerp;
+    this.armorPlus15Fades[2] += (legsTarget - this.armorPlus15Fades[2]) * fadeLerp;
+
+    const anyPlus15Visible =
+      this.armorPlus15Fades[0] > 0.005 ||
+      this.armorPlus15Fades[1] > 0.005 ||
+      this.armorPlus15Fades[2] > 0.005;
+
+    if (anyPlus15Visible) {
+      this.armorPlus15BodyMat.uniforms.uTime.value = this.idleTime;
       this.armorPlus15AuraMat.uniforms.uTime.value = this.idleTime;
-      this.armorPlus15AuraMat.uniforms.uOpacity.value = 1.0;
-      (this.armorPlus15AuraMat.uniforms.uArmorColor.value as THREE.Color).copy(this.armorAccentColorScratch);
+      (this.armorPlus15BodyMat.uniforms.uPrimaryColor.value as THREE.Color).copy(this.armorAccentColorScratch);
+      (this.armorPlus15BodyMat.uniforms.uSecondaryColor.value as THREE.Color).copy(this.armorSecondaryColorScratch);
+      (this.armorPlus15AuraMat.uniforms.uPrimaryColor.value as THREE.Color).copy(this.armorAccentColorScratch);
+      (this.armorPlus15AuraMat.uniforms.uSecondaryColor.value as THREE.Color).copy(this.armorSecondaryColorScratch);
+      (this.armorPlus15BodyMat.uniforms.uSlotOpacities.value as THREE.Vector3).set(
+        this.armorPlus15Fades[0],
+        this.armorPlus15Fades[1],
+        this.armorPlus15Fades[2],
+      );
+      (this.armorPlus15AuraMat.uniforms.uSlotOpacities.value as THREE.Vector3).set(
+        this.armorPlus15Fades[0],
+        this.armorPlus15Fades[1],
+        this.armorPlus15Fades[2],
+      );
     } else {
-      this.armorPlus15AuraMat.uniforms.uOpacity.value = 0;
+      (this.armorPlus15BodyMat.uniforms.uSlotOpacities.value as THREE.Vector3).set(0, 0, 0);
+      (this.armorPlus15AuraMat.uniforms.uSlotOpacities.value as THREE.Vector3).set(0, 0, 0);
     }
     for (let i = 0; i < this.rig.armorPlus15AuraNodes.length; i++) {
-      this.rig.armorPlus15AuraNodes[i].visible = showPlus15LimbAura;
+      const node = this.rig.armorPlus15AuraNodes[i];
+      const slotIdx = (node.userData.armorSlotIndex as number) ?? 0;
+      node.visible = this.armorPlus15Fades[slotIdx] > 0.005;
     }
 
     const auraVis = Math.max(this.transformBlend, transformAuraBoost * 0.72);

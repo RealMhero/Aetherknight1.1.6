@@ -29,6 +29,7 @@ import { type ArmorSetTier, type EquippedGearMap } from '../game/progression';
 import { shouldUseLowMemoryAssetMode } from '../game/settings';
 import { createProceduralTextures, type ProceduralTexturePack } from '../game/textures';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
+import { pickText, useLanguage } from '../config/i18n';
 import {
   ASSASSIN_CLASS_LOGO_URL,
   ELF_CLASS_LOGO_URL,
@@ -111,6 +112,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
   const [createClass, setCreateClass] = useState<CharacterClass>('knight');
   const [classDetailOpen, setClassDetailOpen] = useState(false);
   const [nameInput, setNameInput] = useState('');
+  const [lang] = useLanguage();
   const [createError, setCreateError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmDeleteSlot, setConfirmDeleteSlot] = useState<CharacterSlotId | null>(null);
@@ -625,6 +627,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
       minLength: 2,
       maxLength: 24,
       allowGm: isGm,
+      lang,
     });
     const usedByOwnSlot = candidateCheck.ok && CHARACTER_SLOT_IDS.some(
       (id) => slots[id]?.displayName?.trim().toLowerCase() === candidateCheck.cleanName.toLowerCase(),
@@ -649,6 +652,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
       minLength: 2,
       maxLength: 24,
       allowGm: isGm,
+      lang,
     });
     if (!check.ok) {
       setCreateError(check.reason);
@@ -888,7 +892,11 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
 
             <form onSubmit={(e) => void handleSubmitCreate(e)} className="space-y-2 border-t border-amber-400/20 pt-2">
               <label htmlFor="create-char-name" className="block text-[10.5px] font-bold text-amber-200">
-                ตั้งชื่อตัวละคร (2–24 ตัวอักษร · ห้ามซ้ำทั้งเซิร์ฟเวอร์)
+                {pickText(
+                  lang,
+                  'ตั้งชื่อตัวละคร (2–24 ตัวอักษร · ห้ามเว้นวรรค อักขระพิเศษ อีโมจิ)',
+                  'Character Name (2–24 chars · no spaces, symbols, or emoji)',
+                )}
               </label>
               <input
                 id="create-char-name"
@@ -897,10 +905,11 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                 maxLength={24}
                 value={nameInput}
                 onChange={(e) => {
-                  setNameInput(e.target.value);
+                  const next = e.target.value;
+                  setNameInput(next);
                   if (createError) setCreateError(null);
                 }}
-                placeholder={isGm ? 'ชื่อ GM (เช่น GM Aether)' : 'เช่น อัศวินสายฟ้า'}
+                placeholder={isGm ? 'GMAether' : pickText(lang, 'เช่น อัศวินสายฟ้า', 'e.g. StormKnight')}
                 className="w-full rounded-lg border border-amber-400/45 bg-black/65 px-2.5 py-2 text-xs font-bold text-amber-50 placeholder-amber-200/40 outline-none focus:border-amber-300"
               />
               {createError && (

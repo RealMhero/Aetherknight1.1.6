@@ -1,10 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getGoldTextColorClass } from '../../shared/gold';
 import {
   Award,
+  BookOpen,
   CheckCircle2,
   GripVertical,
+  Lock,
   Navigation,
+  Play,
   RotateCcw,
   ScrollText,
   Shield,
@@ -18,12 +21,16 @@ import {
   CASH_POTION_DEFS,
   CASH_POTION_IDS,
   type CashPotionId,
+  CASH_SHOP_UTILITY_SCROLL_IDS,
   computeKnightRank,
+  GENERAL_SHOP_UTILITY_SCROLL_IDS,
   type InventoryState,
   makeFullSetBagItemId,
   makeGearPieceItemId,
   PIECE_SLOT_LABEL_TH,
   SHOP_EQUIPMENT_TIERS,
+  UTILITY_SCROLL_DEFS,
+  type UtilityScrollId,
 } from '../../game/inventory';
 import {
   ARMOR_SET_DEFS,
@@ -31,13 +38,30 @@ import {
   type ArmorSetTier,
   GEAR_PIECE_ORDER,
   type GearPieceSlot,
+  getAwakenOptionMetaLabel,
+  getAwakenOptionRangesForGear,
+  getGearPieceStatBreakdown,
   getHighestSpecialOptionRarity,
+  getXpRequiredForLevel,
   scoreSpecialOptions,
   SPECIAL_OPTION_RARITY_META,
 } from '../../game/progression';
 import type { ActiveBuffHudItem, QuestAutoWalkHudState, QuestAutoWalkTargetKind } from '../../game/GameEngine';
 import type { WeaponMode } from '../../game/character';
 import type { CharacterClass, TransformQuestStatus } from '../../game/mapData';
+import type { StoryNpcId, StoryQuestDef } from '../../game/questData';
+import {
+  computeQuestExpReward,
+  getStoryNpcLabel,
+  getVisibleSequentialQuests,
+  isActiveQuestReadyToTurnIn,
+  type StoryQuestState,
+} from '../../game/questEngine';
+import {
+  getCutsceneUnlockedByQuest,
+  getUnlockedCutsceneIds,
+  STORY_CUTSCENES,
+} from '../../game/storyCutscenes';
 import type { SkillHotbarsConfig } from '../../game/settings';
 import { fromHotbarItemKey, getHotbarItemMeta } from '../../game/hotbar';
 import { BUFF_RENEW_BLINK_THRESHOLD_SEC, getSkillById, getSkillsForClassAndForm } from '../../game/skillConfig';
@@ -101,18 +125,32 @@ export interface KnightMenuModalProps {
       | 'magic_scroll'
       | 'mining_gloves'
       | 'transform_scroll'
-      | 'dungeon_ticket',
+      | 'dungeon_ticket'
+      | 'ancient_key',
   ) => boolean;
   onBuyGear: (tier: ArmorSetTier, target: GearPieceSlot | 'full_set') => { ok: boolean; message: string };
   onBuyCashItem?: (potionId: CashPotionId, mode: 'single' | 'bundle') => { ok: boolean; message: string };
   onBuyCashWarpScrolls?: () => { ok: boolean; message: string };
+  onBuyCashUtilityScroll?: (scrollId: UtilityScrollId) => { ok: boolean; message: string };
+  onBuyGeneralUtilityScroll?: (scrollId: 'location_save_scroll' | 'location_warp_scroll', count?: number) => { ok: boolean; message: string };
   onSellItem: (itemId: BagItemId, sellAll?: boolean, gearUid?: string, quantity?: number) => boolean;
+  onSellItemsBatch?: (
+    items: ReadonlyArray<{ itemId: BagItemId; gearUid?: string; quantity?: number; sellAll?: boolean }>,
+  ) => { ok: boolean; soldItems: number; soldQty: number; totalGold: number };
   transformUnlocked?: boolean;
   transformQuestStatus?: TransformQuestStatus;
   transformQuestKills?: number;
   questAutoWalk?: QuestAutoWalkHudState;
   onStartQuestAutoWalk?: (kind: QuestAutoWalkTargetKind) => void;
   onStopQuestAutoWalk?: () => void;
+  storyQuestState?: StoryQuestState;
+  onOpenNpcDialogue?: (npcId: StoryNpcId) => void;
+  onAcceptStoryQuest?: (questId: string) => void;
+  onCompleteStoryQuest?: (questId: string) => void;
+  onOpenStoryCodex?: () => void;
+  onOpenCutsceneReplay?: (cutsceneId: string) => void;
+  showQuestTrackerHud?: boolean;
+  onToggleQuestTrackerHud?: (show: boolean) => void;
 }
 
 export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
@@ -143,13 +181,24 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
   onBuyGear,
   onBuyCashItem,
   onBuyCashWarpScrolls,
+  onBuyCashUtilityScroll,
+  onBuyGeneralUtilityScroll,
   onSellItem,
+  onSellItemsBatch,
   transformUnlocked = false,
   transformQuestStatus = 'not_started',
   transformQuestKills = 0,
   questAutoWalk,
   onStartQuestAutoWalk,
   onStopQuestAutoWalk,
+  storyQuestState,
+  onOpenNpcDialogue,
+  onAcceptStoryQuest,
+  onCompleteStoryQuest: _onCompleteStoryQuest,
+  onOpenStoryCodex,
+  onOpenCutsceneReplay,
+  showQuestTrackerHud = true,
+  onToggleQuestTrackerHud,
 }) => {
   const [tab, setTab] = useState<KnightMenuTab>(initialTab);
   const [skillFormTab, setSkillFormTab] = useState<'normal' | 'seraph'>(isDivine ? 'seraph' : 'normal');
@@ -158,9 +207,42 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
   const [shopCategory, setShopCategory] = useState<'items' | 'equipment'>('items');
   const [shopClassTab, setShopClassTab] = useState<CharacterClass>(characterClass);
   const [selectedSellKey, setSelectedSellKey] = useState<string | null>(null);
+  const [selectedSellMap, setSelectedSellMap] = useState<Record<string, number>>({});
   const [sellQtyInput, setSellQtyInput] = useState<string>('1');
   const [shopMsg, setShopMsg] = useState<string | null>(null);
+  const [selectedQuestId, setSelectedQuestId] = useState<string | null>(null);
+  const [showExtraCodex, setShowExtraCodex] = useState(false);
   const shopMsgTimerRef = useRef<number | null>(null);
+
+  const sequentialQuests = useMemo(
+    () => (storyQuestState ? getVisibleSequentialQuests(storyQuestState, playerLevel) : null),
+    [storyQuestState, playerLevel],
+  );
+  const unlockedCutsceneIds = useMemo(
+    () => getUnlockedCutsceneIds(storyQuestState?.completedQuestIds ?? []),
+    [storyQuestState?.completedQuestIds],
+  );
+  const unlockedCutsceneSet = useMemo(() => new Set(unlockedCutsceneIds), [unlockedCutsceneIds]);
+
+  const completedQuestCount = storyQuestState?.completedQuestIds.length ?? 0;
+  const activeStoryQuestId = storyQuestState?.activeQuestId ?? null;
+
+  useEffect(() => {
+    if (!sequentialQuests) return;
+    const preferred =
+      sequentialQuests.activeQuest?.id ??
+      sequentialQuests.nextAvailableQuest?.id ??
+      sequentialQuests.nextSequentialQuest?.id ??
+      (sequentialQuests.completedQuests.length > 0
+        ? sequentialQuests.completedQuests[sequentialQuests.completedQuests.length - 1].id
+        : null);
+    setSelectedQuestId(preferred);
+  }, [
+    activeStoryQuestId,
+    completedQuestCount,
+    sequentialQuests?.nextAvailableQuest?.id,
+    sequentialQuests?.nextSequentialQuest?.id,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -678,227 +760,724 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
               </div>
             )}
 
-            {/* Tab 2: Quests & Armor Set Drop Codex */}
-            {tab === 'quests' && (
-              <div className="space-y-2.5">
-                {!transformUnlocked && (
-                  <div className="rounded-md border border-amber-400/50 bg-gradient-to-r from-amber-950/60 via-stone-950/90 to-amber-950/45 px-3 py-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 font-extrabold text-amber-200">
-                        <Sparkles className="h-4 w-4 text-amber-300" aria-hidden="true" />
-                        <span>เควสปลดล็อคแปลงร่าง (Lv.30) · หัวหน้าหมู่บ้าน</span>
+            {/* Tab 2: 2-Column Story Quests (Left: Wide Quest Detail, Right: Completed & Active Sequential List) */}
+            {tab === 'quests' && (() => {
+              const visibleList: Array<{
+                quest: StoryQuestDef;
+                status: 'active' | 'ready' | 'available' | 'locked' | 'completed';
+              }> = [];
+              if (sequentialQuests) {
+                if (sequentialQuests.activeQuest && storyQuestState) {
+                  const ready = isActiveQuestReadyToTurnIn(storyQuestState);
+                  visibleList.push({
+                    quest: sequentialQuests.activeQuest,
+                    status: ready ? 'ready' : 'active',
+                  });
+                } else if (sequentialQuests.nextAvailableQuest) {
+                  visibleList.push({
+                    quest: sequentialQuests.nextAvailableQuest,
+                    status: 'available',
+                  });
+                } else if (sequentialQuests.nextSequentialQuest) {
+                  visibleList.push({
+                    quest: sequentialQuests.nextSequentialQuest,
+                    status: 'locked',
+                  });
+                }
+                for (let i = sequentialQuests.completedQuests.length - 1; i >= 0; i--) {
+                  visibleList.push({
+                    quest: sequentialQuests.completedQuests[i],
+                    status: 'completed',
+                  });
+                }
+              }
+
+              const selectedEntry =
+                visibleList.find((item) => item.quest.id === selectedQuestId) ??
+                visibleList[0] ??
+                null;
+              const selectedQuest = selectedEntry?.quest ?? null;
+              const selectedStatus = selectedEntry?.status ?? null;
+              const selectedProgress =
+                selectedQuest && selectedStatus && (selectedStatus === 'active' || selectedStatus === 'ready')
+                  ? storyQuestState?.activeProgress ?? 0
+                  : selectedStatus === 'completed'
+                    ? selectedQuest?.targetCount ?? 1
+                    : 0;
+              const selectedTargetCount = Math.max(1, selectedQuest?.targetCount ?? 1);
+              const selectedPct =
+                selectedQuest?.objectiveType === 'talk_npc'
+                  ? selectedStatus === 'completed' || selectedStatus === 'ready'
+                    ? 100
+                    : 0
+                  : Math.min(100, Math.round((selectedProgress / selectedTargetCount) * 100));
+              const selectedExpReward = selectedQuest
+                ? computeQuestExpReward(selectedQuest, playerLevel, getXpRequiredForLevel)
+                : 0;
+              const selectedUnlockedCutscene = selectedQuest
+                ? getCutsceneUnlockedByQuest(selectedQuest.id)
+                : null;
+              const canReplaySelectedCutscene =
+                Boolean(selectedUnlockedCutscene) &&
+                unlockedCutsceneSet.has(selectedUnlockedCutscene?.id ?? '');
+              const isWalkingStory =
+                questAutoWalk?.active && questAutoWalk.targetKind === 'story_quest';
+              const showTransformCard =
+                !transformUnlocked && (playerLevel >= 30 || transformQuestStatus === 'active');
+
+              return (
+                <div className="space-y-3">
+                  {/* Toggle checkbox for showing/hiding on-screen Quest Tracker UI */}
+                  {onToggleQuestTrackerHud && (
+                    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-amber-500/35 bg-stone-950/90 px-3 py-2 text-xs font-bold text-amber-100 transition hover:border-amber-400/65">
+                      <span className="inline-flex items-center gap-2.5">
+                        <input
+                          type="checkbox"
+                          checked={showQuestTrackerHud}
+                          onChange={(e) => onToggleQuestTrackerHud(e.target.checked)}
+                          className="h-4 w-4 cursor-pointer rounded border-amber-400/60 bg-stone-900 accent-amber-400"
+                        />
+                        <span>แสดง UI เควสบนหน้าจอ</span>
                       </span>
-                      <span className="font-display text-[11px] font-bold tabular-nums text-amber-100">
-                        {transformQuestStatus === 'active'
-                          ? `${Math.min(50, transformQuestKills)} / 50`
-                          : playerLevel >= 30
-                            ? 'พร้อมรับเควส'
-                            : `Lv.${playerLevel} / 30`}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone-900">
-                      <div
-                        className={`h-full transition-all duration-300 ${
-                          transformQuestKills >= 50 ? 'bg-emerald-400' : 'bg-amber-400'
+                      <span
+                        className={`text-[10.5px] font-extrabold ${
+                          showQuestTrackerHud ? 'text-emerald-300' : 'text-stone-400'
                         }`}
-                        style={{
-                          width: `${
-                            transformQuestStatus === 'active'
-                              ? Math.min(100, Math.round((transformQuestKills / 50) * 100))
-                              : 0
-                          }%`,
-                        }}
-                      />
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[10.5px] text-amber-100/80">
-                        {transformQuestStatus === 'active'
-                          ? transformQuestKills >= 50
-                            ? 'ครบ 50 ตัวแล้ว! ส่งเควสที่หัวหน้าหมู่บ้าน'
-                            : 'กำจัดโครงกระดูก Lv.33 (ป่าร้างวิญญาณ) 50 ตัว'
-                          : 'คุยกับหัวหน้าหมู่บ้าน (รับชุด Lv.30 +8 & ปลดล็อคแปลงร่าง)'}
+                      >
+                        {showQuestTrackerHud ? 'เปิดแสดงอยู่' : 'ซ่อนอยู่'}
                       </span>
-                      {onStartQuestAutoWalk && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (
-                              questAutoWalk?.active &&
-                              questAutoWalk.targetKind === 'transform_quest'
-                            ) {
-                              onStopQuestAutoWalk?.();
-                            } else {
-                              onStartQuestAutoWalk('transform_quest');
-                              onClose();
-                            }
-                          }}
-                          className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[10.5px] font-extrabold transition hover:brightness-110 ${
-                            questAutoWalk?.active && questAutoWalk.targetKind === 'transform_quest'
-                              ? 'border-rose-400/70 bg-rose-950/80 text-rose-100'
-                              : 'border-amber-300/70 bg-amber-900/60 text-amber-100'
-                          }`}
-                        >
-                          <Navigation className="h-3 w-3" aria-hidden="true" />
-                          <span>
-                            {questAutoWalk?.active && questAutoWalk.targetKind === 'transform_quest'
-                              ? 'หยุดวิ่งอัตโนมัติ'
-                              : 'วิ่งไปหาเป้าหมาย'}
-                          </span>
-                        </button>
+                    </label>
+                  )}
+                  {/* Primary 2-Column Quest Layout */}
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-[minmax(0,1.65fr)_minmax(240px,1fr)]">
+                    {/* LEFT COLUMN (WIDER): Title, Level, Content, Progress, Rewards & Actions */}
+                    <div className="flex min-h-[260px] flex-col justify-between rounded-lg border border-amber-500/40 bg-gradient-to-b from-stone-950/95 via-[#110e0c]/95 to-stone-950/95 p-3.5 shadow-inner">
+                      {selectedQuest && selectedStatus ? (
+                        <div className={`space-y-3 ${selectedStatus === 'locked' ? 'text-stone-400' : ''}`}>
+                          <div className="flex flex-wrap items-start justify-between gap-2 border-b border-amber-500/20 pb-2.5">
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2 text-[10.5px] font-extrabold">
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 tabular-nums ${
+                                    selectedStatus === 'locked'
+                                      ? 'border-stone-700 bg-stone-900 text-stone-500'
+                                      : selectedStatus === 'completed'
+                                        ? 'border-emerald-500/45 bg-emerald-950/60 text-emerald-300'
+                                        : selectedStatus === 'ready'
+                                          ? 'border-emerald-400/70 bg-emerald-950/70 text-emerald-200'
+                                          : selectedStatus === 'available'
+                                            ? 'border-sky-400/60 bg-sky-950/70 text-sky-200'
+                                            : 'border-amber-400/60 bg-amber-950/65 text-amber-200'
+                                  }`}
+                                >
+                                  {selectedStatus === 'locked'
+                                    ? `ต้องใช้ Lv.${selectedQuest.minLevel}`
+                                    : selectedStatus === 'completed'
+                                      ? 'สำเร็จแล้ว'
+                                      : selectedStatus === 'ready'
+                                        ? 'กลับไปส่งที่ NPC'
+                                        : selectedStatus === 'available'
+                                          ? 'แนะนำถัดไป'
+                                          : 'กำลังทำ'}
+                                </span>
+                                <span
+                                  className={`font-display rounded border px-1.5 py-0.5 tabular-nums ${
+                                    selectedStatus === 'locked'
+                                      ? 'border-stone-700 bg-stone-900 text-stone-500'
+                                      : 'border-amber-500/35 bg-stone-900/90 text-amber-200'
+                                  }`}
+                                >
+                                  Lv.{selectedQuest.recommendedLevel}
+                                </span>
+                                {selectedQuest.minLevel !== selectedQuest.recommendedLevel && (
+                                  <span className="text-[10px] font-semibold text-stone-500">
+                                    (ขั้นต่ำ Lv.{selectedQuest.minLevel})
+                                  </span>
+                                )}
+                              </div>
+                              <h3
+                                className={`text-sm font-extrabold leading-snug sm:text-base ${
+                                  selectedStatus === 'locked' ? 'text-stone-400' : 'text-amber-100'
+                                }`}
+                              >
+                                {selectedQuest.title}
+                              </h3>
+                            </div>
+                          </div>
+
+                          {/* Quest Description / Content */}
+                          <div
+                            className={`space-y-2 text-[11.5px] leading-relaxed ${
+                              selectedStatus === 'locked' ? 'text-stone-500' : 'text-amber-50/90'
+                            }`}
+                          >
+                            <p>{selectedQuest.description}</p>
+                            <div
+                              className={`rounded-md border px-2.5 py-2 text-[11px] italic ${
+                                selectedStatus === 'locked'
+                                  ? 'border-stone-800 bg-stone-900/50 text-stone-500'
+                                  : 'border-amber-500/20 bg-stone-900/65 text-amber-100/80'
+                              }`}
+                            >
+                              <span
+                                className={`not-italic font-extrabold ${
+                                  selectedStatus === 'locked' ? 'text-stone-400' : 'text-amber-300'
+                                }`}
+                              >
+                                {getStoryNpcLabel(
+                                  selectedStatus === 'ready' || selectedStatus === 'completed'
+                                    ? selectedQuest.turnInNpcId
+                                    : selectedQuest.giverNpcId,
+                                )}
+                                :
+                              </span>{' '}
+                              “
+                              {selectedStatus === 'ready' || selectedStatus === 'completed'
+                                ? selectedQuest.turnInDialogue
+                                : selectedQuest.npcDialogue}
+                              ”
+                            </div>
+                          </div>
+
+                          {/* Objective & Progress */}
+                          <div className="space-y-1.5 rounded-md border border-amber-500/25 bg-stone-900/60 p-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                              <span className="font-bold text-amber-200/90">
+                                เป้าหมาย: {selectedQuest.targetMapLabel}
+                                {selectedQuest.targetMonsterLabel
+                                  ? ` · ${selectedQuest.targetMonsterLabel}`
+                                  : ` · คุยกับ ${getStoryNpcLabel(selectedQuest.turnInNpcId)}`}
+                              </span>
+                              <span className="font-display font-extrabold tabular-nums text-amber-100">
+                                {selectedQuest.objectiveType === 'talk_npc'
+                                  ? selectedStatus === 'completed'
+                                    ? 'เสร็จสิ้น'
+                                    : 'สนทนาส่งเควส'
+                                  : `${Math.min(selectedProgress, selectedTargetCount)} / ${selectedTargetCount}`}
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-black/65">
+                              <div
+                                className={`h-full transition-all duration-300 ${
+                                  selectedStatus === 'completed' || selectedStatus === 'ready'
+                                    ? 'bg-emerald-400'
+                                    : 'bg-amber-400'
+                                }`}
+                                style={{ width: `${selectedPct}%` }}
+                              />
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10.5px] text-amber-200/80">
+                              <span>
+                                ผู้มอบหมาย: {getStoryNpcLabel(selectedQuest.giverNpcId)} · ส่งที่:{' '}
+                                {getStoryNpcLabel(selectedQuest.turnInNpcId)}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Rewards */}
+                          <div className="flex flex-wrap items-center gap-3 rounded-md border border-amber-500/20 bg-stone-900/45 px-2.5 py-2 text-[11px] font-bold">
+                            <span className="text-sky-300 tabular-nums">
+                              +{selectedExpReward.toLocaleString()} EXP
+                            </span>
+                            <span className="text-amber-300 tabular-nums">
+                              +{selectedQuest.goldReward.toLocaleString()} Gold
+                            </span>
+                            {selectedQuest.band === 'relay_1_5' && (
+                              <span className="text-[10px] text-emerald-300/90">
+                                (เลื่อนระดับอัตโนมัติในหมู่บ้าน)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-1 flex-col items-center justify-center gap-2 py-8 text-center">
+                          <Lock className="h-7 w-7 text-amber-400/70" aria-hidden="true" />
+                          <div className="text-sm font-extrabold text-amber-100">
+                            {sequentialQuests?.allCompleted
+                              ? 'คุณสำเร็จเควสเนื้อเรื่องหลักครบทั้งหมดแล้ว!'
+                              : 'ยังไม่ถึงเลเวลของเควสถัดไป'}
+                          </div>
+                          <p className="max-w-xs text-[11px] text-stone-400">
+                            {sequentialQuests?.allCompleted
+                              ? 'สามารถย้อนชมฉากเนื้อเรื่องทั้งหมดได้ในคลังเนื้อเรื่อง'
+                              : sequentialQuests?.nextLockedMinLevel
+                                ? `เก็บเลเวลเพิ่มให้ถึง Lv.${sequentialQuests.nextLockedMinLevel} เพื่อปลดล็อกเควสเนื้อเรื่องบทถัดไป`
+                                : 'ออกเดินทางล่ามอนสเตอร์เพื่อพัฒนาเลเวล'}
+                          </p>
+                        </div>
                       )}
+
+                      {/* Left Pane Footer Actions */}
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/20 pt-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {selectedQuest && selectedStatus === 'locked' && (
+                            <span className="inline-flex items-center gap-1.5 rounded border border-stone-700 bg-stone-900/80 px-3 py-1.5 text-[11px] font-extrabold text-stone-500">
+                              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                เลเวลไม่ถึง (ต้องการ Lv.{selectedQuest.minLevel} · ปัจจุบัน Lv.{playerLevel})
+                              </span>
+                            </span>
+                          )}
+                          {selectedQuest && selectedStatus === 'available' && playerLevel >= selectedQuest.minLevel && (
+                            selectedQuest.band === 'relay_1_5' ? (
+                              <span className="inline-flex animate-pulse items-center gap-1.5 rounded border border-amber-300/80 bg-amber-950/70 px-3 py-1.5 text-[11px] font-extrabold text-amber-100 shadow-[0_0_14px_rgba(251,191,36,0.28)]">
+                                <ScrollText className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                                <span>เดินไปพูดคุยกับ {getStoryNpcLabel(selectedQuest.giverNpcId)}</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (onAcceptStoryQuest) {
+                                    onAcceptStoryQuest(selectedQuest.id);
+                                  } else if (onOpenNpcDialogue) {
+                                    onOpenNpcDialogue(selectedQuest.giverNpcId);
+                                    onClose();
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded border border-amber-300/80 bg-amber-800/75 px-3 py-1.5 text-[11px] font-extrabold text-amber-50 transition hover:brightness-110"
+                              >
+                                <ScrollText className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>รับเควส</span>
+                              </button>
+                            )
+                          )}
+                          {selectedQuest && selectedStatus === 'ready' && (
+                            <span
+                              className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 text-[11px] font-extrabold ${
+                                selectedQuest.band === 'relay_1_5'
+                                  ? 'animate-pulse border-amber-300/85 bg-amber-950/75 text-amber-100 shadow-[0_0_14px_rgba(251,191,36,0.3)]'
+                                  : 'border-emerald-500/45 bg-emerald-950/60 text-emerald-200'
+                              }`}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                              <span>
+                                {selectedQuest.band === 'relay_1_5'
+                                  ? `เดินไปพูดคุยจบเควสกับ ${getStoryNpcLabel(selectedQuest.turnInNpcId)}`
+                                  : `สำเร็จเป้าหมายแล้ว · เดินกลับไปส่งที่ ${getStoryNpcLabel(selectedQuest.turnInNpcId)}`}
+                              </span>
+                            </span>
+                          )}
+                          {selectedQuest &&
+                            (selectedStatus === 'active' || selectedStatus === 'ready') &&
+                            onStartQuestAutoWalk && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isWalkingStory) {
+                                    onStopQuestAutoWalk?.();
+                                  } else {
+                                    onStartQuestAutoWalk('story_quest');
+                                    onClose();
+                                  }
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded border px-3 py-1.5 text-[11px] font-extrabold transition hover:brightness-110 ${
+                                  isWalkingStory
+                                    ? 'border-rose-400/75 bg-rose-950/85 text-rose-100'
+                                    : selectedStatus === 'ready'
+                                      ? 'border-emerald-400/75 bg-emerald-900/75 text-emerald-50'
+                                      : 'border-sky-400/70 bg-sky-950/80 text-sky-100'
+                                }`}
+                              >
+                                <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>
+                                  {isWalkingStory
+                                    ? 'หยุดวิ่งอัตโนมัติ'
+                                    : selectedStatus === 'ready'
+                                      ? `เดินไปส่งที่ ${getStoryNpcLabel(selectedQuest.turnInNpcId)}`
+                                      : 'วิ่งไปหาเป้าหมาย'}
+                                </span>
+                              </button>
+                            )}
+                          {canReplaySelectedCutscene &&
+                            selectedUnlockedCutscene &&
+                            onOpenCutsceneReplay && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onOpenCutsceneReplay(selectedUnlockedCutscene.id);
+                                  onClose();
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded border border-amber-400/55 bg-stone-900/90 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-200 transition hover:border-amber-300"
+                              >
+                                <Play className="h-3 w-3 fill-current" aria-hidden="true" />
+                                <span>ดูคัตซีน</span>
+                              </button>
+                            )}
+                        </div>
+                        {sequentialQuests?.hasLockedHigherLevelQuest &&
+                          sequentialQuests.nextLockedMinLevel &&
+                          selectedStatus === 'completed' && (
+                            <span className="text-[10.5px] font-semibold text-stone-400">
+                              ต้องการ Lv.{sequentialQuests.nextLockedMinLevel} เพื่อเปิดเควสถัดไป
+                            </span>
+                          )}
+                      </div>
+                    </div>
+
+                    {/* RIGHT COLUMN (NARROWER): Completed Quests (1..N) + Active/Next Unlocked Quest */}
+                    <div className="flex max-h-[360px] flex-col overflow-hidden rounded-lg border border-amber-500/35 bg-stone-950/88">
+                      <div className="flex items-center justify-between gap-2 border-b border-amber-500/20 bg-stone-900/75 px-3 py-2">
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-extrabold text-amber-200">
+                            ลำดับเควส ({completedQuestCount})
+                          </div>
+                          <div className="text-[9.5px] text-stone-400">
+                            กำลังทำ &amp; เควสที่สำเร็จแล้ว
+                          </div>
+                        </div>
+                        {onOpenStoryCodex && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onOpenStoryCodex();
+                              onClose();
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-400/55 bg-amber-950/65 px-2 py-1 text-[10px] font-extrabold text-amber-100 transition hover:border-amber-300"
+                          >
+                            <BookOpen className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                            <span>
+                              คลัง ({unlockedCutsceneIds.length}/{STORY_CUTSCENES.length})
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex-1 space-y-1 overflow-y-auto p-2">
+                        {visibleList.length === 0 ? (
+                          <div className="px-2 py-6 text-center text-[11px] text-stone-400">
+                            {sequentialQuests?.nextLockedMinLevel
+                              ? `เก็บเลเวลถึง Lv.${sequentialQuests.nextLockedMinLevel} เพื่อรับเควสแรก`
+                              : 'ยังไม่มีเควสที่ปลดล็อก'}
+                          </div>
+                        ) : (
+                          visibleList.map(({ quest, status }) => {
+                            const isSelected = selectedQuest?.id === quest.id;
+                            const isLocked = status === 'locked';
+                            return (
+                              <button
+                                key={quest.id}
+                                type="button"
+                                onClick={() => setSelectedQuestId(quest.id)}
+                                className={`flex w-full items-start justify-between gap-2 rounded-md border px-2.5 py-2 text-left transition ${
+                                  isLocked
+                                    ? isSelected
+                                      ? 'border-stone-600 bg-stone-900/80 text-stone-400'
+                                      : 'border-stone-800 bg-stone-950/60 text-stone-500 hover:border-stone-700'
+                                    : isSelected
+                                      ? 'border-amber-300/85 bg-amber-950/55 text-amber-50'
+                                      : status === 'completed'
+                                        ? 'border-emerald-500/20 bg-stone-900/55 text-stone-300 hover:border-emerald-400/45'
+                                        : 'border-amber-500/25 bg-stone-900/80 text-amber-100 hover:border-amber-300/60'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    {isLocked ? (
+                                      <Lock
+                                        className="h-3.5 w-3.5 shrink-0 text-stone-500"
+                                        aria-hidden="true"
+                                      />
+                                    ) : status === 'completed' ? (
+                                      <CheckCircle2
+                                        className="h-3.5 w-3.5 shrink-0 text-emerald-400"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <ScrollText
+                                        className={`h-3.5 w-3.5 shrink-0 ${
+                                          status === 'ready'
+                                            ? 'text-emerald-300'
+                                            : status === 'available'
+                                              ? 'text-sky-300'
+                                              : 'text-amber-300'
+                                        }`}
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span
+                                      className={`truncate text-[11px] font-extrabold ${
+                                        isLocked ? 'text-stone-500' : ''
+                                      }`}
+                                    >
+                                      {quest.title}
+                                    </span>
+                                  </div>
+                                  <div className="mt-0.5 flex items-center justify-between gap-2 pl-5 text-[9.5px]">
+                                    <span
+                                      className={`font-display font-bold tabular-nums ${
+                                        isLocked ? 'text-stone-500' : 'text-amber-300/90'
+                                      }`}
+                                    >
+                                      Lv.{isLocked ? quest.minLevel : quest.recommendedLevel}
+                                    </span>
+                                    <span
+                                      className={
+                                        isLocked
+                                          ? 'font-bold text-stone-500'
+                                          : status === 'completed' || status === 'ready'
+                                            ? 'font-bold text-emerald-300'
+                                            : status === 'available'
+                                              ? 'font-bold text-sky-300'
+                                              : 'font-bold text-amber-200/80'
+                                      }
+                                    >
+                                      {isLocked
+                                        ? `ล็อก (Lv.${quest.minLevel})`
+                                        : status === 'completed'
+                                          ? 'สำเร็จ'
+                                          : status === 'ready'
+                                            ? 'กลับไปส่ง NPC'
+                                            : status === 'available'
+                                              ? 'แนะนำ'
+                                              : 'กำลังทำ'}
+                                    </span>
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
                   </div>
-                )}
 
-                {quests.map((q) => {
-                  const pct = Math.min(100, Math.round((q.current / q.target) * 100));
-                  const done = q.current >= q.target;
-                  const isWalkingThis =
-                    questAutoWalk?.active && questAutoWalk.targetKind === q.targetKind;
-                  return (
-                    <div
-                      key={q.title}
-                      className="rounded-md border border-amber-500/30 bg-stone-950/78 px-3 py-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
+                  {/* Lv.30 Transform Quest (Only shown at Lv.30+ or while active) */}
+                  {showTransformCard && (
+                    <div className="rounded-md border border-amber-400/50 bg-gradient-to-r from-amber-950/60 via-stone-950/90 to-amber-950/45 px-3 py-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 font-extrabold text-amber-200">
-                          {done ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-                          ) : (
-                            <ScrollText className="h-4 w-4 text-amber-300" aria-hidden="true" />
-                          )}
-                          <span>{q.title}</span>
+                          <Sparkles className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                          <span>เควสปลดล็อคแปลงร่าง (Lv.30) · หัวหน้าหมู่บ้าน</span>
                         </span>
                         <span className="font-display text-[11px] font-bold tabular-nums text-amber-100">
-                          {Math.min(q.current, q.target)} / {q.target}
+                          {transformQuestStatus === 'active'
+                            ? `${Math.min(50, transformQuestKills)} / 50`
+                            : 'พร้อมรับเควส'}
                         </span>
                       </div>
                       <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone-900">
                         <div
                           className={`h-full transition-all duration-300 ${
-                            done ? 'bg-emerald-400' : 'bg-amber-400'
+                            transformQuestKills >= 50 ? 'bg-emerald-400' : 'bg-amber-400'
                           }`}
-                          style={{ width: `${pct}%` }}
+                          style={{
+                            width: `${
+                              transformQuestStatus === 'active'
+                                ? Math.min(100, Math.round((transformQuestKills / 50) * 100))
+                                : 0
+                            }%`,
+                          }}
                         />
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[10.5px] text-amber-200/75">รางวัล: {q.reward}</span>
+                        <span className="text-[10.5px] text-amber-100/80">
+                          {transformQuestStatus === 'active'
+                            ? transformQuestKills >= 50
+                              ? 'ครบ 50 ตัวแล้ว! ส่งเควสที่หัวหน้าหมู่บ้าน'
+                              : 'กำจัดโครงกระดูก Lv.33 (ป่าร้างวิญญาณ) 50 ตัว'
+                            : 'คุยกับหัวหน้าหมู่บ้าน (รับชุด Lv.30 +8 & ปลดล็อคแปลงร่าง)'}
+                        </span>
                         {onStartQuestAutoWalk && (
                           <button
                             type="button"
                             onClick={() => {
-                              if (isWalkingThis) {
+                              if (
+                                questAutoWalk?.active &&
+                                questAutoWalk.targetKind === 'transform_quest'
+                              ) {
                                 onStopQuestAutoWalk?.();
                               } else {
-                                onStartQuestAutoWalk(q.targetKind);
+                                onStartQuestAutoWalk('transform_quest');
                                 onClose();
                               }
                             }}
-                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-extrabold transition hover:brightness-110 ${
-                              isWalkingThis
+                            className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[10.5px] font-extrabold transition hover:brightness-110 ${
+                              questAutoWalk?.active && questAutoWalk.targetKind === 'transform_quest'
                                 ? 'border-rose-400/70 bg-rose-950/80 text-rose-100'
-                                : 'border-amber-400/50 bg-amber-950/70 text-amber-100'
+                                : 'border-amber-300/70 bg-amber-900/60 text-amber-100'
                             }`}
                           >
                             <Navigation className="h-3 w-3" aria-hidden="true" />
-                            <span>{isWalkingThis ? 'หยุดวิ่ง' : 'วิ่งไปหาเป้าหมาย'}</span>
+                            <span>
+                              {questAutoWalk?.active && questAutoWalk.targetKind === 'transform_quest'
+                                ? 'หยุดวิ่งอัตโนมัติ'
+                                : 'วิ่งไปหาเป้าหมาย'}
+                            </span>
                           </button>
                         )}
                       </div>
                     </div>
-                  );
-                })}
+                  )}
 
-                {/* Misc & Quest Items Codex */}
-                <div className="rounded-md border border-amber-400/35 bg-stone-950/82 p-2.5">
-                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
-                    <Sparkles className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-                    <span>ขวดยาดร็อป &amp; ไอเทมจิปาถะเควสในกระเป๋า</span>
-                  </div>
-                  <div className="grid gap-1.5 sm:grid-cols-2">
-                    {([
-                      { id: 'hp_potion', count: inventory.hpPotions },
-                      { id: 'warp_scroll', count: inventory.warpScrolls },
-                      { id: 'transform_scroll', count: inventory.transformScrolls },
-                      { id: 'dungeon_ticket', count: inventory.dungeonTickets },
-                      { id: 'exp_potion', count: inventory.expPotions },
-                      { id: 'ancient_key', count: inventory.ancientKeys },
-                      { id: 'mana_shard', count: inventory.manaShards },
-                      { id: 'magic_scroll', count: inventory.magicScrolls },
-                      { id: 'crystal_seal', count: inventory.crystalSeals },
-                      { id: 'upgrade_stone_normal', count: inventory.upgradeStonesNormal },
-                      { id: 'upgrade_stone_high', count: inventory.upgradeStonesHigh },
-                      { id: 'upgrade_stone_super', count: inventory.upgradeStonesSuper },
-                      {
-                        id: 'mining_gloves',
-                        count: inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0),
-                      },
-                    ] as const).map(({ id, count }) => {
-                      const def = BAG_ITEM_DEFS[id];
-                      return (
-                        <div
-                          key={id}
-                          className="flex items-center gap-2 rounded border border-amber-500/25 bg-stone-900/75 p-1.5"
-                        >
-                          <div className="h-9 w-9 shrink-0 rounded border border-amber-500/30 bg-stone-950 p-0.5">
-                            <BagItemIcon itemId={id} characterClass={characterClass} />
+                  {/* Collapsible Secondary Quests & Codex (keeps 2-column Quest view focused) */}
+                  <div className="rounded-md border border-amber-500/25 bg-stone-950/70">
+                    <button
+                      type="button"
+                      onClick={() => setShowExtraCodex((v) => !v)}
+                      className="flex w-full items-center justify-between px-3 py-2 text-[11px] font-extrabold text-amber-200/90 transition hover:bg-stone-900/60"
+                    >
+                      <span>ภารกิจล่าอสูรทั่วไป &amp; ทำเนียบไอเทม/ชุดเกราะ</span>
+                      <span className="text-[10px] text-amber-300/80">
+                        {showExtraCodex ? 'ซ่อน' : 'แสดง'}
+                      </span>
+                    </button>
+                    {showExtraCodex && (
+                      <div className="space-y-2.5 border-t border-amber-500/20 p-2.5">
+                        {quests.map((q) => {
+                          const pct = Math.min(100, Math.round((q.current / q.target) * 100));
+                          const done = q.current >= q.target;
+                          const isWalkingThis =
+                            questAutoWalk?.active && questAutoWalk.targetKind === q.targetKind;
+                          return (
+                            <div
+                              key={q.title}
+                              className="rounded-md border border-amber-500/30 bg-stone-950/78 px-3 py-2"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="flex items-center gap-1.5 font-extrabold text-amber-200">
+                                  {done ? (
+                                    <CheckCircle2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                                  ) : (
+                                    <ScrollText className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                                  )}
+                                  <span>{q.title}</span>
+                                </span>
+                                <span className="font-display text-[11px] font-bold tabular-nums text-amber-100">
+                                  {Math.min(q.current, q.target)} / {q.target}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-stone-900">
+                                <div
+                                  className={`h-full transition-all duration-300 ${
+                                    done ? 'bg-emerald-400' : 'bg-amber-400'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[10.5px] text-amber-200/75">
+                                  รางวัล: {q.reward}
+                                </span>
+                                {onStartQuestAutoWalk && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isWalkingThis) {
+                                        onStopQuestAutoWalk?.();
+                                      } else {
+                                        onStartQuestAutoWalk(q.targetKind);
+                                        onClose();
+                                      }
+                                    }}
+                                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-extrabold transition hover:brightness-110 ${
+                                      isWalkingThis
+                                        ? 'border-rose-400/70 bg-rose-950/80 text-rose-100'
+                                        : 'border-amber-400/50 bg-amber-950/70 text-amber-100'
+                                    }`}
+                                  >
+                                    <Navigation className="h-3 w-3" aria-hidden="true" />
+                                    <span>{isWalkingThis ? 'หยุดวิ่ง' : 'วิ่งไปหาเป้าหมาย'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <div className="rounded-md border border-amber-400/35 bg-stone-950/82 p-2.5">
+                          <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
+                            <Sparkles className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                            <span>ขวดยาดร็อป &amp; ไอเทมจิปาถะเควสในกระเป๋า</span>
                           </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="truncate text-[10.5px] font-extrabold text-amber-200">
-                                {def.nameTh}
-                              </span>
-                              <span className="shrink-0 text-[10px] font-bold tabular-nums text-emerald-300">
-                                x{count}
-                              </span>
-                            </div>
-                            <div className="truncate text-[9.5px] text-amber-100/75">
-                              {def.shortEffect}
-                            </div>
+                          <div className="grid gap-1.5 sm:grid-cols-2">
+                            {([
+                              { id: 'hp_potion', count: inventory.hpPotions },
+                              { id: 'warp_scroll', count: inventory.warpScrolls },
+                              { id: 'transform_scroll', count: inventory.transformScrolls },
+                              { id: 'dungeon_ticket', count: inventory.dungeonTickets },
+                              { id: 'exp_potion', count: inventory.expPotions },
+                              { id: 'ancient_key', count: inventory.ancientKeys },
+                              { id: 'mana_shard', count: inventory.manaShards },
+                              { id: 'magic_scroll', count: inventory.magicScrolls },
+                              { id: 'crystal_seal', count: inventory.crystalSeals },
+                              { id: 'upgrade_stone_normal', count: inventory.upgradeStonesNormal },
+                              { id: 'upgrade_stone_high', count: inventory.upgradeStonesHigh },
+                              { id: 'upgrade_stone_super', count: inventory.upgradeStonesSuper },
+                              {
+                                id: 'mining_gloves',
+                                count: inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0),
+                              },
+                            ] as const).map(({ id, count }) => {
+                              const def = BAG_ITEM_DEFS[id];
+                              return (
+                                <div
+                                  key={id}
+                                  className="flex items-center gap-2 rounded border border-amber-500/25 bg-stone-900/75 p-1.5"
+                                >
+                                  <div className="h-9 w-9 shrink-0 rounded border border-amber-500/30 bg-stone-950 p-0.5">
+                                    <BagItemIcon itemId={id} characterClass={characterClass} />
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="truncate text-[10.5px] font-extrabold text-amber-200">
+                                        {def.nameTh}
+                                      </span>
+                                      <span className="shrink-0 text-[10px] font-bold tabular-nums text-emerald-300">
+                                        x{count}
+                                      </span>
+                                    </div>
+                                    <div className="truncate text-[9.5px] text-amber-100/75">
+                                      {def.shortEffect}
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                </div>
 
-                <div className="rounded-md border border-sky-400/30 bg-stone-950/82 p-2.5">
-                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-sky-200">
-                    <Shield className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
-                    <span>ทำเนียบชุดเกราะอัศวิน Lv.1 – Lv.50 (ดรอป 1% +1 ถึง +3)</span>
-                  </div>
-                  <div className="grid gap-1.5 sm:grid-cols-3">
-                    {ARMOR_SET_ORDER.map((tier) => {
-                      const def = ARMOR_SET_DEFS[tier];
-                      const itemId = makeFullSetBagItemId(tier);
-                      const active = equippedSet === tier;
-                      return (
-                        <div
-                          key={tier}
-                          className={`flex items-center gap-2 rounded border p-1.5 ${
-                            active
-                              ? 'border-amber-300/75 bg-amber-950/45'
-                              : 'border-amber-500/20 bg-stone-900/75'
-                          }`}
-                        >
-                          <div className="h-9 w-9 shrink-0 rounded border border-amber-500/30 bg-stone-950 p-0.5">
-                            <BagItemIcon itemId={itemId} characterClass={characterClass} />
+                        <div className="rounded-md border border-sky-400/30 bg-stone-950/82 p-2.5">
+                          <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-sky-200">
+                            <Shield className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                            <span>ทำเนียบชุดเกราะอัศวิน Lv.1 – Lv.50 (ดรอป 1% +1 ถึง +3)</span>
                           </div>
-                          <div className="min-w-0">
-                            <div className="truncate text-[10.5px] font-extrabold" style={{ color: def.accentColor }}>
-                              {def.nameTh}
-                            </div>
-                            <div className="text-[9.5px] text-amber-100/80">
-                              ใช้ได้ Lv.{def.requiredLevel}+ · มอน Lv.{def.minDropMonsterLevel}+
-                            </div>
+                          <div className="grid gap-1.5 sm:grid-cols-3">
+                            {ARMOR_SET_ORDER.map((tier) => {
+                              const def = ARMOR_SET_DEFS[tier];
+                              const itemId = makeFullSetBagItemId(tier);
+                              const active = equippedSet === tier;
+                              return (
+                                <div
+                                  key={tier}
+                                  className={`flex items-center gap-2 rounded border p-1.5 ${
+                                    active
+                                      ? 'border-amber-300/75 bg-amber-950/45'
+                                      : 'border-amber-500/20 bg-stone-900/75'
+                                  }`}
+                                >
+                                  <div className="h-9 w-9 shrink-0 rounded border border-amber-500/30 bg-stone-950 p-0.5">
+                                    <BagItemIcon itemId={itemId} characterClass={characterClass} />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="truncate text-[10.5px] font-extrabold" style={{ color: def.accentColor }}>
+                                      {def.nameTh}
+                                    </div>
+                                    <div className="text-[9.5px] text-amber-100/80">
+                                      ใช้ได้ Lv.{def.requiredLevel}+ · มอน Lv.{def.minDropMonsterLevel}+
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
-                      );
-                    })}
+                      </div>
+                    )}
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Tab 3: Cash Shop (Cash Buff Potions + Warp Scroll 100-bundle) */}
             {tab === 'shop' && (
@@ -1048,6 +1627,67 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                       </div>
                     );
                   })}
+
+                  {/* Cash Shop Utility Scrolls (no monster drops) */}
+                  {CASH_SHOP_UTILITY_SCROLL_IDS.map((scrollId) => {
+                    const def = UTILITY_SCROLL_DEFS[scrollId];
+                    const owned = inventory.utilityScrolls?.[scrollId] ?? 0;
+                    const priceCash = def.buyCash ?? 9999;
+                    const cashBal = inventory.cash ?? 0;
+                    const canBuy = cashBal >= priceCash && owned + def.bundleQty <= def.maxStack;
+                    const borderCls =
+                      def.rarity === 'legendary'
+                        ? 'border-fuchsia-400/65'
+                        : def.rarity === 'epic'
+                          ? 'border-amber-400/60'
+                          : 'border-emerald-400/55';
+                    return (
+                      <div
+                        key={scrollId}
+                        className={`flex flex-col justify-between gap-2 rounded-lg border ${borderCls} bg-stone-950/88 p-2.5`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <div className="relative h-12 w-12 shrink-0 rounded-md border border-amber-400/45 bg-stone-900/95 p-0.5">
+                            <img
+                              src={resolveAssetUrl(def.icon)}
+                              alt={def.nameTh}
+                              draggable={false}
+                              className="h-full w-full rounded-[3px] object-contain select-none"
+                            />
+                            {owned > 0 && (
+                              <span className="absolute -bottom-1 -right-1 rounded bg-stone-950/95 px-1 text-[9px] font-black text-emerald-300 ring-1 ring-emerald-400/50">
+                                x{owned}
+                              </span>
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11.5px] font-extrabold leading-snug text-amber-100">
+                              {def.nameTh}
+                              {def.bundleQty > 1 ? ` (แพ็ค ${def.bundleQty} ใบ)` : ''}
+                            </div>
+                            <div className="mt-0.5 text-[10px] leading-relaxed text-sky-200/85">
+                              {def.shortEffect}
+                            </div>
+                            <div className="mt-1 text-[9.5px] font-bold text-amber-300/85">
+                              {def.bundleQty} ใบ · ราคา {priceCash.toLocaleString()} Cash
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!canBuy || !onBuyCashUtilityScroll}
+                          onClick={() => {
+                            if (!onBuyCashUtilityScroll) return;
+                            const res = onBuyCashUtilityScroll(scrollId);
+                            notifyShop(res.message);
+                          }}
+                          className="knight-btn knight-ornate-btn !min-h-[2rem] w-full whitespace-nowrap rounded border-amber-400/65 px-2 py-1 text-[10.5px] font-extrabold text-amber-100 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          ซื้อ {def.bundleQty} ใบ · {priceCash.toLocaleString()} C
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1103,7 +1743,7 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                 {shopCategory === 'items' && (
                   <>
                     <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                      {(['hp_potion', 'divine_elixir', 'warp_scroll', 'magic_scroll', 'transform_scroll', 'dungeon_ticket', 'mining_gloves'] as const).map((id) => {
+                      {(['hp_potion', 'divine_elixir', 'warp_scroll', 'magic_scroll', 'transform_scroll', 'dungeon_ticket', 'ancient_key', 'mining_gloves'] as const).map((id) => {
                         const def = BAG_ITEM_DEFS[id];
                         const price = def.buyGold ?? 99;
                         const count =
@@ -1119,7 +1759,9 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                     ? inventory.transformScrolls
                                     : id === 'dungeon_ticket'
                                       ? inventory.dungeonTickets
-                                      : inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0);
+                                      : id === 'ancient_key'
+                                        ? inventory.ancientKeys
+                                        : inventory.miningGloves + (inventory.miningGloveDurability > 0 ? 1 : 0);
                         const canBuy = inventory.gold >= price;
                         return (
                           <div
@@ -1156,6 +1798,42 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                               onClick={() => {
                                 const ok = onBuyItem(id);
                                 notifyShop(ok ? `ซื้อ ${def.nameTh} สำเร็จ (-${price} ทอง)` : 'เหรียญทองไม่เพียงพอ');
+                              }}
+                              className="knight-btn knight-ornate-btn min-w-fit shrink-0 whitespace-nowrap rounded px-3.5 py-1.5 text-[11px] font-extrabold text-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              ซื้อ {price.toLocaleString()}
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {GENERAL_SHOP_UTILITY_SCROLL_IDS.map((scrollId) => {
+                        const def = UTILITY_SCROLL_DEFS[scrollId];
+                        const price = def.buyGold ?? 1000;
+                        const count = inventory.utilityScrolls?.[scrollId] ?? 0;
+                        const canBuy = inventory.gold >= price;
+                        return (
+                          <div
+                            key={scrollId}
+                            className="flex items-center justify-between gap-2 rounded-md border border-sky-400/50 bg-stone-950/85 p-2"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <div className="h-10 w-10 shrink-0 rounded border border-sky-400/45 bg-stone-900 p-0.5">
+                                <BagItemIcon itemId={scrollId} className="h-full w-full" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate font-extrabold text-sky-100">{def.nameTh}</div>
+                                <div className="text-[10.5px] text-amber-100/75">
+                                  {def.shortEffect} · มีอยู่ x{count}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!canBuy || !onBuyGeneralUtilityScroll}
+                              onClick={() => {
+                                if (!onBuyGeneralUtilityScroll) return;
+                                const res = onBuyGeneralUtilityScroll(scrollId, 1);
+                                notifyShop(res.message);
                               }}
                               className="knight-btn knight-ornate-btn min-w-fit shrink-0 whitespace-nowrap rounded px-3.5 py-1.5 text-[11px] font-extrabold text-amber-100 disabled:cursor-not-allowed disabled:opacity-45"
                             >
@@ -1272,50 +1950,158 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                         }
                       }
 
-                      const selectedSlot = sellSlots.find((s) => s.key === selectedSellKey) ?? sellSlots[0] ?? null;
+                      const activeSelectionEntries = sellSlots
+                        .map((s) => {
+                          const rawQty = selectedSellMap[s.key];
+                          if (!rawQty || rawQty <= 0) return null;
+                          return {
+                            slot: s,
+                            qty: Math.max(1, Math.min(s.maxQty, rawQty)),
+                          };
+                        })
+                        .filter((e): e is { slot: SellGridSlot; qty: number } => Boolean(e));
+
+                      const batchTotalQty = activeSelectionEntries.reduce((acc, e) => acc + e.qty, 0);
+                      const batchTotalGold = activeSelectionEntries.reduce(
+                        (acc, e) => acc + e.qty * e.slot.unitGold,
+                        0,
+                      );
+
+                      const selectedSlot = sellSlots.find((s) => s.key === selectedSellKey) ?? activeSelectionEntries[0]?.slot ?? sellSlots[0] ?? null;
                       const parsedQty = Math.max(
                         1,
                         Math.min(
                           selectedSlot?.maxQty ?? 1,
-                          Number.parseInt(sellQtyInput, 10) || 1,
+                          Number.parseInt(sellQtyInput, 10) || (selectedSlot ? (selectedSellMap[selectedSlot.key] ?? 1) : 1),
                         ),
                       );
                       const MIN_SELL_GRID_SLOTS = 30;
                       const displayCellCount = Math.max(MIN_SELL_GRID_SLOTS, Math.ceil(sellSlots.length / 10) * 10);
 
+                      const handleBatchSell = () => {
+                        if (activeSelectionEntries.length === 0) return;
+                        const requests = activeSelectionEntries.map(({ slot, qty }) => ({
+                          itemId: slot.itemId,
+                          gearUid: slot.gearUid,
+                          quantity: qty,
+                          sellAll: qty >= slot.maxQty,
+                        }));
+                        if (onSellItemsBatch) {
+                          const res = onSellItemsBatch(requests);
+                          if (res.ok) {
+                            notifyShop(`ขายไอเทม ${res.soldItems} รายการ (${res.soldQty.toLocaleString()} ชิ้น) สำเร็จ (+${res.totalGold.toLocaleString()} ทอง)`);
+                            setSelectedSellMap({});
+                            setSelectedSellKey(null);
+                            setSellQtyInput('1');
+                          }
+                          return;
+                        }
+                        let soldCount = 0;
+                        let totalG = 0;
+                        for (const req of requests) {
+                          const ok = onSellItem(req.itemId, req.sellAll, req.gearUid, req.quantity);
+                          if (ok) {
+                            soldCount += req.quantity ?? 1;
+                            const match = activeSelectionEntries.find(
+                              (e) => e.slot.itemId === req.itemId && e.slot.gearUid === req.gearUid,
+                            );
+                            if (match) totalG += (req.quantity ?? 1) * match.slot.unitGold;
+                          }
+                        }
+                        if (soldCount > 0) {
+                          notifyShop(`ขายไอเทม ${soldCount.toLocaleString()} ชิ้น สำเร็จ (+${totalG.toLocaleString()} ทอง)`);
+                          setSelectedSellMap({});
+                          setSelectedSellKey(null);
+                          setSellQtyInput('1');
+                        }
+                      };
+
                       return (
                         <div className="space-y-2 rounded-md border border-amber-500/30 bg-stone-950/80 p-2.5">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-[11px] font-extrabold text-amber-200">
-                              ช่องขายของจากกระเป๋า (เลือกไอเทมเพื่อขาย · {sellSlots.length} รายการ)
+                              ช่องขายของจากกระเป๋า ({sellSlots.length} รายการ · เลือกหลายชิ้นพร้อมกันได้)
                             </span>
-                            <span className="text-[10px] text-amber-200/65">
-                              แตะช่องไอเทม → กรอกจำนวนขาย
-                            </span>
+                            {sellSlots.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next: Record<string, number> = {};
+                                    for (const s of sellSlots) {
+                                      if (s.key.startsWith('gear_') || s.key.startsWith('piece_')) {
+                                        next[s.key] = s.maxQty;
+                                      }
+                                    }
+                                    setSelectedSellMap(next);
+                                  }}
+                                  className="rounded border border-sky-400/50 bg-sky-950/60 px-2 py-0.5 text-[9.5px] font-extrabold text-sky-200 hover:bg-sky-900/70"
+                                >
+                                  เลือกอุปกรณ์ซ้ำทั้งหมด
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next: Record<string, number> = {};
+                                    for (const s of sellSlots) {
+                                      next[s.key] = s.maxQty;
+                                    }
+                                    setSelectedSellMap(next);
+                                  }}
+                                  className="rounded border border-amber-400/55 bg-amber-950/60 px-2 py-0.5 text-[9.5px] font-extrabold text-amber-200 hover:bg-amber-900/70"
+                                >
+                                  เลือกทั้งหมด
+                                </button>
+                                {activeSelectionEntries.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedSellMap({})}
+                                    className="rounded border border-stone-600 bg-stone-800 px-2 py-0.5 text-[9.5px] font-extrabold text-stone-200 hover:bg-stone-700"
+                                  >
+                                    ล้างที่เลือก
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
 
                           <div className="bag-scroll max-h-[168px] overflow-y-auto rounded border border-amber-500/25 bg-stone-900/80 p-1.5">
                             <div className="grid grid-cols-6 gap-1 sm:grid-cols-10">
                               {Array.from({ length: displayCellCount }, (_, idx) => {
                                 const slot = sellSlots[idx];
+                                const inMulti = Boolean(slot && (selectedSellMap[slot.key] ?? 0) > 0);
                                 const active = Boolean(slot && selectedSlot?.key === slot.key);
                                 return (
                                   <button
                                     key={slot ? slot.key : `empty_${idx}`}
                                     type="button"
                                     disabled={!slot}
-                                    title={slot ? `${slot.label} (x${slot.maxQty}) · ${slot.unitGold} G/ชิ้น` : undefined}
+                                    title={slot ? `${slot.label} (x${slot.maxQty}) · ${slot.unitGold} G/ชิ้น (คลิกเพื่อเลือก/ยกเลิก)` : undefined}
                                     onClick={() => {
                                       if (!slot) return;
                                       setSelectedSellKey(slot.key);
-                                      setSellQtyInput('1');
+                                      const curSel = selectedSellMap[slot.key] ?? 0;
+                                      if (curSel > 0) {
+                                        setSelectedSellMap((prev) => {
+                                          const copy = { ...prev };
+                                          delete copy[slot.key];
+                                          return copy;
+                                        });
+                                        setSellQtyInput('1');
+                                      } else {
+                                        const defQty = slot.maxQty > 1 ? 1 : 1;
+                                        setSelectedSellMap((prev) => ({ ...prev, [slot.key]: defQty }));
+                                        setSellQtyInput(String(defQty));
+                                      }
                                     }}
                                     className={`relative flex aspect-square min-h-[30px] min-w-[30px] items-center justify-center rounded border p-0.5 transition-all ${
                                       !slot
                                         ? 'border-stone-800/80 bg-stone-950/45'
-                                        : active
-                                          ? 'border-amber-300 bg-amber-500/20 shadow-[0_0_8px_rgba(251,191,36,0.5)]'
-                                          : 'border-amber-500/30 bg-stone-950/90 hover:border-amber-300/75'
+                                        : inMulti
+                                          ? 'border-emerald-300 bg-emerald-500/20 ring-1 ring-emerald-300/80 shadow-[0_0_8px_rgba(52,211,153,0.45)]'
+                                          : active
+                                            ? 'border-amber-300 bg-amber-500/20 shadow-[0_0_8px_rgba(251,191,36,0.5)]'
+                                            : 'border-amber-500/30 bg-stone-950/90 hover:border-amber-300/75'
                                     }`}
                                   >
                                     {slot && (
@@ -1326,12 +2112,17 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                           characterClass={characterClass}
                                           className="h-full w-full"
                                         />
+                                        {inMulti && (
+                                          <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-emerald-500 px-1 text-[8px] font-black leading-tight text-stone-950">
+                                            ✓
+                                          </span>
+                                        )}
                                         {slot.upgradeLevel && slot.upgradeLevel > 0 ? (
                                           <span className="pointer-events-none absolute right-0 top-0 rounded-bl bg-amber-400 px-0.5 text-[7px] font-black leading-tight text-stone-950">
                                             +{slot.upgradeLevel}
                                           </span>
                                         ) : null}
-                                        {slot.hasOpts && slot.optColor && (
+                                        {slot.hasOpts && slot.optColor && !inMulti && (
                                           <span
                                             className="pointer-events-none absolute left-0.5 top-0.5 h-1.5 w-1.5 rounded-full"
                                             style={{ backgroundColor: slot.optColor }}
@@ -1339,7 +2130,7 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                         )}
                                         {slot.maxQty > 1 && (
                                           <span className="pointer-events-none absolute bottom-0 right-0 rounded-tl bg-stone-950/95 px-0.5 text-[8px] font-black leading-tight tabular-nums text-amber-200">
-                                            {slot.maxQty > 999 ? '999+' : slot.maxQty}
+                                            {inMulti ? `${selectedSellMap[slot.key]}/${slot.maxQty}` : slot.maxQty > 999 ? '999+' : slot.maxQty}
                                           </span>
                                         )}
                                       </>
@@ -1349,6 +2140,23 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                               })}
                             </div>
                           </div>
+
+                          {/* Multi-Select Batch Sell Bar */}
+                          {activeSelectionEntries.length > 0 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-400/45 bg-emerald-950/35 px-2.5 py-2">
+                              <div className="text-[11px] font-extrabold text-emerald-200 tabular-nums">
+                                เลือกแล้ว {activeSelectionEntries.length} รายการ ({batchTotalQty.toLocaleString()} ชิ้น) · ได้รับรวม{' '}
+                                <span className="text-amber-300">+{batchTotalGold.toLocaleString()} ทอง</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={handleBatchSell}
+                                className="knight-btn knight-ornate-btn knight-ornate-btn-active !min-h-[2rem] whitespace-nowrap rounded px-4 py-1 text-[11px] font-black text-emerald-100"
+                              >
+                                ขายที่เลือกทั้งหมด (+{batchTotalGold.toLocaleString()} G)
+                              </button>
+                            </div>
+                          )}
 
                           {selectedSlot ? (
                             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/35 bg-stone-900/90 px-2.5 py-2">
@@ -1375,7 +2183,11 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                   <div className="flex items-center gap-1 rounded border border-amber-500/35 bg-stone-950/90 px-1 py-0.5">
                                     <button
                                       type="button"
-                                      onClick={() => setSellQtyInput(String(Math.max(1, parsedQty - 1)))}
+                                      onClick={() => {
+                                        const nextQ = Math.max(1, parsedQty - 1);
+                                        setSellQtyInput(String(nextQ));
+                                        setSelectedSellMap((prev) => ({ ...prev, [selectedSlot.key]: nextQ }));
+                                      }}
                                       className="h-6 w-6 rounded bg-stone-800 text-xs font-black text-amber-200 hover:bg-stone-700"
                                     >
                                       -
@@ -1394,21 +2206,30 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                         }
                                         const n = Number.parseInt(raw, 10);
                                         if (Number.isFinite(n)) {
-                                          setSellQtyInput(String(Math.max(1, Math.min(selectedSlot.maxQty, n))));
+                                          const clamped = Math.max(1, Math.min(selectedSlot.maxQty, n));
+                                          setSellQtyInput(String(clamped));
+                                          setSelectedSellMap((prev) => ({ ...prev, [selectedSlot.key]: clamped }));
                                         }
                                       }}
                                       className="w-12 rounded bg-transparent text-center text-xs font-extrabold tabular-nums text-amber-100 focus:outline-none"
                                     />
                                     <button
                                       type="button"
-                                      onClick={() => setSellQtyInput(String(Math.min(selectedSlot.maxQty, parsedQty + 1)))}
+                                      onClick={() => {
+                                        const nextQ = Math.min(selectedSlot.maxQty, parsedQty + 1);
+                                        setSellQtyInput(String(nextQ));
+                                        setSelectedSellMap((prev) => ({ ...prev, [selectedSlot.key]: nextQ }));
+                                      }}
                                       className="h-6 w-6 rounded bg-stone-800 text-xs font-black text-amber-200 hover:bg-stone-700"
                                     >
                                       +
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={() => setSellQtyInput(String(selectedSlot.maxQty))}
+                                      onClick={() => {
+                                        setSellQtyInput(String(selectedSlot.maxQty));
+                                        setSelectedSellMap((prev) => ({ ...prev, [selectedSlot.key]: selectedSlot.maxQty }));
+                                      }}
                                       className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200 hover:bg-amber-500/35"
                                     >
                                       ทั้งหมด
@@ -1430,6 +2251,11 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                     if (ok) {
                                       notifyShop(`ขาย ${selectedSlot.label} x${qty} สำเร็จ (+${total.toLocaleString()} ทอง)`);
                                       setSellQtyInput('1');
+                                      setSelectedSellMap((prev) => {
+                                        const copy = { ...prev };
+                                        delete copy[selectedSlot.key];
+                                        return copy;
+                                      });
                                       if (qty >= selectedSlot.maxQty) {
                                         setSelectedSellKey(null);
                                       }
@@ -1437,7 +2263,7 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                                   }}
                                   className="knight-btn knight-ornate-btn !min-h-[2rem] min-w-fit whitespace-nowrap rounded px-3.5 py-1 text-[11px] font-extrabold text-emerald-200"
                                 >
-                                  ขาย {selectedSlot.maxQty > 1 ? `${parsedQty} ชิ้น ` : ''}(+{(parsedQty * selectedSlot.unitGold).toLocaleString()} G)
+                                  ขายชิ้นนี้ {selectedSlot.maxQty > 1 ? `${parsedQty} ชิ้น ` : ''}(+{(parsedQty * selectedSlot.unitGold).toLocaleString()} G)
                                 </button>
                               </div>
                             </div>
@@ -1581,30 +2407,44 @@ export const KnightMenuModal: React.FC<KnightMenuModalProps> = React.memo(({
                             </button>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
                             {shopPieces.map((piece) => {
                               const pieceId = makeGearPieceItemId(tier, piece);
                               const pieceDef = BAG_ITEM_DEFS[pieceId];
                               const price = pieceDef.buyGold ?? 9999;
                               const owned = inventory.pieceCounts?.[tier]?.[piece] ?? 0;
                               const canBuyPiece = inventory.gold >= price;
+                              const bd = getGearPieceStatBreakdown(tier, piece, 0);
+                              const awRanges = getAwakenOptionRangesForGear(piece, tier);
                               return (
                                 <div
                                   key={pieceId}
-                                  className="flex flex-col justify-between gap-1 rounded border border-amber-500/25 bg-stone-900/75 p-1.5"
+                                  className="flex flex-col justify-between gap-1.5 rounded border border-amber-500/25 bg-stone-900/75 p-2"
                                 >
                                   <div className="flex items-center gap-1.5">
-                                    <div className="h-7 w-7 shrink-0 rounded border border-amber-500/30 bg-stone-950 p-0.5">
+                                    <div className="h-8 w-8 shrink-0 rounded border border-amber-500/30 bg-stone-950 p-0.5">
                                       <BagItemIcon itemId={pieceId} characterClass={shopClassTab} />
                                     </div>
                                     <div className="min-w-0">
-                                      <div className="truncate text-[10px] font-extrabold text-amber-100">
+                                      <div className="truncate text-[10.5px] font-extrabold text-amber-100">
                                         {PIECE_SLOT_LABEL_TH[piece]}
                                       </div>
                                       <div className="text-[9px] text-amber-200/75">
-                                        มี x{owned}
+                                        มี x{owned} · ใช้ Lv.{setDef.requiredLevel}+
                                       </div>
                                     </div>
+                                  </div>
+                                  <div className="flex flex-wrap gap-x-2 gap-y-0.5 text-[9px] font-semibold tabular-nums text-emerald-300/95">
+                                    {bd.baseAtkPct > 0 && <span>ATK +{bd.baseAtkPct}%</span>}
+                                    {bd.totalAtk > 0 && <span>ATK +{bd.totalAtk}</span>}
+                                    {bd.totalHp > 0 && <span>HP +{bd.totalHp}</span>}
+                                    {bd.totalDef > 0 && <span>DEF +{bd.totalDef}</span>}
+                                    {bd.totalCritPct > 0 && <span>CRIT +{bd.totalCritPct}%</span>}
+                                    {bd.totalAccuracy > 0 && <span>แม่น +{bd.totalAccuracy}</span>}
+                                    {bd.totalDodge > 0 && <span>หลบ +{bd.totalDodge}</span>}
+                                  </div>
+                                  <div className="rounded bg-stone-950/70 px-1.5 py-1 text-[8.5px] leading-tight text-sky-200/85">
+                                    ออฟไขพลัง: {awRanges.map((r) => getAwakenOptionMetaLabel(r.stat)).join(', ')}
                                   </div>
                                   <button
                                     type="button"

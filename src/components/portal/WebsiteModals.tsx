@@ -12,6 +12,7 @@ import {
   Download,
   Gift,
   Loader2,
+  Lock,
   LogIn,
   LogOut,
   Monitor,
@@ -43,7 +44,9 @@ import {
 } from '../../firebase/portalService';
 import type { RedeemCodeResult } from '../../firebase/redeemService';
 import type { CharacterClass, PlayerSaveData } from '../../game/mapData';
+import { MAINTENANCE_NOTICE_MESSAGE } from '../../firebase/aetherknightDashboardApi';
 import { isSuperGmEmail, validateCharacterName } from '../../shared/moderation';
+import { isExcludedCharacterName, isTeamGuildName } from '../../firebase/aetherknightDashboardApi';
 import { RedeemCodeForm } from './RedeemCodeModal';
 
 interface ModalShellProps {
@@ -75,22 +78,22 @@ const ModalShell: React.FC<ModalShellProps> = ({
       }}
     >
       <div
-        className={`relative flex max-h-[90dvh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-2xl border border-amber-500/35 bg-[#100c12]/95 text-amber-50 shadow-[0_24px_80px_rgba(0,0,0,0.9),0_0_40px_rgba(153,27,27,0.22)]`}
+        className={`frost-ornate-card relative flex max-h-[90dvh] w-full ${maxWidthClass} flex-col overflow-hidden text-[#edf5ff]`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-amber-500/20 bg-gradient-to-r from-[#1c0f14] via-[#130d15] to-[#110d13] px-5 py-4 sm:px-6">
+        <div className="flex items-start justify-between gap-4 border-b border-[#d4af5f]/25 bg-gradient-to-r from-[#0b1c31] via-[#132944] to-[#0b1c31] px-5 py-4 sm:px-6">
           <div className="min-w-0">
-            <h2 className="font-display text-lg font-bold tracking-wide text-amber-200 sm:text-xl">
+            <h2 className="font-display text-lg font-bold tracking-wide text-[#f7ecd0] sm:text-xl">
               {title}
             </h2>
             {subtitle && (
-              <p className="mt-0.5 text-xs text-amber-100/70 sm:text-[13px]">{subtitle}</p>
+              <p className="mt-0.5 text-xs text-[#9ec5e6] sm:text-[13px]">{subtitle}</p>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="ปิดหน้าต่าง"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/25 bg-black/40 text-amber-200/80 transition hover:border-red-400/60 hover:bg-red-950/50 hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-[#d4af5f]/35 bg-[#081321] text-[#e7cf98] transition hover:border-[#f2d38a] hover:bg-[#142c49] hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
@@ -119,6 +122,7 @@ export interface RegisterAccountModalProps {
   onStartGame: () => void;
   onSignOut?: () => Promise<void>;
   onRedeemCodeSuccess?: (result: RedeemCodeResult) => void;
+  isMaintenance?: boolean;
 }
 
 export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
@@ -136,6 +140,7 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
   onStartGame,
   onSignOut,
   onRedeemCodeSuccess,
+  isMaintenance = false,
 }) => {
   const [mode, setMode] = useState<'register' | 'login'>(initialMode);
   const [accountTab, setAccountTab] = useState<'info' | 'redeem'>('info');
@@ -350,10 +355,24 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
                     onClose();
                     onStartGame();
                   }}
-                  className="inline-flex items-center gap-2 rounded-xl border border-red-400/60 bg-gradient-to-b from-red-600 to-red-800 px-6 py-2.5 text-sm font-bold text-white shadow-[0_0_20px_rgba(220,38,38,0.45)] transition hover:brightness-110"
+                  aria-disabled={isMaintenance}
+                  className={
+                    isMaintenance
+                      ? 'inline-flex items-center gap-2 rounded-xl border border-amber-400/40 bg-[#1a1611] px-5 py-2.5 text-sm font-bold text-amber-200/85 transition hover:border-amber-300/70'
+                      : 'inline-flex items-center gap-2 rounded-xl border border-red-400/60 bg-gradient-to-b from-red-600 to-red-800 px-6 py-2.5 text-sm font-bold text-white shadow-[0_0_20px_rgba(220,38,38,0.45)] transition hover:brightness-110'
+                  }
                 >
-                  <Play className="h-4 w-4 fill-current" />
-                  <span>เริ่มเกมทันที</span>
+                  {isMaintenance ? (
+                    <>
+                      <Lock className="h-4 w-4" />
+                      <span>ปิดปรับปรุงเซิร์ฟเวอร์</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-4 w-4 fill-current" />
+                      <span>เริ่มเกมทันที</span>
+                    </>
+                  )}
                 </button>
               </div>
             </>
@@ -870,21 +889,27 @@ export const FullLeaderboardModal: React.FC<FullLeaderboardModalProps> = ({
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return entries.filter((row) => {
-      if (classFilter !== 'all' && row.characterClass !== classFilter) return false;
-      if (q && !row.displayName.toLowerCase().includes(q) && !row.guildName.toLowerCase().includes(q)) {
-        return false;
-      }
-      return true;
-    });
+    return entries
+      .filter((row) => {
+        if (isExcludedCharacterName(row.displayName) || isTeamGuildName(row.guildName)) return false;
+        if (classFilter !== 'all' && row.characterClass !== classFilter) return false;
+        if (q && !row.displayName.toLowerCase().includes(q) && !row.guildName.toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.level - a.level);
   }, [entries, classFilter, search]);
 
   const filteredGuilds = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return guilds;
-    return guilds.filter(
-      (g) => g.name.toLowerCase().includes(q) || g.leaderName.toLowerCase().includes(q),
-    );
+    return guilds.filter((g) => {
+      if (isTeamGuildName(g.name) || isExcludedCharacterName(g.leaderName) || isTeamGuildName(g.leaderName)) {
+        return false;
+      }
+      if (!q) return true;
+      return g.name.toLowerCase().includes(q) || g.leaderName.toLowerCase().includes(q);
+    });
   }, [guilds, search]);
 
   return (
@@ -1002,7 +1027,7 @@ export const FullLeaderboardModal: React.FC<FullLeaderboardModalProps> = ({
                   </tr>
                 ) : (
                   filtered.map((row, idx) => (
-                    <tr key={row.entryId} className="transition hover:bg-amber-500/5">
+                    <tr key={`${row.entryId}_${idx}`} className="transition hover:bg-amber-500/5">
                       <td className="px-3.5 py-2.5 font-bold tabular-nums text-amber-300">
                         #{idx + 1}
                       </td>
@@ -1063,11 +1088,11 @@ export const FullLeaderboardModal: React.FC<FullLeaderboardModalProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredGuilds.map((guild) => {
+                  filteredGuilds.map((guild, idx) => {
                     const rank = guilds.findIndex((g) => g.guildId === guild.guildId) + 1;
                     return (
                       <tr
-                        key={guild.guildId}
+                        key={`${guild.guildId}_${idx}`}
                         role="button"
                         tabIndex={0}
                         onClick={() => onSelectGuild(guild, rank)}
@@ -1291,12 +1316,14 @@ export interface NewsReaderModalProps {
   article: NewsRecord | null;
   onClose: () => void;
   onStartGame: () => void;
+  isMaintenance?: boolean;
 }
 
 export const NewsReaderModal: React.FC<NewsReaderModalProps> = ({
   article,
   onClose,
   onStartGame,
+  isMaintenance = false,
 }) => {
   const [imgErr, setImgErr] = useState(false);
 
@@ -1357,10 +1384,24 @@ export const NewsReaderModal: React.FC<NewsReaderModalProps> = ({
                 onClose();
                 onStartGame();
               }}
-              className="inline-flex items-center gap-2 rounded-xl border border-red-400/60 bg-gradient-to-b from-red-600 to-red-800 px-5 py-2 text-xs font-bold text-white shadow-[0_0_16px_rgba(220,38,38,0.45)] transition hover:brightness-110"
+              aria-disabled={isMaintenance}
+              className={
+                isMaintenance
+                  ? 'inline-flex items-center gap-2 rounded-xl border border-amber-400/40 bg-[#1a1611] px-4 py-2 text-xs font-bold text-amber-200/85 transition hover:border-amber-300/70'
+                  : 'inline-flex items-center gap-2 rounded-xl border border-red-400/60 bg-gradient-to-b from-red-600 to-red-800 px-5 py-2 text-xs font-bold text-white shadow-[0_0_16px_rgba(220,38,38,0.45)] transition hover:brightness-110'
+              }
             >
-              <Play className="h-3.5 w-3.5 fill-current" />
-              <span>เริ่มเกมเลย</span>
+              {isMaintenance ? (
+                <>
+                  <Lock className="h-3.5 w-3.5" />
+                  <span>ปิดปรับปรุงเซิร์ฟเวอร์</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>เริ่มเกมเลย</span>
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -1455,6 +1496,7 @@ export interface LauncherModalProps {
   onClose: () => void;
   patchVersion: string;
   onLaunchGameFullscreen: () => void;
+  isMaintenance?: boolean;
 }
 
 export const LauncherModal: React.FC<LauncherModalProps> = ({
@@ -1462,6 +1504,7 @@ export const LauncherModal: React.FC<LauncherModalProps> = ({
   onClose,
   patchVersion,
   onLaunchGameFullscreen,
+  isMaintenance = false,
 }) => {
   return (
     <ModalShell
@@ -1472,6 +1515,17 @@ export const LauncherModal: React.FC<LauncherModalProps> = ({
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4">
+        {isMaintenance && (
+          <div className="rounded-xl border border-[#d4af5f]/55 bg-gradient-to-b from-[#17283f] to-[#0a1627] p-4 text-center shadow-[0_0_24px_rgba(212,175,95,0.16)]">
+            <div className="mx-auto mb-2.5 flex h-11 w-11 items-center justify-center rounded-full border border-[#f2d38a]/60 bg-[#0d1f35] text-[#f2d38a]">
+              <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <p className="text-sm font-extrabold leading-relaxed text-[#fff2c6]">
+              {MAINTENANCE_NOTICE_MESSAGE}
+            </p>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="rounded-xl border border-amber-500/20 bg-black/45 p-4">
             <div className="flex items-center gap-2 text-sm font-bold text-amber-200">
@@ -1495,19 +1549,68 @@ export const LauncherModal: React.FC<LauncherModalProps> = ({
 
         <button
           type="button"
+          disabled={isMaintenance}
           onClick={() => {
+            if (isMaintenance) return;
             onClose();
             onLaunchGameFullscreen();
           }}
-          className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border border-red-400/70 bg-gradient-to-b from-red-600 via-red-700 to-red-900 px-6 py-3 text-sm font-bold text-white shadow-[0_0_26px_rgba(220,38,38,0.55)] transition hover:brightness-110"
+          className={
+            isMaintenance
+              ? 'flex min-h-[48px] w-full cursor-not-allowed items-center justify-center gap-2.5 rounded-xl border border-[#7dd3fc]/25 bg-[#0c1a2c] px-6 py-3 text-sm font-bold text-[#9ec5e6]/75'
+              : 'flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border border-red-400/70 bg-gradient-to-b from-red-600 via-red-700 to-red-900 px-6 py-3 text-sm font-bold text-white shadow-[0_0_26px_rgba(220,38,38,0.55)] transition hover:brightness-110'
+          }
         >
-          <Download className="h-4 w-4" />
-          <span>เปิด Launcher ดาวน์โหลดแพทช์ &amp; ขยายเต็มจอทันที</span>
+          {isMaintenance ? (
+            <>
+              <Lock className="h-4 w-4 text-[#f2d38a]" />
+              <span>ล็อกปุ่มเข้าเกมชั่วคราว (เซิร์ฟเวอร์ปิดปรับปรุง)</span>
+            </>
+          ) : (
+            <>
+              <Download className="h-4 w-4" />
+              <span>เปิด Launcher ดาวน์โหลดแพทช์ &amp; ขยายเต็มจอทันที</span>
+            </>
+          )}
         </button>
       </div>
     </ModalShell>
   );
 };
+
+/* -------------------------------------------------------------------------- */
+/* 6b. Server Maintenance Notice Modal                                        */
+/* -------------------------------------------------------------------------- */
+export const ServerMaintenanceModal: React.FC<{ open: boolean; onClose: () => void }> = ({
+  open,
+  onClose,
+}) => (
+  <ModalShell
+    open={open}
+    onClose={onClose}
+    title="ประกาศปิดปรับปรุงเซิร์ฟเวอร์"
+    subtitle="AetherKnight Server Maintenance"
+    maxWidthClass="max-w-md"
+  >
+    <div className="space-y-4 py-2 text-center">
+      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[#d4af5f]/60 bg-[#0d2138] text-[#f2d38a] shadow-[0_0_24px_rgba(242,211,138,0.2)]">
+        <AlertTriangle className="h-7 w-7" aria-hidden="true" />
+      </div>
+      <div className="rounded-xl border border-[#d4af5f]/40 bg-[#081525] px-4 py-4">
+        <p className="text-sm font-extrabold leading-relaxed text-[#fff2c6] sm:text-base">
+          {MAINTENANCE_NOTICE_MESSAGE}
+        </p>
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        className="frost-gold-btn inline-flex min-h-[42px] items-center justify-center px-8 py-2 text-sm font-extrabold text-[#1c1304]"
+      >
+        รับทราบ
+      </button>
+    </div>
+  </ModalShell>
+);
 
 /* -------------------------------------------------------------------------- */
 /* 7. Privacy Statement Modal                                                 */

@@ -209,6 +209,13 @@ const VALID_OPTION_STATS: ReadonlySet<SpecialOptionStatKey> = new Set([
   'crit_dmg',
   'skill_dmg',
   'lifesteal',
+  'accuracy',
+  'dodge',
+  'transform_atk_flat',
+  'transform_def_flat',
+  'transform_duration_sec',
+  'skill_cd_pct',
+  'transform_cd_sec',
   'str',
   'agi',
   'int',
@@ -216,6 +223,9 @@ const VALID_OPTION_STATS: ReadonlySet<SpecialOptionStatKey> = new Set([
 ]);
 
 const VALID_OPTION_RARITIES: ReadonlySet<SpecialOptionRarity> = new Set([
+  'low',
+  'mid',
+  'high',
   'common',
   'rare',
   'epic',

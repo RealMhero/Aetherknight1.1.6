@@ -484,35 +484,24 @@ interface BossStatusFrameProps {
 export const LevelUpBanner: React.FC<{
   visible: boolean;
   playerLevel: number;
-  playerAtk: number;
-  playerDef: number;
-  playerMaxHp: number;
+  playerAtk?: number;
+  playerDamageType?: 'physical' | 'magic';
+  playerDef?: number;
+  playerMaxHp?: number;
   availableStatPoints?: number;
   onOpenStats?: () => void;
-}> = React.memo(({ visible, playerLevel, playerAtk, playerDef, playerMaxHp, availableStatPoints = 0, onOpenStats }) => {
+}> = React.memo(({ visible, playerLevel }) => {
   if (!visible) return null;
   return (
     <div className="pointer-events-none fixed left-1/2 top-[clamp(62px,11dvh,96px)] z-30 -translate-x-1/2">
       <OrnateModalFrame
         title={`LEVEL UP · Lv.${playerLevel}`}
-        className="pointer-events-auto w-[min(84vw,324px)]"
-        bodyClassName="py-1.5 text-center"
+        className="pointer-events-none w-[min(80vw,280px)]"
+        bodyClassName="py-1 text-center"
       >
-        <div className="flex flex-col items-center gap-1">
-          <span className="font-display text-[11px] font-bold tracking-wide text-amber-200 tabular-nums">
-            ATK {playerAtk} · DEF {playerDef} · HP {playerMaxHp}
-          </span>
-          {availableStatPoints > 0 && (
-            <button
-              type="button"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={onOpenStats}
-              className="knight-ornate-btn inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-[10.5px] font-extrabold text-amber-100 transition-transform hover:scale-105"
-            >
-              <Sparkles className="h-3 w-3 shrink-0 text-amber-300" aria-hidden="true" />
-              <span>มีแต้มสเตตัส +{availableStatPoints} แต้ม · กดเพื่ออัพ</span>
-            </button>
-          )}
+        <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-amber-100">
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-200" aria-hidden="true" />
+          <span>เลเวลของคุณอัพแล้ว</span>
         </div>
       </OrnateModalFrame>
     </div>
@@ -640,7 +629,7 @@ export const BossStatusFrame: React.FC<BossStatusFrameProps> = React.memo(({
               {/* Target Parchment Scroll Label */}
               <div className="pointer-events-none absolute left-[25.5%] top-[64%] flex h-[23%] w-[44.5%] items-center justify-center px-[calc(3*var(--hud-u))]">
                 <span className="font-display truncate text-[calc(7.5*var(--hud-u))] font-extrabold tracking-tight text-stone-900 tabular-nums">
-                  {`${labelPrefix} Lv.${lockedTarget.level} · ${lockedTarget.distanceM.toFixed(1)}m`}
+                  {`Lv.${lockedTarget.level} ${labelPrefix} · ${lockedTarget.distanceM.toFixed(1)}m`}
                 </span>
               </div>
             </div>
@@ -658,20 +647,22 @@ export const LootDropBanner: React.FC<{
   if (!popup) return null;
   const setDef = ARMOR_SET_DEFS[popup.setTier];
   const borderClass =
-    popup.setTier === 'lv50'
-      ? 'border-rose-400/90 shadow-[0_10px_28px_rgba(244,63,94,0.48)]'
-      : popup.setTier === 'lv40'
-        ? 'border-amber-300/90 shadow-[0_10px_28px_rgba(251,191,36,0.48)]'
-        : popup.setTier === 'lv30'
-          ? 'border-purple-300/85 shadow-[0_10px_28px_rgba(192,132,252,0.42)]'
-          : popup.setTier === 'lv20'
-            ? 'border-sky-300/85 shadow-[0_10px_28px_rgba(56,189,248,0.42)]'
-            : popup.setTier === 'lv10'
-              ? 'border-emerald-300/80 shadow-[0_8px_24px_rgba(134,239,172,0.35)]'
-              : 'border-slate-300/75 shadow-[0_8px_22px_rgba(0,0,0,0.7)]';
+    popup.setTier === 'lv75'
+      ? 'border-yellow-300/95 shadow-[0_10px_30px_rgba(250,204,21,0.55)]'
+      : popup.setTier === 'lv50'
+        ? 'border-rose-400/90 shadow-[0_10px_28px_rgba(244,63,94,0.48)]'
+        : popup.setTier === 'lv40'
+          ? 'border-amber-300/90 shadow-[0_10px_28px_rgba(251,191,36,0.48)]'
+          : popup.setTier === 'lv30'
+            ? 'border-purple-300/85 shadow-[0_10px_28px_rgba(192,132,252,0.42)]'
+            : popup.setTier === 'lv20'
+              ? 'border-sky-300/85 shadow-[0_10px_28px_rgba(56,189,248,0.42)]'
+              : popup.setTier === 'lv10'
+                ? 'border-emerald-300/80 shadow-[0_8px_24px_rgba(134,239,172,0.35)]'
+                : 'border-slate-300/75 shadow-[0_8px_22px_rgba(0,0,0,0.7)]';
 
   const isHighTierChest =
-    popup.setTier === 'lv30' || popup.setTier === 'lv40' || popup.setTier === 'lv50';
+    popup.setTier === 'lv30' || popup.setTier === 'lv40' || popup.setTier === 'lv50' || popup.setTier === 'lv75';
 
   return (
     <div className="pointer-events-none fixed left-1/2 top-[clamp(66px,12dvh,106px)] z-20 -translate-x-1/2">

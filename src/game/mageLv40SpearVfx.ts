@@ -34,6 +34,9 @@ import {
 export const MAGE_LV40_SHEET_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEg8FwIHk-5-G0BYOUMAS_V76OTVnsmH3skJY6T4RwufF9rvC1p3mtWCGX_VvIP92QLzqzj13FSlsT8CI6GC2OaEBWp9vuAHyfAwdbF_XUYqHSvVBigAqwLbSiIYDRY9zVNYIQEk_QtAcPzhoGrbwF_dcJ8T4yxMTia6iNnGlGIUCzEbboTtGZP6W0cIQFic/s2304/6003.png';
 
+export const MAGE_LV40_SPEAR_ART_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEj8sEa7stpxks13MH2Te1SDlp7HllHi0fQrlhyVcr9d8rT2htc0SqWuG6x0t1ghxyVYz7hzdtpRTcteZL8qXOar_dZ1t7sX8KfCpslfKUGZHoHi5WrE6RhUw0ZszmW2GGK9G2K-UJisHpYIMaQUoQy7AiThA2mL1mBlUbRbR9qBoChnD5ZVqCn8_MCmrWN7/s2304/6603.png';
+
 export const MAGE_LV40_DURATION = 4.0;
 const BOLT_COUNT = 10;
 const BOLT_SEGS = 12;
@@ -89,7 +92,9 @@ interface ActiveSpearCast {
   launchStart: THREE.Vector3;
   launchCtrl: THREE.Vector3;
   launchEnd: THREE.Vector3;
+  impactDir: THREE.Vector3;
   launchLocked: boolean;
+  spearInitAligned: boolean;
   groundY: number;
   aimYaw: number;
   forward: THREE.Vector3;
@@ -110,10 +115,11 @@ interface ActiveSpearCast {
   sealTorusRim: THREE.Mesh;
   sealSpriteRig: VolumetricSpriteRig;
   spearGroup: THREE.Group;
+  spearArtBaseMat: THREE.ShaderMaterial;
+  spearArtEnergyMat: THREE.ShaderMaterial;
   spearShaderMats: THREE.ShaderMaterial[];
   spearStdMats: THREE.MeshStandardMaterial[];
   spearHaloRings: THREE.Mesh[];
-  spearAuraFinMat: THREE.ShaderMaterial;
   wakeRibbonMesh: THREE.Mesh;
   wakeRibbonGeo: THREE.BufferGeometry;
   wakeRibbonMat: THREE.ShaderMaterial;
@@ -156,18 +162,156 @@ const _scale = new THREE.Vector3();
 const _zFwd = new THREE.Vector3(0, 0, 1);
 
 /**
- * Pure 3D Volumetric Mage Lv.40 "Spear of Satan" VFX controller.
- * Sculpted composite 3D spear (fluted LatheGeometry blade, beveled ExtrudeGeometry wing fins,
- * obsidian-violet metallic haft, counter-rotating rune halo rings, swirling energy sheath,
- * and curved 3D trajectory wake ribbon) tracking smoothly toward the target and harmonized
- * in the game's Deep Violet + Royal Magenta-Crimson palette.
+ * Creates a cambered 3D fin geometry oriented strictly along +Z (pommel at z=-2.55, tip at z=+2.65)
+ * with UV v=0 at pommel and v=1 at blade tip so 6603.png maps cleanly without distortion.
+ */
+function createSpearArtFinGeo(width = 1.92, length = 5.2, camber = 0.075): THREE.BufferGeometry {
+  const geo = new THREE.PlaneGeometry(width, length, 14, 28);
+  const pos = geo.attributes.position as THREE.BufferAttribute;
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const halfW = width * 0.5;
+  const halfL = length * 0.5;
+
+  for (let i = 0; i < pos.count; i++) {
+    const lx = pos.getX(i);
+    const ly = pos.getY(i);
+    const nx = halfW > 1e-4 ? lx / halfW : 0;
+    const ny = halfL > 1e-4 ? ly / halfL : 0;
+    const yBulge = (1 - nx * nx) * camber * (1 - Math.abs(ny) * 0.28);
+    pos.setXYZ(i, lx, yBulge, ly + 0.05);
+    uv.setXY(i, (lx + halfW) / width, (ly + halfL) / length);
+  }
+  pos.needsUpdate = true;
+  uv.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Rectifies the diagonal 6603.png spear illustration (1728x2304, aspect 0.75) straight onto +Z
+ * with solid metallic/leather crispness (additive=false) or luminous rune/smoke energy (additive=true).
+ */
+function createSpearArtVolumetricMat(
+  tex: THREE.Texture,
+  additive: boolean,
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uMap: { value: tex },
+      uOpacity: { value: 0 },
+      uTime: { value: 0 },
+      uAdditive: { value: additive ? 1.0 : 0.0 },
+      uVioletRim: { value: new THREE.Color(0x9333ea) },
+      uOrchidCore: { value: new THREE.Color(0xf3e8ff) },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    vertexShader: `
+      uniform float uTime;
+      uniform float uAdditive;
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewV;
+      void main() {
+        vUv = uv;
+        float distSpine = abs(uv.x - 0.5) * 2.0;
+        // Keep forged iron spear & skull crisp; ripple outer smoky wisps organically
+        float smokeWeight = smoothstep(0.18, 0.72, distSpine);
+        float wispWave = sin(uv.y * 16.0 - uTime * 8.5 + uv.x * 9.0) * 0.032 * smokeWeight * (0.4 + 0.8 * uAdditive);
+        vec3 pos = position + normal * wispWave;
+        vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+        vec3 n = normalMatrix * normal;
+        vNormalV = dot(n, n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+        vViewV = dot(mv.xyz, mv.xyz) > 1e-6 ? normalize(-mv.xyz) : vec3(0.0, 0.0, 1.0);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uOpacity;
+      uniform float uTime;
+      uniform float uAdditive;
+      uniform vec3 uVioletRim;
+      uniform vec3 uOrchidCore;
+      varying vec2 vUv;
+      varying vec3 vNormalV;
+      varying vec3 vViewV;
+
+      vec2 sampleSpear6603Uv(vec2 localUv) {
+        // Exact pixel-measured centerline of 6603.png (1728x2304, aspect=0.75)
+        // Maps localUv (x=0..1 across spear width, y=0 pommel .. 1 blade tip) onto diagonal spear axis
+        const float IMG_ASPECT = 0.75;
+        const vec2 MID_H = vec2(0.37463, 0.50000);
+        const vec2 AXIS_U = vec2(0.25680, 0.96646);
+        const vec2 PERP_U = vec2(0.96646, -0.25680);
+
+        float along = (localUv.y - 0.5) * 0.952;
+        float across = (localUv.x - 0.5) * 0.356;
+        vec2 iso = MID_H + AXIS_U * along + PERP_U * across;
+        return vec2(iso.x / IMG_ASPECT, iso.y);
+      }
+
+      void main() {
+        if (uOpacity <= 0.002) discard;
+
+        float ndv = abs(dot(normalize(vNormalV), normalize(vViewV)));
+        // Smooth grazing cross-fade so intersecting 3D fins never pop or show harsh edge lines
+        float grazing = smoothstep(0.05, 0.30, ndv);
+        if (grazing <= 0.003) discard;
+
+        float edgeFadeX = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
+        float edgeFadeY = smoothstep(0.0, 0.03, vUv.y) * smoothstep(1.0, 0.97, vUv.y);
+        float edgeMask = edgeFadeX * edgeFadeY;
+        if (edgeMask <= 0.003) discard;
+
+        float distSpine = abs(vUv.x - 0.5) * 2.0;
+        float wispWeight = smoothstep(0.22, 0.78, distSpine);
+        vec2 uv = sampleSpear6603Uv(vUv);
+        uv.x += sin(vUv.y * 18.0 - uTime * 7.5) * 0.004 * wispWeight;
+        uv.y += cos(vUv.x * 14.0 + uTime * 6.0) * 0.003 * wispWeight;
+
+        if (uv.x < 0.004 || uv.x > 0.996 || uv.y < 0.004 || uv.y > 0.996) discard;
+        vec4 samp = texture2D(uMap, uv);
+        if (samp.a <= 0.015) discard;
+
+        float lum = dot(samp.rgb, vec3(0.299, 0.587, 0.114));
+        float purpleChroma = clamp((samp.b + samp.r * 0.85) - samp.g * 1.45, 0.0, 1.0);
+        float pulse = 0.82 + 0.18 * sin(vUv.y * 15.0 - uTime * 9.5);
+
+        if (uAdditive > 0.5) {
+          // Glow pass highlights ONLY the violet blade core, skull eyes, runes & smoky wisps
+          float energyMask = smoothstep(0.14, 0.55, purpleChroma + pow(lum, 1.8) * 0.45);
+          float alpha = samp.a * energyMask * edgeMask * grazing * uOpacity;
+          if (alpha <= 0.004) discard;
+          vec3 glowCol = mix(uVioletRim, uOrchidCore, smoothstep(0.42, 0.92, lum + purpleChroma * 0.4)) * pulse;
+          gl_FragColor = vec4(clamp(glowCol, vec3(0.0), vec3(0.95)), clamp(alpha, 0.0, 1.0));
+        } else {
+          // Realistic Normal-blend pass keeps dark iron steel, leather grip, bronze bands, and smoke wisps razor sharp
+          float rimFresnel = pow(1.0 - ndv, 2.2) * 0.34;
+          vec3 col = samp.rgb * (1.06 + purpleChroma * 0.24 * pulse) + uVioletRim * (rimFresnel * (0.35 + purpleChroma));
+          float alpha = samp.a * edgeMask * grazing * uOpacity;
+          gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(1.0)), clamp(alpha, 0.0, 1.0));
+        }
+      }
+    `,
+  });
+}
+
+/**
+ * Mage Lv.40 "Spear of Satan" VFX controller.
+ * Combines the rectified 6603.png demonic spear artwork across multi-angled 3D cambered fins
+ * with a sculpted 3D obsidian-leather-bronze internal armature, pinpoint chest/target aim lock,
+ * smoky amethyst-violet trail, and harmonized dark-arcane crater detonation.
  */
 export class MageLv40SpearVfxPlayer {
   private readonly scene: THREE.Scene;
   private quality: MageVfxQuality;
   private readonly sheetTex: THREE.Texture;
+  private readonly spearArtTex: THREE.Texture;
   private readonly softShadowTex: THREE.CanvasTexture;
-  private readonly violetCrimsonGlowTex: THREE.CanvasTexture;
+  private readonly violetGlowTex: THREE.CanvasTexture;
   private readonly demonicSealTex: THREE.CanvasTexture;
   private readonly pentagramSealTex: THREE.CanvasTexture;
   private readonly craterFissureTex: THREE.CanvasTexture;
@@ -180,13 +324,13 @@ export class MageLv40SpearVfxPlayer {
   private readonly sharedSphereGeo: THREE.SphereGeometry;
   private readonly sharedPillarGeo: THREE.LatheGeometry;
   private readonly sharedEmberGeo: THREE.PlaneGeometry;
-  // Composite 3D Spear geometries (strictly +Z forward axis)
+  // 3D Spear Fin + Core Armature Geometries (+Z = target direction)
+  private readonly spearArtFinGeo: THREE.BufferGeometry;
   private readonly spearHeadGeo: THREE.LatheGeometry;
-  private readonly spearBladeCrossGeo: THREE.ExtrudeGeometry;
-  private readonly spearWingFinGeo: THREE.ExtrudeGeometry;
   private readonly spearShaftGeo: THREE.CylinderGeometry;
-  private readonly spearGuardTorusGeo: THREE.TorusGeometry;
-  private readonly spearPommelGeo: THREE.LatheGeometry;
+  private readonly spearBronzeBandGeo: THREE.TorusGeometry;
+  private readonly spearPommelGeo: THREE.OctahedronGeometry;
+  private readonly spearEyeGeo: THREE.SphereGeometry;
   private readonly spearSheathGeo: THREE.LatheGeometry;
   private readonly spearHaloTorusGeo: THREE.TorusGeometry;
   private readonly activeCasts: ActiveSpearCast[] = [];
@@ -195,46 +339,47 @@ export class MageLv40SpearVfxPlayer {
     this.scene = scene;
     this.quality = quality;
     this.sheetTex = loadMageSpriteSheetTexture(MAGE_LV40_SHEET_URL);
+    this.spearArtTex = loadMageSpriteSheetTexture(MAGE_LV40_SPEAR_ART_URL);
 
     this.softShadowTex = createSoftGaussianHaloTexture(
-      [14, 4, 28],
-      [62, 12, 88],
-      [108, 22, 148],
-      0.56,
+      [12, 5, 26],
+      [48, 16, 86],
+      [96, 36, 152],
+      0.58,
     );
-    this.violetCrimsonGlowTex = createSoftGaussianHaloTexture(
-      [250, 210, 255],
-      [192, 38, 211],
-      [107, 33, 168],
-      0.88,
+    this.violetGlowTex = createSoftGaussianHaloTexture(
+      [243, 232, 255],
+      [147, 51, 234],
+      [59, 7, 100],
+      0.90,
     );
     this.demonicSealTex = createSoftArcaneCircleTexture({
-      innerColor: 'rgba(30, 6, 56, 0.20)',
-      midColor: 'rgba(134, 25, 143, 0.36)',
-      outerColor: 'rgba(192, 38, 211, 0.56)',
-      runeColor: 'rgba(245, 208, 254, 0.90)',
+      innerColor: 'rgba(20, 6, 42, 0.24)',
+      midColor: 'rgba(107, 33, 168, 0.40)',
+      outerColor: 'rgba(147, 51, 234, 0.58)',
+      runeColor: 'rgba(233, 213, 255, 0.90)',
       spokes: 10,
       pentagram: false,
     });
     this.pentagramSealTex = createSoftArcaneCircleTexture({
-      innerColor: 'rgba(22, 4, 40, 0.16)',
-      midColor: 'rgba(157, 23, 77, 0.36)',
-      outerColor: 'rgba(217, 70, 239, 0.54)',
-      runeColor: 'rgba(252, 231, 243, 0.90)',
+      innerColor: 'rgba(18, 5, 36, 0.20)',
+      midColor: 'rgba(126, 34, 206, 0.38)',
+      outerColor: 'rgba(168, 85, 247, 0.56)',
+      runeColor: 'rgba(243, 232, 255, 0.92)',
       spokes: 5,
       pentagram: true,
     });
     this.craterFissureTex = createSoftArcaneCircleTexture({
-      innerColor: 'rgba(245, 208, 254, 0.62)',
-      midColor: 'rgba(162, 28, 175, 0.48)',
-      outerColor: 'rgba(107, 33, 168, 0.24)',
-      runeColor: 'rgba(232, 121, 249, 0.84)',
+      innerColor: 'rgba(233, 213, 255, 0.62)',
+      midColor: 'rgba(147, 51, 234, 0.50)',
+      outerColor: 'rgba(59, 7, 100, 0.26)',
+      runeColor: 'rgba(216, 180, 254, 0.86)',
       spokes: 14,
     });
     this.darkFlameTex = createSoftMistCylinderTex(
-      'rgba(88, 28, 135, 0.22)',
-      'rgba(162, 28, 175, 0.42)',
-      'rgba(245, 208, 254, 0.58)',
+      'rgba(46, 16, 101, 0.28)',
+      'rgba(126, 34, 206, 0.46)',
+      'rgba(233, 213, 255, 0.62)',
     );
 
     this.sharedQuadGeo = new THREE.PlaneGeometry(1, 1);
@@ -248,7 +393,6 @@ export class MageLv40SpearVfxPlayer {
     this.sharedSphereGeo = new THREE.SphereGeometry(1, 24, 18);
     this.sharedEmberGeo = new THREE.PlaneGeometry(0.22, 0.22);
 
-    // Flared volcanic 3D pillar profile
     this.sharedPillarGeo = new THREE.LatheGeometry(
       [
         new THREE.Vector2(1.42, 0.0),
@@ -259,85 +403,45 @@ export class MageLv40SpearVfxPlayer {
       36,
     );
 
-    // 1. Sculpted Fluted Spearhead (+Z tip, LatheGeometry rotated +90 deg X so +Y becomes +Z)
+    // Sculpted 3D Fin + Core Armature aligned strictly to +Z tip and matching 6603.png landmarks
+    this.spearArtFinGeo = createSpearArtFinGeo(1.92, 5.2, 0.075);
+
     this.spearHeadGeo = new THREE.LatheGeometry(
       [
-        new THREE.Vector2(0.01, -0.18),
-        new THREE.Vector2(0.18, 0.05),
-        new THREE.Vector2(0.25, 0.32),
-        new THREE.Vector2(0.19, 0.88),
-        new THREE.Vector2(0.10, 1.48),
-        new THREE.Vector2(0.0, 2.02),
-      ],
-      16,
-    );
-    this.spearHeadGeo.rotateX(Math.PI * 0.5);
-
-    // 2. Sculpted Diamond-Profile Blade Cross (ExtrudeGeometry along Z -> aligned with spearhead)
-    const bladeShape = new THREE.Shape();
-    bladeShape.moveTo(0, 2.15);
-    bladeShape.lineTo(0.42, 0.36);
-    bladeShape.lineTo(0.22, -0.05);
-    bladeShape.lineTo(0, 0.14);
-    bladeShape.lineTo(-0.22, -0.05);
-    bladeShape.lineTo(-0.42, 0.36);
-    bladeShape.closePath();
-    this.spearBladeCrossGeo = new THREE.ExtrudeGeometry(bladeShape, {
-      depth: 0.04,
-      bevelEnabled: true,
-      bevelThickness: 0.025,
-      bevelSize: 0.025,
-      bevelSegments: 2,
-    });
-    this.spearBladeCrossGeo.translate(0, 0, -0.02);
-    this.spearBladeCrossGeo.rotateX(Math.PI * 0.5);
-
-    // 3. Swept Demonic Wing Barbs (ExtrudeGeometry curved crescent fin)
-    const finShape = new THREE.Shape();
-    finShape.moveTo(0.08, 0.18);
-    finShape.quadraticCurveTo(0.56, 0.02, 0.72, -0.68);
-    finShape.quadraticCurveTo(0.36, -0.30, 0.06, -0.22);
-    finShape.closePath();
-    this.spearWingFinGeo = new THREE.ExtrudeGeometry(finShape, {
-      depth: 0.045,
-      bevelEnabled: true,
-      bevelThickness: 0.02,
-      bevelSize: 0.02,
-      bevelSegments: 2,
-    });
-    this.spearWingFinGeo.translate(0, 0, -0.022);
-    this.spearWingFinGeo.rotateX(Math.PI * 0.5);
-
-    // 4. Tapered Obsidian Haft along Z
-    this.spearShaftGeo = new THREE.CylinderGeometry(0.092, 0.052, 3.6, 14);
-    this.spearShaftGeo.rotateX(Math.PI * 0.5);
-
-    this.spearGuardTorusGeo = new THREE.TorusGeometry(0.34, 0.058, 12, 28, Math.PI * 1.45);
-    this.spearPommelGeo = new THREE.LatheGeometry(
-      [
-        new THREE.Vector2(0.0, -0.68),
-        new THREE.Vector2(0.14, -0.20),
-        new THREE.Vector2(0.20, 0.02),
-        new THREE.Vector2(0.07, 0.24),
+        new THREE.Vector2(0.02, 0.60),
+        new THREE.Vector2(0.11, 0.85),
+        new THREE.Vector2(0.15, 1.25),
+        new THREE.Vector2(0.10, 1.85),
+        new THREE.Vector2(0.0, 2.48),
       ],
       12,
     );
-    this.spearPommelGeo.rotateX(Math.PI * 0.5);
+    this.spearHeadGeo.rotateX(Math.PI * 0.5);
 
-    // 5. Scrolling Energy Vortex Sheath enveloping the spear
+    this.spearShaftGeo = new THREE.CylinderGeometry(0.068, 0.056, 2.85, 12);
+    this.spearShaftGeo.rotateX(Math.PI * 0.5);
+
+    this.spearBronzeBandGeo = new THREE.TorusGeometry(0.088, 0.028, 8, 18);
+
+    this.spearPommelGeo = new THREE.OctahedronGeometry(0.115, 0);
+    this.spearPommelGeo.scale(0.85, 0.85, 1.45);
+
+    this.spearEyeGeo = new THREE.SphereGeometry(0.042, 10, 8);
+
+    // Luminous smoky plasma aura sheath hugging the spear spine
     this.spearSheathGeo = new THREE.LatheGeometry(
       [
-        new THREE.Vector2(0.12, -2.5),
-        new THREE.Vector2(0.34, -0.8),
-        new THREE.Vector2(0.46, 0.75),
-        new THREE.Vector2(0.28, 1.95),
-        new THREE.Vector2(0.02, 2.95),
+        new THREE.Vector2(0.10, -2.5),
+        new THREE.Vector2(0.24, -0.7),
+        new THREE.Vector2(0.38, 0.8),
+        new THREE.Vector2(0.22, 1.9),
+        new THREE.Vector2(0.01, 2.75),
       ],
-      28,
+      24,
     );
     this.spearSheathGeo.rotateX(Math.PI * 0.5);
 
-    this.spearHaloTorusGeo = new THREE.TorusGeometry(0.56, 0.045, 10, 32);
+    this.spearHaloTorusGeo = new THREE.TorusGeometry(0.56, 0.038, 10, 32);
   }
 
   public hasActiveVfx(): boolean {
@@ -350,6 +454,7 @@ export class MageLv40SpearVfxPlayer {
 
   public playMageLv40Skill(options: PlayMageLv40Options = {}): void {
     ensureMageSheetLoaded(this.sheetTex);
+    ensureMageSheetLoaded(this.spearArtTex);
     for (let i = this.activeCasts.length - 1; i >= 0; i--) {
       this.cleanupCast(this.activeCasts[i]);
       this.activeCasts.splice(i, 1);
@@ -361,14 +466,17 @@ export class MageLv40SpearVfxPlayer {
 
     let aimYaw = options.aimYaw ?? 0;
     const forward = new THREE.Vector3(Math.sin(aimYaw), 0, Math.cos(aimYaw)).normalize();
-    const impactPos = options.targetArea
+    let impactPos = options.targetArea
       ? options.targetArea.clone()
       : casterOrigin.clone().addScaledVector(forward, 8.5);
+    if (options.trackedTarget && options.trackedTarget.state !== 'dead') {
+      impactPos.copy(options.trackedTarget.position);
+    }
     impactPos.y = options.getGroundY?.(impactPos.x, impactPos.z, impactPos.y + 1.5) ?? impactPos.y ?? groundY;
 
     const dx0 = impactPos.x - casterOrigin.x;
     const dz0 = impactPos.z - casterOrigin.z;
-    if (dx0 * dx0 + dz0 * dz0 > 0.25) {
+    if (dx0 * dx0 + dz0 * dz0 > 0.16) {
       aimYaw = Math.atan2(dx0, dz0);
       forward.set(Math.sin(aimYaw), 0, Math.cos(aimYaw)).normalize();
     }
@@ -376,9 +484,9 @@ export class MageLv40SpearVfxPlayer {
     const root = new THREE.Group();
     this.scene.add(root);
 
-    // 1. Floating 3D Demonic Summoning Seal (3 layered rings behind the spear tail, facing target)
+    // 1. Floating 3D Demonic Summoning Seal positioned cleanly behind the spear pommel
     const sealGroup = new THREE.Group();
-    sealGroup.position.set(casterOrigin.x, groundY + 3.2, casterOrigin.z);
+    sealGroup.position.set(casterOrigin.x, groundY + 2.35, casterOrigin.z);
     root.add(sealGroup);
 
     const sealCoreDisc = new THREE.Mesh(
@@ -391,7 +499,7 @@ export class MageLv40SpearVfxPlayer {
         side: THREE.DoubleSide,
       }),
     );
-    sealCoreDisc.scale.setScalar(4.0);
+    sealCoreDisc.scale.setScalar(3.9);
     sealCoreDisc.renderOrder = 11;
 
     const sealRuneOuter = new THREE.Mesh(
@@ -405,7 +513,7 @@ export class MageLv40SpearVfxPlayer {
         side: THREE.DoubleSide,
       }),
     );
-    sealRuneOuter.scale.setScalar(3.6);
+    sealRuneOuter.scale.setScalar(3.45);
     sealRuneOuter.position.z = 0.04;
     sealRuneOuter.renderOrder = 13;
 
@@ -420,189 +528,190 @@ export class MageLv40SpearVfxPlayer {
         side: THREE.DoubleSide,
       }),
     );
-    sealRuneInner.scale.setScalar(2.65);
+    sealRuneInner.scale.setScalar(2.5);
     sealRuneInner.position.z = 0.12;
     sealRuneInner.renderOrder = 14;
 
     const sealTorusRim = new THREE.Mesh(
       this.spearHaloTorusGeo,
-      createSoftTorusEnergyMat(0x9333ea, 0xf5d0fe, true),
+      createSoftTorusEnergyMat(0x7e22ce, 0xf3e8ff, true),
     );
-    sealTorusRim.scale.setScalar(2.9);
+    sealTorusRim.scale.setScalar(2.75);
     sealTorusRim.position.z = 0.08;
     sealTorusRim.renderOrder = 14;
 
     sealGroup.add(sealCoreDisc, sealRuneOuter, sealRuneInner, sealTorusRim);
 
-    // Multi-layered curved 3D volumetric rig projecting 6003.png summoning & manifest energy (Frames 0..31)
-    const sealSpriteH = 4.6;
+    const sealSpriteH = 4.2;
     const sealSpriteRig = createVolumetricSpriteRig(
       this.sharedShellGeo,
       this.sheetTex,
       sealSpriteH * MAGE_CELL_ASPECT,
       sealSpriteH,
       {
-        darkHex: 0x260432,
-        midHex: 0xc026d3,
-        coreHex: 0xfce7f3,
+        darkHex: 0x1e0638,
+        midHex: 0x9333ea,
+        coreHex: 0xf3e8ff,
         preserveDarkCores: true,
       },
     );
     sealSpriteRig.group.position.copy(sealGroup.position);
     root.add(sealSpriteRig.group);
 
-    // 2. SINGLE High-Craft 3D Spear of Satan (PBR Obsidian Metal + Fresnel Crimson-Violet Core + Halo Rings)
+    // 2. High-Craft 3D Spear using rectified 6603.png artwork + Sculpted Obsidian/Bronze/Gem Core
     const spearGroup = new THREE.Group();
     spearGroup.visible = false;
     root.add(spearGroup);
 
     const spearObsidianMat = new THREE.MeshStandardMaterial({
-      color: 0x1a0728,
-      metalness: 0.78,
+      color: 0x191224,
+      metalness: 0.84,
+      roughness: 0.26,
+      emissive: 0x4c1d95,
+      emissiveIntensity: 0.45,
+      transparent: true,
+      opacity: 0,
+    });
+    const spearLeatherMat = new THREE.MeshStandardMaterial({
+      color: 0x2d1a16,
+      metalness: 0.22,
+      roughness: 0.62,
+      emissive: 0x1a0b2e,
+      emissiveIntensity: 0.18,
+      transparent: true,
+      opacity: 0,
+    });
+    const spearBronzeMat = new THREE.MeshStandardMaterial({
+      color: 0xc2934b,
+      metalness: 0.88,
       roughness: 0.24,
-      emissive: 0x6b21a8,
-      emissiveIntensity: 0.65,
+      emissive: 0x78350f,
+      emissiveIntensity: 0.35,
       transparent: true,
       opacity: 0,
     });
-    const spearBladeGlowMat = new THREE.MeshStandardMaterial({
-      color: 0x4a044e,
-      metalness: 0.65,
-      roughness: 0.18,
-      emissive: 0xc026d3,
-      emissiveIntensity: 0.92,
+    const spearGemMat = new THREE.MeshStandardMaterial({
+      color: 0xa855f7,
+      metalness: 0.25,
+      roughness: 0.12,
+      emissive: 0xc084fc,
+      emissiveIntensity: 1.35,
       transparent: true,
       opacity: 0,
     });
-    const spearFresnelMat = createFresnelVoidShellMat(0x2e0644, 0xc026d3, 0xf5d0fe, {
-      power: 1.75,
-      rimBoost: 0.95,
+
+    // Core 3D sculpted armature giving real specular volume inside the 6603.png crossed shells
+    const bladeCoreMesh = new THREE.Mesh(this.spearHeadGeo, spearObsidianMat);
+    bladeCoreMesh.scale.set(0.65, 0.55, 1.0);
+    bladeCoreMesh.renderOrder = 16;
+
+    const shaftCoreMesh = new THREE.Mesh(this.spearShaftGeo, spearLeatherMat);
+    shaftCoreMesh.position.z = -0.82;
+    shaftCoreMesh.renderOrder = 16;
+
+    // Two ornate bronze grip collars aligned to 6603.png's shaft rings (v=0.38 -> z=-0.57, v=0.17 -> z=-1.66)
+    const bronzeBandTop = new THREE.Mesh(this.spearBronzeBandGeo, spearBronzeMat);
+    bronzeBandTop.position.z = -0.57;
+    bronzeBandTop.renderOrder = 17;
+
+    const bronzeBandBot = new THREE.Mesh(this.spearBronzeBandGeo, spearBronzeMat);
+    bronzeBandBot.position.z = -1.66;
+    bronzeBandBot.renderOrder = 17;
+
+    // Glowing amethyst pommel crystal + twin skull eyes aligned to 6603.png
+    const pommelGemMesh = new THREE.Mesh(this.spearPommelGeo, spearGemMat);
+    pommelGemMesh.position.z = -2.32;
+    pommelGemMesh.renderOrder = 17;
+
+    const skullEyeL = new THREE.Mesh(this.spearEyeGeo, spearGemMat);
+    skullEyeL.position.set(0.065, 0.045, 0.67);
+    skullEyeL.renderOrder = 18;
+
+    const skullEyeR = new THREE.Mesh(this.spearEyeGeo, spearGemMat);
+    skullEyeR.position.set(-0.065, 0.045, 0.67);
+    skullEyeR.renderOrder = 18;
+
+    // Multi-angled 3D volumetric 6603.png artwork fins (0°, 90°, +45°, -45°)
+    const spearArtBaseMat = createSpearArtVolumetricMat(this.spearArtTex, false);
+    const spearArtEnergyMat = createSpearArtVolumetricMat(this.spearArtTex, true);
+
+    const artAngles = [0, Math.PI * 0.5, Math.PI * 0.25, -Math.PI * 0.25];
+    for (let a = 0; a < artAngles.length; a++) {
+      const ang = artAngles[a];
+      const isDiag = a >= 2;
+      const baseFin = new THREE.Mesh(this.spearArtFinGeo, spearArtBaseMat);
+      baseFin.rotation.z = ang;
+      if (isDiag) baseFin.scale.set(0.92, 0.92, 0.99);
+      baseFin.renderOrder = 17;
+      spearGroup.add(baseFin);
+
+      if (a < 2) {
+        const energyFin = new THREE.Mesh(this.spearArtFinGeo, spearArtEnergyMat);
+        energyFin.rotation.z = ang;
+        energyFin.scale.set(1.04, 1.04, 1.01);
+        energyFin.renderOrder = 18;
+        spearGroup.add(energyFin);
+      }
+    }
+
+    // Subtle smoky violet vortex sheath + 3 sleek arcane halo rings along the spear
+    const spearFresnelMat = createFresnelVoidShellMat(0x1e0638, 0x9333ea, 0xe9d5ff, {
+      power: 2.1,
+      rimBoost: 0.72,
       additive: true,
     });
-    const spearSheathMat = createSoftMistCylMat(this.darkFlameTex, 0xa21caf, true);
-    const spearHaloRingMat = createSoftTorusEnergyMat(0xa855f7, 0xf5d0fe, true);
+    const spearSheathMat = createSoftMistCylMat(this.darkFlameTex, 0x7e22ce, true);
+    const spearHaloRingMat = createSoftTorusEnergyMat(0x9333ea, 0xe9d5ff, true);
 
-    // Tip core + crossed sculpted blades
-    const spearTipMesh = new THREE.Mesh(this.spearHeadGeo, spearObsidianMat);
-    spearTipMesh.position.z = 0.95;
-    spearTipMesh.renderOrder = 16;
-
-    const spearBladeH = new THREE.Mesh(this.spearBladeCrossGeo, spearBladeGlowMat);
-    spearBladeH.position.z = 0.88;
-    spearBladeH.renderOrder = 17;
-
-    const spearBladeV = new THREE.Mesh(this.spearBladeCrossGeo, spearBladeGlowMat);
-    spearBladeV.position.z = 0.88;
-    spearBladeV.rotation.z = Math.PI * 0.5;
-    spearBladeV.renderOrder = 17;
-
-    // Swept demonic crescent wings flanking collar (paired left/right + vertical dorsal)
-    const wingL = new THREE.Mesh(this.spearWingFinGeo, spearBladeGlowMat);
-    wingL.position.set(0.06, 0, 0.92);
-    wingL.renderOrder = 17;
-
-    const wingR = new THREE.Mesh(this.spearWingFinGeo, spearBladeGlowMat);
-    wingR.position.set(-0.06, 0, 0.92);
-    wingR.rotation.z = Math.PI;
-    wingR.renderOrder = 17;
-
-    const wingTop = new THREE.Mesh(this.spearWingFinGeo, spearObsidianMat);
-    wingTop.position.set(0, 0.06, 0.82);
-    wingTop.rotation.z = Math.PI * 0.5;
-    wingTop.scale.setScalar(0.82);
-    wingTop.renderOrder = 16;
-
-    const wingBot = new THREE.Mesh(this.spearWingFinGeo, spearObsidianMat);
-    wingBot.position.set(0, -0.06, 0.82);
-    wingBot.rotation.z = -Math.PI * 0.5;
-    wingBot.scale.setScalar(0.82);
-    wingBot.renderOrder = 16;
-
-    // Collar guard, obsidian haft, tail pommel
-    const guardMesh = new THREE.Mesh(this.spearGuardTorusGeo, spearBladeGlowMat);
-    guardMesh.position.z = 0.86;
-    guardMesh.rotation.z = -Math.PI * 0.22;
-    guardMesh.renderOrder = 17;
-
-    const shaftMesh = new THREE.Mesh(this.spearShaftGeo, spearObsidianMat);
-    shaftMesh.position.z = -0.95;
-    shaftMesh.renderOrder = 16;
-
-    const pommelMesh = new THREE.Mesh(this.spearPommelGeo, spearBladeGlowMat);
-    pommelMesh.position.z = -2.65;
-    pommelMesh.renderOrder = 16;
-
-    // Volumetric glowing plasma sheath around blade & shaft
     const sheathMesh = new THREE.Mesh(this.spearSheathGeo, spearFresnelMat);
-    sheathMesh.position.z = 0.25;
-    sheathMesh.renderOrder = 17;
+    sheathMesh.position.z = 0.05;
+    sheathMesh.renderOrder = 18;
 
     const swirlAuraMesh = new THREE.Mesh(this.spearSheathGeo, spearSheathMat);
-    swirlAuraMesh.position.z = 0.22;
-    swirlAuraMesh.scale.setScalar(1.22);
-    swirlAuraMesh.renderOrder = 17;
+    swirlAuraMesh.position.z = 0.05;
+    swirlAuraMesh.scale.setScalar(1.24);
+    swirlAuraMesh.renderOrder = 18;
 
-    // 3 orbiting arcane halo rings along the spear axis
     const spearHaloRings: THREE.Mesh[] = [];
-    const ringZ = [0.68, -0.35, -1.45];
-    const ringScale = [1.05, 0.84, 0.66];
+    const ringZ = [0.68, -0.57, -1.66];
+    const ringScale = [1.02, 0.74, 0.56];
     for (let r = 0; r < 3; r++) {
       const hr = new THREE.Mesh(this.spearHaloTorusGeo, spearHaloRingMat);
       hr.position.z = ringZ[r];
       hr.scale.setScalar(ringScale[r]);
-      hr.renderOrder = 17;
+      hr.renderOrder = 18;
       spearGroup.add(hr);
       spearHaloRings.push(hr);
     }
 
     spearGroup.add(
-      spearTipMesh,
-      spearBladeH,
-      spearBladeV,
-      wingL,
-      wingR,
-      wingTop,
-      wingBot,
-      guardMesh,
-      shaftMesh,
-      pommelMesh,
+      bladeCoreMesh,
+      shaftCoreMesh,
+      bronzeBandTop,
+      bronzeBandBot,
+      pommelGemMesh,
+      skullEyeL,
+      skullEyeR,
       sheathMesh,
       swirlAuraMesh,
     );
 
-    // Crossed 3D volumetric aura fins wrapping the sculpted spear with 6003.png crimson-black flames
-    const spearAuraFinMat = createMageSpriteSheetMat(this.sheetTex, {
-      additive: true,
-      darkHex: 0x4a044e,
-      midHex: 0xc026d3,
-      coreHex: 0xfce7f3,
-      preserveDarkCores: false,
-      coreBoost: 0.72,
-      saturationBoost: 1.32,
-      haloStrength: 0.22,
-      warpAmp: 0.005,
-      edgePadX: 0.08,
-      edgePadY: 0.08,
-      maxRgb: 0.92,
-      disableGrazingFade: false,
-    });
-    const spearAuraFinA = new THREE.Mesh(this.sharedQuadGeo, spearAuraFinMat);
-    spearAuraFinA.scale.set(5.4, 2.5, 1.0);
-    spearAuraFinA.rotation.y = Math.PI * 0.5;
-    spearAuraFinA.position.z = -0.15;
-    spearAuraFinA.renderOrder = 18;
-
-    const spearAuraFinB = new THREE.Mesh(this.sharedQuadGeo, spearAuraFinMat);
-    spearAuraFinB.scale.set(5.4, 2.5, 1.0);
-    spearAuraFinB.rotation.y = Math.PI * 0.5;
-    spearAuraFinB.rotation.z = Math.PI * 0.5;
-    spearAuraFinB.position.z = -0.15;
-    spearAuraFinB.renderOrder = 18;
-    spearGroup.add(spearAuraFinA, spearAuraFinB);
+    // Pre-align spear & seal immediately toward target chest so frame-0 spawn has zero angular snap
+    const initAnchor = _pos.set(
+      casterOrigin.x + forward.x * 0.45,
+      groundY + 2.35,
+      casterOrigin.z + forward.z * 0.45,
+    );
+    _chestTarget.set(impactPos.x, impactPos.y + 0.90, impactPos.z);
+    _dir.subVectors(_chestTarget, initAnchor);
+    if (_dir.lengthSq() < 0.001) _dir.copy(forward);
+    _dir.normalize();
+    _targetQuat.setFromUnitVectors(_zFwd, _dir);
+    spearGroup.quaternion.copy(_targetQuat);
 
     // Curved 3D trajectory wake ribbon trailing seamlessly behind the flying spear
     const wakeRibbonGeo = createDynamicRibbonGeo(WAKE_RIBBON_SEGS);
-    const wakeRibbonMat = createSoftRibbonMat(0x4c1d95, 0xc026d3, 0xf5d0fe);
+    const wakeRibbonMat = createSoftRibbonMat(0x2e1065, 0x9333ea, 0xf3e8ff);
     const wakeRibbonMesh = new THREE.Mesh(wakeRibbonGeo, wakeRibbonMat);
     wakeRibbonMesh.frustumCulled = false;
     wakeRibbonMesh.visible = false;
@@ -611,7 +720,7 @@ export class MageLv40SpearVfxPlayer {
 
     const wakeHistory: THREE.Vector3[] = [];
     for (let w = 0; w <= WAKE_RIBBON_SEGS; w++) {
-      wakeHistory.push(new THREE.Vector3(casterOrigin.x, groundY + 3.2, casterOrigin.z));
+      wakeHistory.push(initAnchor.clone());
     }
 
     const spearShaderMats = [
@@ -620,13 +729,13 @@ export class MageLv40SpearVfxPlayer {
       spearHaloRingMat,
       sealTorusRim.material as THREE.ShaderMaterial,
     ];
-    const spearStdMats = [spearObsidianMat, spearBladeGlowMat];
+    const spearStdMats = [spearObsidianMat, spearLeatherMat, spearBronzeMat, spearGemMat];
 
-    // 3. Caster Right-Hand Orb Aura (no blocky background sticker behind character)
+    // 3. Caster Right-Hand Orb Aura
     const casterOrbAura = new THREE.Mesh(
       this.sharedQuadGeo,
       new THREE.MeshBasicMaterial({
-        map: this.violetCrimsonGlowTex,
+        map: this.violetGlowTex,
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -634,11 +743,11 @@ export class MageLv40SpearVfxPlayer {
         side: THREE.DoubleSide,
       }),
     );
-    casterOrbAura.scale.setScalar(1.35);
+    casterOrbAura.scale.setScalar(1.32);
     casterOrbAura.renderOrder = 17;
     root.add(casterOrbAura);
 
-    // 4. 3D Impact Crater, Volcanic Pillar & Fresnel Blast Dome
+    // 4. 3D Impact Crater, Obsidian-Violet Pillar & Blast Dome
     const impactRoot = new THREE.Group();
     impactRoot.position.copy(impactPos);
     root.add(impactRoot);
@@ -672,9 +781,9 @@ export class MageLv40SpearVfxPlayer {
 
     const impactDome = new THREE.Mesh(
       this.sharedSphereGeo,
-      createFresnelVoidShellMat(0x2e0644, 0xc026d3, 0xf5d0fe, {
+      createFresnelVoidShellMat(0x1e0638, 0x9333ea, 0xf3e8ff, {
         power: 2.3,
-        rimBoost: 0.94,
+        rimBoost: 0.92,
         additive: true,
       }),
     );
@@ -683,7 +792,7 @@ export class MageLv40SpearVfxPlayer {
 
     const firePillarOuter = new THREE.Mesh(
       this.sharedPillarGeo,
-      createSoftMistCylMat(this.darkFlameTex, 0x6b21a8, true),
+      createSoftMistCylMat(this.darkFlameTex, 0x4c1d95, true),
     );
     firePillarOuter.position.y = 0.05;
     firePillarOuter.scale.set(2.3, 6.2, 2.3);
@@ -691,7 +800,7 @@ export class MageLv40SpearVfxPlayer {
 
     const firePillarInner = new THREE.Mesh(
       this.sharedPillarGeo,
-      createSoftMistCylMat(this.darkFlameTex, 0xc026d3, true),
+      createSoftMistCylMat(this.darkFlameTex, 0x9333ea, true),
     );
     firePillarInner.position.y = 0.05;
     firePillarInner.scale.set(1.3, 7.2, 1.3);
@@ -699,27 +808,26 @@ export class MageLv40SpearVfxPlayer {
 
     const impactShockOuter = new THREE.Mesh(
       this.sharedRingGeo,
-      createSoftShockwaveMat(0x9333ea, 0xf5d0fe, true),
+      createSoftShockwaveMat(0x7e22ce, 0xe9d5ff, true),
     );
     impactShockOuter.position.y = 0.09;
     impactShockOuter.renderOrder = 12;
 
     const impactShockInner = new THREE.Mesh(
       this.sharedRingGeo,
-      createSoftShockwaveMat(0xc026d3, 0xfce7f3, true),
+      createSoftShockwaveMat(0xa855f7, 0xf3e8ff, true),
     );
     impactShockInner.position.y = 0.11;
     impactShockInner.renderOrder = 13;
 
-    // Ground crater 6003.png detonation echo + 3D multi-depth volumetric explosion rig (Frames 48..79)
     const craterSpriteMat = createMageSpriteSheetMat(this.sheetTex, {
       additive: true,
-      darkHex: 0x4a044e,
-      midHex: 0xc026d3,
-      coreHex: 0xfce7f3,
+      darkHex: 0x2e1065,
+      midHex: 0x9333ea,
+      coreHex: 0xf3e8ff,
       preserveDarkCores: false,
-      coreBoost: 0.74,
-      saturationBoost: 1.32,
+      coreBoost: 0.72,
+      saturationBoost: 1.24,
       haloStrength: 0.22,
       warpAmp: 0.005,
       edgePadX: 0.075,
@@ -738,9 +846,9 @@ export class MageLv40SpearVfxPlayer {
       impSpriteH * MAGE_CELL_ASPECT,
       impSpriteH,
       {
-        darkHex: 0x260432,
-        midHex: 0xc026d3,
-        coreHex: 0xfce7f3,
+        darkHex: 0x1e0638,
+        midHex: 0x9333ea,
+        coreHex: 0xf3e8ff,
         preserveDarkCores: true,
       },
     );
@@ -763,7 +871,7 @@ export class MageLv40SpearVfxPlayer {
     const boltMats: THREE.ShaderMaterial[] = [];
     for (let i = 0; i < BOLT_COUNT; i++) {
       const geo = createVolumetricBoltGeo();
-      const mat = createVolumetricBoltMat(i % 2 === 0 ? 0xd946ef : 0x9333ea, 0xfce7f3);
+      const mat = createVolumetricBoltMat(i % 2 === 0 ? 0xa855f7 : 0x7e22ce, 0xf3e8ff);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.frustumCulled = false;
       mesh.visible = false;
@@ -773,16 +881,16 @@ export class MageLv40SpearVfxPlayer {
       boltMats.push(mat);
     }
 
-    // 6. Scene-Harmonized Pooled Lights (zero shader recompiles!)
-    const spearLight = new PooledVfxLight(0xc026d3, 0, this.quality !== 'low' ? 12 : 0, 1.9);
+    // 6. Scene-Harmonized Pooled Lights
+    const spearLight = new PooledVfxLight(0x9333ea, 0, this.quality !== 'low' ? 12 : 0, 1.9);
     const impactLight = new PooledVfxLight(0xa855f7, 0, this.quality === 'high' ? 14 : 0, 1.9);
     impactLight.position.copy(impactPos).add(new THREE.Vector3(0, 1.6, 0));
     root.add(spearLight, impactLight);
 
-    // 7. Rising Embers & Obsidian Sparks
+    // 7. Rising Amethyst Embers & Obsidian Sparks
     const emberCount = this.quality === 'high' ? 96 : this.quality === 'medium' ? 56 : 26;
     const emberMat = new THREE.MeshBasicMaterial({
-      map: this.violetCrimsonGlowTex,
+      map: this.violetGlowTex,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -808,10 +916,12 @@ export class MageLv40SpearVfxPlayer {
       casterOrigin,
       impactPos,
       smoothedTarget: impactPos.clone(),
-      launchStart: new THREE.Vector3(casterOrigin.x, groundY + 3.15, casterOrigin.z),
-      launchCtrl: casterOrigin.clone().lerp(impactPos, 0.5).add(new THREE.Vector3(0, 3.6, 0)),
-      launchEnd: impactPos.clone().add(new THREE.Vector3(0, 0.35, 0)),
+      launchStart: initAnchor.clone(),
+      launchCtrl: initAnchor.clone().lerp(impactPos, 0.5).add(new THREE.Vector3(0, 0.4, 0)),
+      launchEnd: impactPos.clone().add(new THREE.Vector3(0, 0.52, 0)),
+      impactDir: _dir.clone(),
       launchLocked: false,
+      spearInitAligned: true,
       groundY,
       aimYaw,
       forward,
@@ -832,10 +942,11 @@ export class MageLv40SpearVfxPlayer {
       sealTorusRim,
       sealSpriteRig,
       spearGroup,
+      spearArtBaseMat,
+      spearArtEnergyMat,
       spearShaderMats,
       spearStdMats,
       spearHaloRings,
-      spearAuraFinMat,
       wakeRibbonMesh,
       wakeRibbonGeo,
       wakeRibbonMat,
@@ -909,23 +1020,23 @@ export class MageLv40SpearVfxPlayer {
         cast.impactPos.set(tx, tGroundY, tz);
       }
       if (!cast.launchLocked) {
-        const followRate = 1 - Math.exp(-10.5 * dt);
+        const followRate = 1 - Math.exp(-14.0 * dt);
         cast.smoothedTarget.lerp(cast.impactPos, followRate);
         cast.impactRoot.position.copy(cast.smoothedTarget);
-        cast.impactLight.position.copy(cast.smoothedTarget).add(new THREE.Vector3(0, 1.6, 0));
+        cast.impactLight.position.set(cast.smoothedTarget.x, cast.smoothedTarget.y + 1.6, cast.smoothedTarget.z);
 
         const dx = cast.smoothedTarget.x - cast.casterOrigin.x;
         const dz = cast.smoothedTarget.z - cast.casterOrigin.z;
         if (dx * dx + dz * dz > 0.16) {
           const desiredYaw = Math.atan2(dx, dz);
-          cast.aimYaw = dampAngle(cast.aimYaw, desiredYaw, 11.0, dt);
+          cast.aimYaw = dampAngle(cast.aimYaw, desiredYaw, 14.0, dt);
           cast.forward.set(Math.sin(cast.aimYaw), 0, Math.cos(cast.aimYaw)).normalize();
         }
       }
 
       const riseW = smoothstep01(0.05, 0.72, t);
       const landW = 1 - smoothstep01(3.12, 3.92, t);
-      const levY = riseW * landW * 1.18 + (t > 0.7 && t < 3.2 ? Math.sin(t * 1.8) * 0.015 : 0);
+      const levY = riseW * landW * 1.05 + (t > 0.7 && t < 3.2 ? Math.sin(t * 1.8) * 0.015 : 0);
 
       let phase: MageLv40BeatKind = 'summon_seal';
       if (t >= 3.20) phase = 'embers_fade';
@@ -940,25 +1051,27 @@ export class MageLv40SpearVfxPlayer {
       cast.options.onMotion?.(cast.motionState);
 
       const overheadPos = _pos.set(
-        cast.casterOrigin.x - cast.forward.x * 0.25,
-        cast.groundY + levY + 3.15,
-        cast.casterOrigin.z - cast.forward.z * 0.25,
+        cast.casterOrigin.x + cast.forward.x * 0.45,
+        cast.groundY + levY + 2.35,
+        cast.casterOrigin.z + cast.forward.z * 0.45,
       );
-      _chestTarget.set(cast.smoothedTarget.x, cast.smoothedTarget.y + 0.85, cast.smoothedTarget.z);
+      _chestTarget.set(cast.smoothedTarget.x, cast.smoothedTarget.y + 0.88, cast.smoothedTarget.z);
       _dir.subVectors(_chestTarget, overheadPos);
       if (_dir.lengthSq() < 0.001) _dir.copy(cast.forward);
       _dir.normalize();
 
-      // Lock curved Bezier flight path cleanly at t = 1.60s
+      // Lock direct spear flight trajectory cleanly at t = 1.60s aimed straight into the target
       if (!cast.launchLocked && t >= 1.60) {
         cast.launchLocked = true;
         cast.impactPos.copy(cast.smoothedTarget);
-        cast.launchStart.copy(overheadPos);
-        cast.launchEnd.set(cast.impactPos.x, cast.impactPos.y + 0.24, cast.impactPos.z);
+        cast.launchStart.copy(overheadPos).addScaledVector(_dir, -0.35);
+        cast.launchEnd.set(cast.impactPos.x, cast.impactPos.y + 0.52, cast.impactPos.z);
         cast.launchCtrl
           .copy(cast.launchStart)
-          .lerp(cast.launchEnd, 0.44);
-        cast.launchCtrl.y += 1.45; // Graceful shallow dive arc into target
+          .lerp(cast.launchEnd, 0.5);
+        cast.launchCtrl.y += 0.28; // Tight ballistic dive arc straight into target
+        cast.impactDir.subVectors(cast.launchEnd, cast.launchCtrl).normalize();
+        if (cast.impactDir.lengthSq() < 0.001) cast.impactDir.copy(_dir);
         for (let w = 0; w <= WAKE_RIBBON_SEGS; w++) {
           cast.wakeHistory[w].copy(cast.launchStart);
         }
@@ -1014,7 +1127,7 @@ export class MageLv40SpearVfxPlayer {
         cast.options.onAudioBeat?.('embers_fade');
       }
 
-      // 1. 3D Layered Summoning Seal behind spear tail, counter-rotating & contracting after launch
+      // 1. 3D Layered Summoning Seal positioned cleanly behind the spear pommel
       const sealIn = smoothstep01(0.02, 0.44, t);
       const sealCloseU = t >= 1.60 ? THREE.MathUtils.clamp((t - 1.60) / 0.36, 0, 1) : 0;
       const sealOut = 1 - sealCloseU * sealCloseU;
@@ -1022,7 +1135,8 @@ export class MageLv40SpearVfxPlayer {
       cast.sealGroup.visible = sealOp > 0.005;
       if (cast.sealGroup.visible) {
         const sealAnchor = cast.launchLocked ? cast.launchStart : overheadPos;
-        const sealBack = _from.copy(sealAnchor).addScaledVector(_dir, -2.1);
+        const sealDir = cast.launchLocked ? cast.impactDir : _dir;
+        const sealBack = _from.copy(sealAnchor).addScaledVector(sealDir, -2.75);
         cast.sealGroup.position.copy(sealBack);
         cast.sealGroup.lookAt(_chestTarget);
         cast.sealRuneOuter.rotation.z = t * (1.35 + sealCloseU * 3.0);
@@ -1038,16 +1152,15 @@ export class MageLv40SpearVfxPlayer {
         (cast.sealTorusRim.material as THREE.ShaderMaterial).uniforms.uOpacity.value = sealOp * 0.70;
         (cast.sealTorusRim.material as THREE.ShaderMaterial).uniforms.uTime.value = t;
 
-        // Project 6003.png Summon & Spear Manifest volumetric 3D layers (Frames 0..31)
         const sealFrame = t < 0.80 ? (t / 0.80) * 15.0 : 16.0 + THREE.MathUtils.clamp((t - 0.80) / 0.80, 0, 1) * 15.0;
-        cast.sealSpriteRig.group.position.copy(sealAnchor);
+        cast.sealSpriteRig.group.position.copy(sealBack).addScaledVector(sealDir, 0.35);
         updateVolumetricSpriteRig(
           cast.sealSpriteRig,
           sealFrame,
           0,
           31,
-          sealOp * 0.76,
-          0.74 + easeOutCubic(THREE.MathUtils.clamp(t / 0.80, 0, 1)) * 0.24,
+          sealOp * 0.72,
+          0.72 + easeOutCubic(THREE.MathUtils.clamp(t / 0.80, 0, 1)) * 0.22,
           t,
           camera,
           camera ? _camPos : undefined,
@@ -1056,86 +1169,89 @@ export class MageLv40SpearVfxPlayer {
         cast.sealSpriteRig.group.visible = false;
       }
 
-      // 2. SINGLE Composite 3D Spear of Satan + Smooth Curved Flight & Slerp Aiming
-      const spearIn = smoothstep01(0.76, 1.18, t);
+      // 2. High-Craft 6603.png + 3D Core Spear emerging from seal -> piercing straight into target -> brief embed
+      const spearIn = smoothstep01(0.76, 1.16, t);
       const spearFlightU = t >= 1.60 ? THREE.MathUtils.clamp((t - 1.60) / 0.78, 0, 1) : 0;
-      const spearOut = 1 - smoothstep01(2.36, 2.48, t);
+      const spearOut = 1 - smoothstep01(2.44, 2.74, t);
       const spearOp = spearIn * spearOut;
       cast.spearGroup.visible = spearOp > 0.005;
 
       if (cast.spearGroup.visible) {
         if (cast.launchLocked) {
-          const flyEase = spearFlightU * spearFlightU * (0.34 + 0.66 * spearFlightU);
-          evalQuadraticBezier(cast.launchStart, cast.launchCtrl, cast.launchEnd, flyEase, _spearPos);
-          const nextEase = Math.min(1, flyEase + 0.035);
-          evalQuadraticBezier(cast.launchStart, cast.launchCtrl, cast.launchEnd, nextEase, _nextPos);
-          _tangent.subVectors(_nextPos, _spearPos);
-          if (_tangent.lengthSq() < 1e-5) _tangent.subVectors(cast.launchEnd, cast.launchStart);
-          _tangent.normalize();
-          _dir.copy(_tangent);
+          if (t < 2.38) {
+            const flyEase = spearFlightU * spearFlightU * (0.30 + 0.70 * spearFlightU);
+            evalQuadraticBezier(cast.launchStart, cast.launchCtrl, cast.launchEnd, flyEase, _spearPos);
+            const nextEase = Math.min(1, flyEase + 0.035);
+            evalQuadraticBezier(cast.launchStart, cast.launchCtrl, cast.launchEnd, nextEase, _nextPos);
+            _tangent.subVectors(_nextPos, _spearPos);
+            if (_tangent.lengthSq() < 1e-5) _tangent.subVectors(cast.launchEnd, cast.launchStart);
+            _tangent.normalize();
+            _dir.copy(_tangent);
+          } else {
+            // Embed tip firmly into target impact crater during initial detonation flash
+            _dir.copy(cast.impactDir);
+            _spearPos.copy(cast.launchEnd).addScaledVector(_dir, -1.25);
+          }
         } else {
-          // Smooth emerge from seal + coiled pullback anticipation right before throw
-          const emergeOffset = -1.25 * (1 - easeOutCubic(THREE.MathUtils.clamp((t - 0.76) / 0.56, 0, 1)));
+          // Emerge smoothly forward through the summoning portal center aimed at _chestTarget
+          const emergeOffset = -1.65 * (1 - easeOutCubic(THREE.MathUtils.clamp((t - 0.76) / 0.56, 0, 1)));
           const pullback =
-            t >= 1.44 && t < 1.60 ? Math.sin(((t - 1.44) / 0.16) * Math.PI * 0.5) * -0.58 : 0;
+            t >= 1.44 && t < 1.60 ? Math.sin(((t - 1.44) / 0.16) * Math.PI * 0.5) * -0.42 : 0;
           _spearPos.copy(overheadPos).addScaledVector(_dir, emergeOffset + pullback);
         }
 
         cast.spearGroup.position.copy(_spearPos);
         _targetQuat.setFromUnitVectors(_zFwd, _dir);
-        if (cast.launchLocked) {
-          cast.spearGroup.quaternion.slerp(_targetQuat, 1 - Math.exp(-26 * dt));
+        if (!cast.spearInitAligned) {
+          cast.spearGroup.quaternion.copy(_targetQuat);
+          cast.spearInitAligned = true;
+        } else if (cast.launchLocked) {
+          cast.spearGroup.quaternion.slerp(_targetQuat, 1 - Math.exp(-30 * dt));
         } else {
-          cast.spearGroup.quaternion.slerp(_targetQuat, 1 - Math.exp(-12 * dt));
+          cast.spearGroup.quaternion.slerp(_targetQuat, 1 - Math.exp(-16 * dt));
         }
-        // Helical barrel spin around the spear's longitudinal axis
-        cast.spearGroup.rotateZ(t * (cast.launchLocked ? 8.5 : 1.8));
+        // Subtle stabilizing roll keep skull & cross-wings stately while aimed straight at target
+        if (!cast.launchLocked) {
+          cast.spearGroup.rotateZ(Math.sin(t * 2.4) * 0.16);
+        }
 
         const spearScale =
-          (0.84 + 0.28 * easeOutCubic(spearIn)) *
-          (1 + spearFlightU * 0.10) *
-          (1 + 0.025 * Math.sin(t * 12.0));
+          (0.86 + 0.22 * easeOutCubic(spearIn)) *
+          (1 + (t < 2.38 ? spearFlightU * 0.08 : 0.08)) *
+          (1 + 0.015 * Math.sin(t * 10.0));
         cast.spearGroup.scale.setScalar(spearScale);
 
         for (let r = 0; r < cast.spearHaloRings.length; r++) {
-          cast.spearHaloRings[r].rotation.z = t * (r % 2 === 0 ? 4.2 : -4.2);
-          cast.spearHaloRings[r].rotation.x = Math.sin(t * 3.5 + r) * 0.25;
+          cast.spearHaloRings[r].rotation.z = t * (r % 2 === 0 ? 3.8 : -3.8);
+          cast.spearHaloRings[r].rotation.x = Math.sin(t * 3.2 + r) * 0.2;
         }
 
+        cast.spearArtBaseMat.uniforms.uOpacity.value = spearOp * 0.96;
+        cast.spearArtBaseMat.uniforms.uTime.value = t;
+        cast.spearArtEnergyMat.uniforms.uOpacity.value = spearOp * (0.58 + spearFlightU * 0.22);
+        cast.spearArtEnergyMat.uniforms.uTime.value = t;
+
         for (const m of cast.spearShaderMats) {
-          if (m.uniforms.uOpacity) m.uniforms.uOpacity.value = spearOp * 0.84;
+          if (m.uniforms.uOpacity) m.uniforms.uOpacity.value = spearOp * 0.62;
           if (m.uniforms.uTime) m.uniforms.uTime.value = t;
           if (m.uniforms.uScrollY) m.uniforms.uScrollY.value = -t * 2.8;
         }
         for (const sm of cast.spearStdMats) {
-          sm.opacity = spearOp * 0.96;
+          sm.opacity = spearOp * 0.95;
         }
-
-        // Crossed 3D flame fins wrapping the sculpted spear with 6003.png Frames 16..46
-        const spearArtFrame =
-          t < 1.60
-            ? 16.0 + THREE.MathUtils.clamp((t - 0.76) / 0.84, 0, 1) * 15.0
-            : 32.0 + spearFlightU * 14.0;
-        const sfA = Math.min(46, Math.floor(spearArtFrame));
-        const sfB = Math.min(46, sfA + 1);
-        cast.spearAuraFinMat.uniforms.uFrameA.value = sfA;
-        cast.spearAuraFinMat.uniforms.uFrameB.value = sfB;
-        cast.spearAuraFinMat.uniforms.uBlend.value = spearArtFrame - Math.floor(spearArtFrame);
-        cast.spearAuraFinMat.uniforms.uOpacity.value = spearOp * 0.68;
-        cast.spearAuraFinMat.uniforms.uTime.value = t;
       }
 
       // Curved 3D Flight Wake Ribbon trailing behind the thrown spear
-      const wakeOp = spearFlightU > 0.01 ? Math.sin(Math.min(1, spearFlightU) * Math.PI) * spearOut : 0;
+      const wakeOp = spearFlightU > 0.01 && t < 2.50 ? Math.sin(Math.min(1, spearFlightU) * Math.PI) * spearOut : 0;
       cast.wakeRibbonMesh.visible = wakeOp > 0.008;
       if (cast.wakeRibbonMesh.visible) {
-        const tailPos = _from.copy(_spearPos).addScaledVector(_dir, -1.8);
+        const tailPos = _from.copy(_spearPos).addScaledVector(_dir, -2.1);
         for (let w = 0; w < WAKE_RIBBON_SEGS; w++) {
           cast.wakeHistory[w].copy(cast.wakeHistory[w + 1]);
         }
         cast.wakeHistory[WAKE_RIBBON_SEGS].copy(tailPos);
-        updateDynamicCurveRibbon(cast.wakeRibbonGeo, cast.wakeHistory, 0.56, 0.08);
-        cast.wakeRibbonMat.uniforms.uOpacity.value = wakeOp * 0.72;
+        updateDynamicCurveRibbon(cast.wakeRibbonGeo, cast.wakeHistory, 0.50, 0.06);
+        cast.wakeRibbonMat.uniforms.uOpacity.value = wakeOp * 0.68;
         cast.wakeRibbonMat.uniforms.uTime.value = t;
       }
 
@@ -1196,7 +1312,6 @@ export class MageLv40SpearVfxPlayer {
           smoothstep01(2.52, 2.62, t) * (1 - smoothstep01(2.85, 3.65, t)) * 0.64;
         (cast.impactShockInner.material as THREE.ShaderMaterial).uniforms.uTime.value = t;
 
-        // Impact 6003.png multi-depth 3D burst shell + ground crater resonance (Frames 48..79)
         const impFrame = 48.0 + THREE.MathUtils.clamp((t - 2.38) / 1.60, 0, 1) * 31.0;
         const impSpriteOp = impOp * 0.86;
         updateVolumetricSpriteRig(
@@ -1225,7 +1340,7 @@ export class MageLv40SpearVfxPlayer {
 
       // 5. 10 Volumetric 3D Cross-Ribbon Branched Lightning Bolts
       const chargeBoltAlpha =
-        t >= 0.84 && t <= 1.88 ? smoothstep01(0.84, 1.06, t) * (1 - smoothstep01(1.68, 1.88, t)) * 0.66 : 0;
+        t >= 0.84 && t <= 1.88 ? smoothstep01(0.84, 1.06, t) * (1 - smoothstep01(1.68, 1.88, t)) * 0.62 : 0;
       const impBoltAlpha =
         t >= 2.38 && t <= 3.38 ? smoothstep01(2.38, 2.46, t) * (1 - smoothstep01(2.82, 3.38, t)) * 0.80 : 0;
       const boltAlpha = Math.max(chargeBoltAlpha, impBoltAlpha);
@@ -1238,11 +1353,11 @@ export class MageLv40SpearVfxPlayer {
 
         const ang = (b / cast.bolts.length) * Math.PI * 2 + (boltStep % 5) * 0.22;
         if (t < 2.2) {
-          _from.copy(_spearPos).addScaledVector(_dir, -1.8 + (b % 3) * 0.5);
-          _to.copy(_spearPos).addScaledVector(_dir, 2.15 - (b % 2) * 0.45);
-          _to.x += Math.cos(ang) * 0.55;
-          _to.y += Math.sin(ang) * 0.55;
-          _to.z += Math.sin(ang + 1.2) * 0.4;
+          _from.copy(_spearPos).addScaledVector(_dir, -1.9 + (b % 3) * 0.55);
+          _to.copy(_spearPos).addScaledVector(_dir, 2.1 - (b % 2) * 0.45);
+          _to.x += Math.cos(ang) * 0.52;
+          _to.y += Math.sin(ang) * 0.52;
+          _to.z += Math.sin(ang + 1.2) * 0.36;
         } else {
           const r = 3.2 + ((b * 5 + boltStep) % 4) * 0.72;
           _from.set(cast.impactPos.x, cast.impactPos.y + 0.4, cast.impactPos.z);
@@ -1258,7 +1373,7 @@ export class MageLv40SpearVfxPlayer {
           _to,
           BOLT_SEGS,
           0.34,
-          0.062,
+          0.058,
           2,
           boltStep * 0.41 + b * 1.3,
         );
@@ -1315,9 +1430,10 @@ export class MageLv40SpearVfxPlayer {
     (cast.sealRuneOuter.material as THREE.Material).dispose();
     (cast.sealRuneInner.material as THREE.Material).dispose();
     disposeVolumetricSpriteRig(cast.sealSpriteRig);
+    cast.spearArtBaseMat.dispose();
+    cast.spearArtEnergyMat.dispose();
     for (const m of cast.spearShaderMats) m.dispose();
     for (const sm of cast.spearStdMats) sm.dispose();
-    cast.spearAuraFinMat.dispose();
     cast.wakeRibbonGeo.dispose();
     cast.wakeRibbonMat.dispose();
     (cast.casterOrbAura.material as THREE.Material).dispose();
@@ -1342,7 +1458,7 @@ export class MageLv40SpearVfxPlayer {
     for (const c of this.activeCasts) this.cleanupCast(c);
     this.activeCasts.length = 0;
     this.softShadowTex.dispose();
-    this.violetCrimsonGlowTex.dispose();
+    this.violetGlowTex.dispose();
     this.demonicSealTex.dispose();
     this.pentagramSealTex.dispose();
     this.craterFissureTex.dispose();
@@ -1355,12 +1471,12 @@ export class MageLv40SpearVfxPlayer {
     this.sharedSphereGeo.dispose();
     this.sharedPillarGeo.dispose();
     this.sharedEmberGeo.dispose();
+    this.spearArtFinGeo.dispose();
     this.spearHeadGeo.dispose();
-    this.spearBladeCrossGeo.dispose();
-    this.spearWingFinGeo.dispose();
     this.spearShaftGeo.dispose();
-    this.spearGuardTorusGeo.dispose();
+    this.spearBronzeBandGeo.dispose();
     this.spearPommelGeo.dispose();
+    this.spearEyeGeo.dispose();
     this.spearSheathGeo.dispose();
     this.spearHaloTorusGeo.dispose();
   }

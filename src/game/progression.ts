@@ -1,7 +1,7 @@
 import type { WeaponMode } from './character/types';
 import { getGuildLevelBonuses } from '../shared/guildConfig';
 
-export type ArmorSetTier = 'lv1' | 'lv10' | 'lv20' | 'lv30' | 'lv40' | 'lv50';
+export type ArmorSetTier = 'lv1' | 'lv10' | 'lv20' | 'lv30' | 'lv40' | 'lv50' | 'lv75';
 export type GearSlotTier = ArmorSetTier | 'none';
 export type GearPieceSlot =
   | 'helm'
@@ -38,6 +38,8 @@ export type SpecialOptionStatKey =
   | 'crit_dmg'
   | 'skill_dmg'
   | 'lifesteal'
+  | 'accuracy'
+  | 'dodge'
   | 'transform_atk_flat'
   | 'transform_def_flat'
   | 'transform_duration_sec'
@@ -143,6 +145,7 @@ export const ARMOR_SET_ORDER: readonly ArmorSetTier[] = [
   'lv30',
   'lv40',
   'lv50',
+  'lv75',
 ];
 
 export type StarterCharacterClass = 'knight' | 'elf' | 'mage' | 'assassin';
@@ -192,7 +195,8 @@ export function normalizeArmorSetTier(
     raw === 'lv20' ||
     raw === 'lv30' ||
     raw === 'lv40' ||
-    raw === 'lv50'
+    raw === 'lv50' ||
+    raw === 'lv75'
   ) {
     return raw;
   }
@@ -214,7 +218,8 @@ export function normalizeGearSlotTier(
     raw === 'lv20' ||
     raw === 'lv30' ||
     raw === 'lv40' ||
-    raw === 'lv50'
+    raw === 'lv50' ||
+    raw === 'lv75'
   ) {
     return normalizeArmorSetTier(raw);
   }
@@ -228,7 +233,8 @@ export function isValidArmorSetTier(raw: unknown): raw is ArmorSetTier {
     raw === 'lv20' ||
     raw === 'lv30' ||
     raw === 'lv40' ||
-    raw === 'lv50'
+    raw === 'lv50' ||
+    raw === 'lv75'
   );
 }
 
@@ -260,15 +266,15 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     shortName: 'Set Lv.1',
     requiredLevel: 1,
     minDropMonsterLevel: 2,
-    dropChance: 0.035,
+    dropChance: 0.012,
     hpBonus: 65,
     atkMultiplier: 1.06,
     defBonus: 7,
-    dodgeBonus: 28,
+    dodgeBonus: 24,
     weaponAccuracyBonus: 16,
     critChanceBonus: 0,
     accentColor: '#cbd5e1',
-    description: 'ชุดเกราะเริ่มต้น Lv.1 · ค่าพื้นฐาน (อาวุธ/ประดับ=ATK+แม่นยำ · เกราะ=HP/DEF+หลบ)',
+    description: 'ชุดเกราะเริ่มต้น Lv.1 · อาวุธ/ประดับเพิ่ม ATK+แม่นยำ · เกราะเพิ่ม HP/DEF+หลบ',
   },
   lv10: {
     id: 'lv10',
@@ -276,11 +282,11 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     shortName: 'Set Lv.10',
     requiredLevel: 10,
     minDropMonsterLevel: 11,
-    dropChance: 0.035,
-    hpBonus: 160,
-    atkMultiplier: 1.15,
+    dropChance: 0.012,
+    hpBonus: 155,
+    atkMultiplier: 1.14,
     defBonus: 16,
-    dodgeBonus: 52,
+    dodgeBonus: 46,
     weaponAccuracyBonus: 28,
     critChanceBonus: 0,
     accentColor: '#86efac',
@@ -292,11 +298,11 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     shortName: 'Set Lv.20',
     requiredLevel: 20,
     minDropMonsterLevel: 21,
-    dropChance: 0.035,
-    hpBonus: 295,
-    atkMultiplier: 1.26,
-    defBonus: 30,
-    dodgeBonus: 84,
+    dropChance: 0.01,
+    hpBonus: 285,
+    atkMultiplier: 1.24,
+    defBonus: 28,
+    dodgeBonus: 76,
     weaponAccuracyBonus: 44,
     critChanceBonus: 0,
     accentColor: '#38bdf8',
@@ -308,11 +314,11 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     shortName: 'Set Lv.30',
     requiredLevel: 30,
     minDropMonsterLevel: 31,
-    dropChance: 0.035,
-    hpBonus: 465,
-    atkMultiplier: 1.38,
-    defBonus: 46,
-    dodgeBonus: 124,
+    dropChance: 0.01,
+    hpBonus: 445,
+    atkMultiplier: 1.35,
+    defBonus: 44,
+    dodgeBonus: 112,
     weaponAccuracyBonus: 64,
     critChanceBonus: 0,
     accentColor: '#c084fc',
@@ -324,11 +330,11 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     shortName: 'Set Lv.40',
     requiredLevel: 40,
     minDropMonsterLevel: 41,
-    dropChance: 0.035,
-    hpBonus: 700,
-    atkMultiplier: 1.54,
-    defBonus: 68,
-    dodgeBonus: 172,
+    dropChance: 0.008,
+    hpBonus: 660,
+    atkMultiplier: 1.50,
+    defBonus: 64,
+    dodgeBonus: 156,
     weaponAccuracyBonus: 88,
     critChanceBonus: 0,
     accentColor: '#fbbf24',
@@ -340,15 +346,31 @@ export const ARMOR_SET_DEFS: Record<ArmorSetTier, ArmorSetDefinition> = {
     shortName: 'Set Lv.50',
     requiredLevel: 50,
     minDropMonsterLevel: 50,
-    dropChance: 0.04,
-    hpBonus: 1020,
-    atkMultiplier: 1.74,
-    defBonus: 96,
-    dodgeBonus: 228,
+    dropChance: 0.008,
+    hpBonus: 940,
+    atkMultiplier: 1.68,
+    defBonus: 90,
+    dodgeBonus: 210,
     weaponAccuracyBonus: 116,
     critChanceBonus: 0,
     accentColor: '#fb7185',
     description: 'สุดยอดศาสตราแห่งเซราฟิม Lv.50 · นำไปไขพลังออฟชั่นได้ที่ช่างตีเหล็กเมื่อ +13 ขึ้นไป (กุญแจไขพลัง + 10,000 G)',
+  },
+  lv75: {
+    id: 'lv75',
+    nameTh: 'ชุดราชันย์จักรวาลนิรันดร์ (Lv.75)',
+    shortName: 'Set Lv.75',
+    requiredLevel: 75,
+    minDropMonsterLevel: 75,
+    dropChance: 0.003,
+    hpBonus: 1380,
+    atkMultiplier: 1.92,
+    defBonus: 132,
+    dodgeBonus: 290,
+    weaponAccuracyBonus: 162,
+    critChanceBonus: 0,
+    accentColor: '#facc15',
+    description: 'ศาสตราระดับตำนานขั้นสูงสุด Lv.75 · ปรับลวดลายเกราะพิเศษประจำอาชีพ · นำไปไขพลังออฟชั่นได้ที่ช่างตีเหล็กเมื่อ +13 ขึ้นไป',
   },
 };
 
@@ -359,6 +381,7 @@ const TIER_RANK: Record<ArmorSetTier, number> = {
   lv30: 4,
   lv40: 5,
   lv50: 6,
+  lv75: 7,
 };
 
 // Base stats: Weapons = ATK% + Accuracy, Armor (4 pieces) = Max HP + DEF + Dodge, Accessories = ATK + Crit + Accuracy (50% of weapon)
@@ -386,6 +409,7 @@ export const ACCESSORY_BASE_STATS: Record<'ring' | 'neck', Record<ArmorSetTier, 
     lv30: { atk: 19, crit: 0.025, accuracy: 32 },
     lv40: { atk: 28, crit: 0.03, accuracy: 44 },
     lv50: { atk: 38, crit: 0.035, accuracy: 58 },
+    lv75: { atk: 54, crit: 0.045, accuracy: 81 },
   },
   neck: {
     lv1: { atk: 4, crit: 0.005, accuracy: 8 },
@@ -394,35 +418,52 @@ export const ACCESSORY_BASE_STATS: Record<'ring' | 'neck', Record<ArmorSetTier, 
     lv30: { atk: 24, crit: 0.02, accuracy: 32 },
     lv40: { atk: 34, crit: 0.025, accuracy: 44 },
     lv50: { atk: 46, crit: 0.03, accuracy: 58 },
+    lv75: { atk: 65, crit: 0.04, accuracy: 81 },
   },
 };
 
 const TIER_UPGRADE_SCALE: Record<ArmorSetTier, number> = {
-  lv1: 0.72,
-  lv10: 1.18,
-  lv20: 1.72,
-  lv30: 2.38,
-  lv40: 3.15,
-  lv50: 4.10,
+  lv1: 0.70,
+  lv10: 1.12,
+  lv20: 1.62,
+  lv30: 2.22,
+  lv40: 2.92,
+  lv50: 3.75,
+  lv75: 4.85,
 };
 
 export const UPGRADE_SUCCESS_RATES: readonly number[] = [
-  1.0,  // 0 -> +1
-  1.0,  // 1 -> +2
-  1.0,  // 2 -> +3
-  1.0,  // 3 -> +4
-  1.0,  // 4 -> +5
-  0.80, // 5 -> +6
-  0.75, // 6 -> +7
-  0.60, // 7 -> +8
-  0.50, // 8 -> +9
-  0.40, // 9 -> +10
-  0.35, // 10 -> +11
-  0.30, // 11 -> +12
-  0.20, // 12 -> +13
-  0.10, // 13 -> +14
-  0.05, // 14 -> +15
+  1.0,   // 0 -> +1
+  1.0,   // 1 -> +2
+  1.0,   // 2 -> +3
+  0.80,  // 3 -> +4
+  0.80,  // 4 -> +5
+  0.80,  // 5 -> +6
+  0.70,  // 6 -> +7
+  0.60,  // 7 -> +8
+  0.50,  // 8 -> +9
+  0.40,  // 9 -> +10
+  0.30,  // 10 -> +11
+  0.20,  // 11 -> +12
+  0.10,  // 12 -> +13
+  0.05,  // 13 -> +14
+  0.025, // 14 -> +15
 ];
+
+export const MAX_UPGRADE_CHANCE_SCROLLS_PER_ATTEMPT = 15;
+
+export function getUpgradeSuccessRate(
+  currentLevel: number,
+  stoneType: UpgradeStoneType,
+  bonusChancePct = 0,
+): number {
+  if (stoneType === 'super') return 1.0;
+  const lv = Math.max(0, Math.min(MAX_UPGRADE_LEVEL - 1, Math.round(currentLevel)));
+  const baseRate = UPGRADE_SUCCESS_RATES[lv] ?? 0.025;
+  const stoneRate = stoneType === 'high' ? Math.min(1.0, baseRate * 1.3) : baseRate;
+  const bonusRate = Math.max(0, Math.min(MAX_UPGRADE_CHANCE_SCROLLS_PER_ATTEMPT, bonusChancePct)) / 100;
+  return Math.min(1.0, stoneRate + bonusRate);
+}
 
 export interface UpgradeAttemptOutcome {
   outcome: 'success' | 'no_change' | 'downgrade_1' | 'downgrade_2' | 'damaged';
@@ -440,16 +481,17 @@ export function clampUpgradeLevel(val: unknown): number {
 export function rollUpgradeAttempt(
   currentLevel: number,
   stoneType: UpgradeStoneType,
+  options?: { bonusChancePct?: number; preventDowngrade?: boolean },
 ): UpgradeAttemptOutcome {
   const lv = Math.max(0, Math.min(MAX_UPGRADE_LEVEL - 1, Math.round(currentLevel)));
   if (stoneType === 'super') {
     return { outcome: 'success', nextLevel: lv + 1, protectedByStone: false };
   }
-  const rate = UPGRADE_SUCCESS_RATES[lv] ?? 0.05;
+  const rate = getUpgradeSuccessRate(lv, stoneType, options?.bonusChancePct ?? 0);
   if (Math.random() < rate) {
     return { outcome: 'success', nextLevel: lv + 1, protectedByStone: false };
   }
-  if (stoneType === 'high') {
+  if (options?.preventDowngrade) {
     return { outcome: 'no_change', nextLevel: lv, protectedByStone: true };
   }
   const failRoll = Math.random();
@@ -473,16 +515,16 @@ export function getPieceUpgradeStatBonus(
   const lv = Math.max(0, Math.min(MAX_UPGRADE_LEVEL, Math.round(upgradeLevel)));
   if (lv <= 0) return { atk: 0, def: 0, hp: 0, crit: 0, accuracy: 0, dodge: 0 };
   const tierScale = TIER_UPGRADE_SCALE[tier];
-  const milestone = lv >= 13 ? 1.42 : lv >= 8 ? 1.24 : lv >= 6 ? 1.12 : 1.0;
+  const milestone = lv >= 13 ? 1.38 : lv >= 8 ? 1.22 : lv >= 6 ? 1.10 : 1.0;
   const eff = (lv + Math.max(0, lv - 5) * 0.55 + Math.max(0, lv - 10) * 0.95) * tierScale * milestone;
 
   if (piece === 'sword' || piece === 'bow' || piece === 'orb' || piece === 'dagger') {
     return {
-      atk: Math.round(eff * 3.1),
+      atk: Math.round(eff * 2.85),
       def: 0,
       hp: 0,
       crit: 0,
-      accuracy: Math.round(eff * 0.8),
+      accuracy: Math.round(eff * 0.78),
       dodge: 0,
     };
   }
@@ -493,23 +535,23 @@ export function getPieceUpgradeStatBonus(
     const critMilestonePct = (lv >= 8 ? (isRing ? 0.3 : 0.2) : 0) + (lv >= 13 ? (isRing ? 0.5 : 0.4) : 0);
     const critPct = Math.round((lv * critPerLvPct + critMilestonePct) * 10) / 10;
     return {
-      atk: Math.round(eff * (isRing ? 1.15 : 1.35)),
+      atk: Math.round(eff * (isRing ? 1.08 : 1.28)),
       def: 0,
       hp: 0,
       crit: critPct / 100,
       // Keep accessory upgrade accuracy at 50% of weapon upgrade accuracy
-      accuracy: Math.round(eff * 0.4),
+      accuracy: Math.round(eff * 0.39),
       dodge: 0,
     };
   }
   const slotWeight = piece === 'armor' ? 1.42 : 0.88;
   return {
     atk: 0,
-    def: Math.round(eff * 1.25 * slotWeight),
-    hp: Math.round(eff * 9.0 * slotWeight),
+    def: Math.round(eff * 1.18 * slotWeight),
+    hp: Math.round(eff * 8.2 * slotWeight),
     crit: 0,
     accuracy: 0,
-    dodge: Math.round(eff * 0.42 * slotWeight),
+    dodge: Math.round(eff * 0.40 * slotWeight),
   };
 }
 
@@ -518,6 +560,7 @@ export interface GearPieceStatBreakdown {
   piece: GearPieceSlot;
   upgradeLevel: number;
   requiredLevel: number;
+  damageKind: 'physical' | 'magic' | 'all' | 'none';
   baseHp: number;
   baseDef: number;
   baseAtk: number;
@@ -551,6 +594,14 @@ export function getGearPieceStatBreakdown(
   const upg = getPieceUpgradeStatBonus(tier, piece, lv);
   const isAccessory = piece === 'ring' || piece === 'neck';
   const accBase = isAccessory ? ACCESSORY_BASE_STATS[piece][tier] : null;
+  const damageKind: GearPieceStatBreakdown['damageKind'] =
+    piece === 'orb'
+      ? 'magic'
+      : piece === 'sword' || piece === 'bow' || piece === 'dagger'
+        ? 'physical'
+        : isAccessory
+          ? 'all'
+          : 'none';
   const baseHp = Number((def.hpBonus * share.hp).toFixed(1));
   const baseDef = Number((def.defBonus * share.def).toFixed(1));
   const baseAtk = accBase ? accBase.atk : 0;
@@ -570,6 +621,7 @@ export function getGearPieceStatBreakdown(
     piece,
     upgradeLevel: lv,
     requiredLevel: def.requiredLevel,
+    damageKind,
     baseHp,
     baseDef,
     baseAtk,
@@ -658,6 +710,34 @@ export function getArmorSetButterflyTier(
   return upgradeLevelToVisualTier(Number.isFinite(minLevel) ? minLevel : 0);
 }
 
+export interface ArmorPlus15PieceFlags {
+  chest: boolean;
+  arms: boolean;
+  legs: boolean;
+}
+
+export function getArmorPlus15PieceFlags(
+  armorEquipped: boolean,
+  equippedGear: EquippedGearMap,
+  upgradeLevels?: GearUpgradeLevels,
+  gearItems?: readonly GearPieceInstance[] | null,
+  equippedGearIds?: EquippedGearIdsMap | null,
+): ArmorPlus15PieceFlags {
+  if (!armorEquipped) return { chest: false, arms: false, legs: false };
+  const isSlotPlus15 = (slot: 'armor' | 'arms' | 'boots'): boolean => {
+    const tier = equippedGear[slot];
+    if (tier === 'none') return false;
+    const eqInst = getEquippedGearInstance(slot, equippedGear, gearItems, equippedGearIds);
+    const lv = eqInst ? eqInst.upgradeLevel : (upgradeLevels?.[tier]?.[slot] ?? 0);
+    return lv >= 15;
+  };
+  return {
+    chest: isSlotPlus15('armor'),
+    arms: isSlotPlus15('arms'),
+    legs: isSlotPlus15('boots'),
+  };
+}
+
 export function getArmorSetUpgradeLevel(
   armorEquipped: boolean,
   equippedGear: EquippedGearMap,
@@ -699,6 +779,7 @@ export function createEmptyPieceRecord<T extends number>(
     lv30: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
     lv40: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
     lv50: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
+    lv75: { helm: 0, armor: 0, arms: 0, boots: 0, ring: 0, neck: 0, sword: 0, bow: 0, orb: 0, dagger: 0 },
   };
 }
 
@@ -738,6 +819,7 @@ export function createInitialUpgradeLevels(): GearUpgradeLevels {
     lv30: zero(),
     lv40: zero(),
     lv50: zero(),
+    lv75: zero(),
   };
 }
 
@@ -851,49 +933,49 @@ export const CLASS_STAT_RECOMMENDATIONS: Record<StarterCharacterClass, ClassStat
   knight: {
     classId: 'knight',
     nameTh: 'ไนท์ (Royal Knight)',
-    roleSummaryTh: 'ป้องกันสูง · เลือดเยอะ · ดาเมจปานกลาง',
-    primaryStats: 'VIT (60%) / STR (30%)',
+    roleSummaryTh: 'กายภาพ · ตีหนัก · ป้องกันสูง · เลือดเยอะ · แม่น/คริ/หลบน้อย',
+    primaryStats: 'VIT (50%) / STR (40%)',
     secondaryStats: 'AGI (10%)',
-    allocationTipTh: 'เน้นอัพ VIT เพื่อให้ยืนชนบอสได้นาน แล้วเสริม STR เพื่อทำดาเมจสม่ำเสมอ',
+    allocationTipTh: 'สายกายภาพแทงก์-ตีหนัก เน้นอัพ STR เพิ่มแรงฟันและ VIT ยืนชนบอส (หลบและคริน้อยสุดในทุกอาชีพ)',
     traitHp: 'สูง',
     traitDef: 'สูง',
-    traitDmg: 'กลาง',
+    traitDmg: 'สูง',
     traitCrit: 'น้อย',
   },
   elf: {
     classId: 'elf',
     nameTh: 'นักธนู (Elf Archer)',
-    roleSummaryTh: 'เลือดปานกลาง · ป้องกันปานกลาง · ดาเมจปานกลาง',
-    primaryStats: 'AGI (50%) / VIT (25%)',
-    secondaryStats: 'STR (15%) / INT (10%)',
-    allocationTipTh: 'เน้นสายสมดุล อัพ AGI คู่กับ VIT เพื่อคุมระยะยิงปลอดภัยและทำคริต่อเนื่อง',
-    traitHp: 'กลาง',
-    traitDef: 'กลาง',
+    roleSummaryTh: 'กายภาพ · แม่นยำสูง · ตีเร็ว · คริแรง · หลบสูง · ตัวบาง',
+    primaryStats: 'AGI (65%) / STR (20%)',
+    secondaryStats: 'VIT (15%)',
+    allocationTipTh: 'สายกายภาพยิงเร็วแม่นยำสูง อัพ AGI ดันแม่นยำ/หลบหลีก/ความเร็ว แล้วเสริม STR และ VIT กันตัวบาง',
+    traitHp: 'น้อย',
+    traitDef: 'น้อย',
     traitDmg: 'กลาง',
-    traitCrit: 'กลาง',
+    traitCrit: 'สูงมาก',
   },
   mage: {
     classId: 'mage',
     nameTh: 'เมจ (Arcane Mage)',
-    roleSummaryTh: 'เลือดน้อย · ป้องกันน้อย · ดาเมจหนัก',
-    primaryStats: 'INT (70%) / VIT (20%)',
+    roleSummaryTh: 'โจมตีเวท · ดาเมจรุนแรง · เปราะบาง · แม่นกลาง · หลบน้อย',
+    primaryStats: 'INT (75%) / VIT (15%)',
     secondaryStats: 'AGI (10%)',
-    allocationTipTh: 'ทุ่มแต้ม INT สูงสุดเพื่อระเบิดดาเมจสกิลเวท และแบ่ง VIT บางส่วนกันโดนบอสตีทีเดียวล้ม',
+    allocationTipTh: 'สายโจมตีเวทรุนแรงที่สุด ทุ่มแต้ม INT เต็มที่เพื่อระเบิดสกิลเวท และแบ่ง VIT บางส่วนเพราะตัวเปราะบาง',
     traitHp: 'น้อย',
     traitDef: 'น้อย',
     traitDmg: 'สูง',
-    traitCrit: 'น้อย',
+    traitCrit: 'กลาง',
   },
   assassin: {
     classId: 'assassin',
     nameTh: 'นักฆ่า (Shadow Assassin)',
-    roleSummaryTh: 'เลือดปานกลาง · ป้องกันน้อย · ดาเมจเบา · คริติคอลสูงมาก',
-    primaryStats: 'AGI (65%) / STR (20%)',
-    secondaryStats: 'VIT (15%)',
-    allocationTipTh: 'เน้น AGI เต็มที่เพื่อดันอัตราคริติคอลและความแรงคริ แล้วเสริม STR/VIT ตามสถานการณ์',
-    traitHp: 'กลาง',
+    roleSummaryTh: 'กายภาพ · เร็วจัด · คริโหด · หลบเยอะสุด · ตัวบาง',
+    primaryStats: 'AGI (70%) / STR (20%)',
+    secondaryStats: 'VIT (10%)',
+    allocationTipTh: 'สายกายภาพความเร็วสูงสุด-หลบเยอะสุด เน้น AGI หนักๆ เพื่อติดคริติคอลถี่และแรง แล้วเสริม STR',
+    traitHp: 'น้อย',
     traitDef: 'น้อย',
-    traitDmg: 'น้อย',
+    traitDmg: 'กลาง',
     traitCrit: 'สูงมาก',
   },
 };
@@ -947,72 +1029,412 @@ export const SPECIAL_OPTION_RARITY_META: Record<
 };
 
 export function formatSpecialOptionTh(opt: GearSpecialOption): string {
+  const fmt = (n: number) => Number(n.toFixed(2));
   switch (opt.stat) {
     case 'atk_flat':
-      return `พลังโจมตี +${opt.value}`;
+      return `พลังโจมตีกายภาพ/เวทย์ +${fmt(opt.value)}`;
     case 'atk_pct':
-      return `พลังโจมตี +${opt.value}%`;
+      return `พลังโจมตี +${fmt(opt.value)}%`;
     case 'def_flat':
-      return `พลังป้องกัน +${opt.value}`;
+      return `พลังป้องกัน +${fmt(opt.value)}`;
     case 'def_pct':
-      return `พลังป้องกัน +${opt.value}%`;
+      return `พลังป้องกัน +${fmt(opt.value)}%`;
     case 'hp_flat':
-      return `เลือดสูงสุด +${opt.value}`;
+      return `เลือดสูงสุด +${fmt(opt.value)}`;
     case 'crit_rate':
-      return `โอกาสตีคริ +${Number(opt.value.toFixed(2))}%`;
+      return `คริเรท +${fmt(opt.value)}%`;
     case 'crit_dmg':
-      return `คริดาเมจ ×${Number(opt.value.toFixed(2))}%`;
+      return `คริดาเมจ +${fmt(opt.value)}%`;
     case 'skill_dmg':
-      return `ความแรงสกิล +${opt.value}%`;
+      return `ดาเมจสกิล +${fmt(opt.value)}%`;
     case 'lifesteal':
-      return `ดูดเลือด +${opt.value}%`;
+      return `ดูดเลือด +${fmt(opt.value)}%`;
+    case 'accuracy':
+      return `แม่นยำ +${fmt(opt.value)}`;
+    case 'dodge':
+      return `หลบหลีก +${fmt(opt.value)}`;
     case 'transform_atk_flat':
-      return `โจมตีร่างแปลง +${opt.value}`;
+      return `พลังโจมตีร่างแปลง +${fmt(opt.value)}`;
     case 'transform_def_flat':
-      return `ป้องกันร่างแปลง +${opt.value}`;
+      return `ป้องกันร่างแปลง +${fmt(opt.value)}`;
     case 'transform_duration_sec':
-      return `ระยะเวลาร่างแปลง +${opt.value}s`;
+      return `ระยะเวลาร่างแปลง +${fmt(opt.value)}s`;
     case 'skill_cd_pct':
-      return `ลดคูลดาวน์สกิล -${opt.value}%`;
+      return `ลดคูลดาวน์สกิล -${fmt(opt.value)}%`;
     case 'transform_cd_sec':
-      return `ลดคูลดาวน์ร่างแปลง -${opt.value}s`;
+      return `ลดคูลดาวน์ร่างแปลง -${fmt(opt.value)}s`;
     case 'str':
-      return `STR +${opt.value}`;
+      return `STR +${fmt(opt.value)}`;
     case 'agi':
-      return `AGI +${opt.value}`;
+      return `AGI +${fmt(opt.value)}`;
     case 'int':
-      return `INT +${opt.value}`;
+      return `INT +${fmt(opt.value)}`;
     case 'vit':
-      return `VIT +${opt.value}`;
+      return `VIT +${fmt(opt.value)}`;
   }
 }
 
-interface AwakenOptionRange {
+export interface AwakenOptionRange {
   stat: SpecialOptionStatKey;
   min: number;
   max: number;
   decimals: number;
 }
 
-export const AWAKEN_WEAPON_RANGES: readonly AwakenOptionRange[] = [
-  { stat: 'atk_flat', min: 30, max: 75, decimals: 0 },
-  { stat: 'crit_dmg', min: 0.36, max: 0.97, decimals: 2 },
-  { stat: 'crit_rate', min: 0.5, max: 1.25, decimals: 2 },
-];
+export type AwakenSlotPoolKey = 'helm' | 'arms' | 'armor' | 'boots' | 'ring' | 'neck' | 'weapon';
 
-export const AWAKEN_ARMOR_RANGES: readonly AwakenOptionRange[] = [
-  { stat: 'hp_flat', min: 100, max: 300, decimals: 0 },
-  { stat: 'lifesteal', min: 1, max: 3, decimals: 0 },
-  { stat: 'def_flat', min: 30, max: 75, decimals: 0 },
-];
+export const AWAKEN_SLOT_TIER_RANGES: Record<AwakenSlotPoolKey, Record<ArmorSetTier, readonly AwakenOptionRange[]>> = {
+  // ส่วนหัว: คริเรท, คริดาเมจ, ลดคูลดาวน์
+  helm: {
+    lv1: [
+      { stat: 'crit_rate', min: 0.4, max: 1.0, decimals: 2 },
+      { stat: 'crit_dmg', min: 1.2, max: 2.8, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 0.5, max: 1.5, decimals: 1 },
+    ],
+    lv10: [
+      { stat: 'crit_rate', min: 0.7, max: 1.5, decimals: 2 },
+      { stat: 'crit_dmg', min: 2.0, max: 4.2, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 1.0, max: 2.2, decimals: 1 },
+    ],
+    lv20: [
+      { stat: 'crit_rate', min: 1.0, max: 2.2, decimals: 2 },
+      { stat: 'crit_dmg', min: 3.0, max: 6.0, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 1.5, max: 3.2, decimals: 1 },
+    ],
+    lv30: [
+      { stat: 'crit_rate', min: 1.4, max: 3.0, decimals: 2 },
+      { stat: 'crit_dmg', min: 4.2, max: 8.0, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 2.0, max: 4.2, decimals: 1 },
+    ],
+    lv40: [
+      { stat: 'crit_rate', min: 1.8, max: 3.8, decimals: 2 },
+      { stat: 'crit_dmg', min: 5.5, max: 10.5, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 2.5, max: 5.2, decimals: 1 },
+    ],
+    lv50: [
+      { stat: 'crit_rate', min: 2.2, max: 4.8, decimals: 2 },
+      { stat: 'crit_dmg', min: 7.0, max: 13.5, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 3.0, max: 6.5, decimals: 1 },
+    ],
+    lv75: [
+      { stat: 'crit_rate', min: 2.8, max: 6.2, decimals: 2 },
+      { stat: 'crit_dmg', min: 9.0, max: 17.5, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 3.8, max: 8.2, decimals: 1 },
+    ],
+  },
+  // ส่วนแขน: พลังโจมตีกายภาพ/เวทย์, แม่นยำ, ดูดเลือด
+  arms: {
+    lv1: [
+      { stat: 'atk_flat', min: 12, max: 28, decimals: 0 },
+      { stat: 'accuracy', min: 4, max: 10, decimals: 0 },
+      { stat: 'lifesteal', min: 0.3, max: 0.8, decimals: 2 },
+    ],
+    lv10: [
+      { stat: 'atk_flat', min: 22, max: 46, decimals: 0 },
+      { stat: 'accuracy', min: 8, max: 18, decimals: 0 },
+      { stat: 'lifesteal', min: 0.5, max: 1.2, decimals: 2 },
+    ],
+    lv20: [
+      { stat: 'atk_flat', min: 36, max: 72, decimals: 0 },
+      { stat: 'accuracy', min: 14, max: 28, decimals: 0 },
+      { stat: 'lifesteal', min: 0.8, max: 1.8, decimals: 2 },
+    ],
+    lv30: [
+      { stat: 'atk_flat', min: 52, max: 102, decimals: 0 },
+      { stat: 'accuracy', min: 20, max: 40, decimals: 0 },
+      { stat: 'lifesteal', min: 1.2, max: 2.5, decimals: 2 },
+    ],
+    lv40: [
+      { stat: 'atk_flat', min: 72, max: 138, decimals: 0 },
+      { stat: 'accuracy', min: 28, max: 54, decimals: 0 },
+      { stat: 'lifesteal', min: 1.6, max: 3.2, decimals: 2 },
+    ],
+    lv50: [
+      { stat: 'atk_flat', min: 96, max: 180, decimals: 0 },
+      { stat: 'accuracy', min: 38, max: 72, decimals: 0 },
+      { stat: 'lifesteal', min: 2.0, max: 4.2, decimals: 2 },
+    ],
+    lv75: [
+      { stat: 'atk_flat', min: 130, max: 245, decimals: 0 },
+      { stat: 'accuracy', min: 52, max: 98, decimals: 0 },
+      { stat: 'lifesteal', min: 2.6, max: 5.5, decimals: 2 },
+    ],
+  },
+  // ส่วนเสื้อ: ป้องกัน, เลือด, ลดคูลดาวน์
+  armor: {
+    lv1: [
+      { stat: 'def_flat', min: 8, max: 18, decimals: 0 },
+      { stat: 'hp_flat', min: 60, max: 140, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 0.5, max: 1.5, decimals: 1 },
+    ],
+    lv10: [
+      { stat: 'def_flat', min: 16, max: 32, decimals: 0 },
+      { stat: 'hp_flat', min: 120, max: 260, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 1.0, max: 2.2, decimals: 1 },
+    ],
+    lv20: [
+      { stat: 'def_flat', min: 26, max: 50, decimals: 0 },
+      { stat: 'hp_flat', min: 220, max: 450, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 1.5, max: 3.2, decimals: 1 },
+    ],
+    lv30: [
+      { stat: 'def_flat', min: 38, max: 72, decimals: 0 },
+      { stat: 'hp_flat', min: 340, max: 680, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 2.0, max: 4.2, decimals: 1 },
+    ],
+    lv40: [
+      { stat: 'def_flat', min: 54, max: 98, decimals: 0 },
+      { stat: 'hp_flat', min: 480, max: 940, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 2.5, max: 5.2, decimals: 1 },
+    ],
+    lv50: [
+      { stat: 'def_flat', min: 72, max: 130, decimals: 0 },
+      { stat: 'hp_flat', min: 650, max: 1250, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 3.0, max: 6.5, decimals: 1 },
+    ],
+    lv75: [
+      { stat: 'def_flat', min: 98, max: 175, decimals: 0 },
+      { stat: 'hp_flat', min: 880, max: 1680, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 3.8, max: 8.2, decimals: 1 },
+    ],
+  },
+  // ส่วนขา: ป้องกัน, เลือด, หลบหลีก
+  boots: {
+    lv1: [
+      { stat: 'def_flat', min: 8, max: 18, decimals: 0 },
+      { stat: 'hp_flat', min: 60, max: 140, decimals: 0 },
+      { stat: 'dodge', min: 4, max: 10, decimals: 0 },
+    ],
+    lv10: [
+      { stat: 'def_flat', min: 16, max: 32, decimals: 0 },
+      { stat: 'hp_flat', min: 120, max: 260, decimals: 0 },
+      { stat: 'dodge', min: 8, max: 18, decimals: 0 },
+    ],
+    lv20: [
+      { stat: 'def_flat', min: 26, max: 50, decimals: 0 },
+      { stat: 'hp_flat', min: 220, max: 450, decimals: 0 },
+      { stat: 'dodge', min: 14, max: 28, decimals: 0 },
+    ],
+    lv30: [
+      { stat: 'def_flat', min: 38, max: 72, decimals: 0 },
+      { stat: 'hp_flat', min: 340, max: 680, decimals: 0 },
+      { stat: 'dodge', min: 20, max: 40, decimals: 0 },
+    ],
+    lv40: [
+      { stat: 'def_flat', min: 54, max: 98, decimals: 0 },
+      { stat: 'hp_flat', min: 480, max: 940, decimals: 0 },
+      { stat: 'dodge', min: 28, max: 54, decimals: 0 },
+    ],
+    lv50: [
+      { stat: 'def_flat', min: 72, max: 130, decimals: 0 },
+      { stat: 'hp_flat', min: 650, max: 1250, decimals: 0 },
+      { stat: 'dodge', min: 38, max: 72, decimals: 0 },
+    ],
+    lv75: [
+      { stat: 'def_flat', min: 98, max: 175, decimals: 0 },
+      { stat: 'hp_flat', min: 880, max: 1680, decimals: 0 },
+      { stat: 'dodge', min: 52, max: 98, decimals: 0 },
+    ],
+  },
+  // ส่วนแหวน: คริเรท, คริดาเมจ, ลดคูลดาวน์, ระยะเวลาร่างแปลง, พลังโจมตีร่างแปลง
+  ring: {
+    lv1: [
+      { stat: 'crit_rate', min: 0.4, max: 1.0, decimals: 2 },
+      { stat: 'crit_dmg', min: 1.2, max: 2.8, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 0.5, max: 1.5, decimals: 1 },
+      { stat: 'transform_duration_sec', min: 4, max: 10, decimals: 0 },
+      { stat: 'transform_atk_flat', min: 40, max: 90, decimals: 0 },
+    ],
+    lv10: [
+      { stat: 'crit_rate', min: 0.7, max: 1.5, decimals: 2 },
+      { stat: 'crit_dmg', min: 2.0, max: 4.2, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 1.0, max: 2.2, decimals: 1 },
+      { stat: 'transform_duration_sec', min: 7, max: 16, decimals: 0 },
+      { stat: 'transform_atk_flat', min: 80, max: 160, decimals: 0 },
+    ],
+    lv20: [
+      { stat: 'crit_rate', min: 1.0, max: 2.2, decimals: 2 },
+      { stat: 'crit_dmg', min: 3.0, max: 6.0, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 1.5, max: 3.2, decimals: 1 },
+      { stat: 'transform_duration_sec', min: 10, max: 24, decimals: 0 },
+      { stat: 'transform_atk_flat', min: 130, max: 250, decimals: 0 },
+    ],
+    lv30: [
+      { stat: 'crit_rate', min: 1.4, max: 3.0, decimals: 2 },
+      { stat: 'crit_dmg', min: 4.2, max: 8.0, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 2.0, max: 4.2, decimals: 1 },
+      { stat: 'transform_duration_sec', min: 14, max: 32, decimals: 0 },
+      { stat: 'transform_atk_flat', min: 190, max: 350, decimals: 0 },
+    ],
+    lv40: [
+      { stat: 'crit_rate', min: 1.8, max: 3.8, decimals: 2 },
+      { stat: 'crit_dmg', min: 5.5, max: 10.5, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 2.5, max: 5.2, decimals: 1 },
+      { stat: 'transform_duration_sec', min: 18, max: 42, decimals: 0 },
+      { stat: 'transform_atk_flat', min: 260, max: 470, decimals: 0 },
+    ],
+    lv50: [
+      { stat: 'crit_rate', min: 2.2, max: 4.8, decimals: 2 },
+      { stat: 'crit_dmg', min: 7.0, max: 13.5, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 3.0, max: 6.5, decimals: 1 },
+      { stat: 'transform_duration_sec', min: 24, max: 55, decimals: 0 },
+      { stat: 'transform_atk_flat', min: 340, max: 620, decimals: 0 },
+    ],
+    lv75: [
+      { stat: 'crit_rate', min: 2.8, max: 6.2, decimals: 2 },
+      { stat: 'crit_dmg', min: 9.0, max: 17.5, decimals: 2 },
+      { stat: 'skill_cd_pct', min: 3.8, max: 8.2, decimals: 1 },
+      { stat: 'transform_duration_sec', min: 32, max: 72, decimals: 0 },
+      { stat: 'transform_atk_flat', min: 460, max: 840, decimals: 0 },
+    ],
+  },
+  // ส่วนสร้อย: ดูดเลือด, พลังโจมตีกายภาพ/เวทย์, ลดคูลดาวน์สกิล, ดาเมจสกิล
+  neck: {
+    lv1: [
+      { stat: 'lifesteal', min: 0.3, max: 0.8, decimals: 2 },
+      { stat: 'atk_flat', min: 12, max: 28, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 0.5, max: 1.5, decimals: 1 },
+      { stat: 'skill_dmg', min: 1.0, max: 2.5, decimals: 1 },
+    ],
+    lv10: [
+      { stat: 'lifesteal', min: 0.5, max: 1.2, decimals: 2 },
+      { stat: 'atk_flat', min: 22, max: 46, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 1.0, max: 2.2, decimals: 1 },
+      { stat: 'skill_dmg', min: 1.8, max: 4.0, decimals: 1 },
+    ],
+    lv20: [
+      { stat: 'lifesteal', min: 0.8, max: 1.8, decimals: 2 },
+      { stat: 'atk_flat', min: 36, max: 72, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 1.5, max: 3.2, decimals: 1 },
+      { stat: 'skill_dmg', min: 2.8, max: 6.0, decimals: 1 },
+    ],
+    lv30: [
+      { stat: 'lifesteal', min: 1.2, max: 2.5, decimals: 2 },
+      { stat: 'atk_flat', min: 52, max: 102, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 2.0, max: 4.2, decimals: 1 },
+      { stat: 'skill_dmg', min: 4.0, max: 8.5, decimals: 1 },
+    ],
+    lv40: [
+      { stat: 'lifesteal', min: 1.6, max: 3.2, decimals: 2 },
+      { stat: 'atk_flat', min: 72, max: 138, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 2.5, max: 5.2, decimals: 1 },
+      { stat: 'skill_dmg', min: 5.5, max: 11.5, decimals: 1 },
+    ],
+    lv50: [
+      { stat: 'lifesteal', min: 2.0, max: 4.2, decimals: 2 },
+      { stat: 'atk_flat', min: 96, max: 180, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 3.0, max: 6.5, decimals: 1 },
+      { stat: 'skill_dmg', min: 7.0, max: 15.0, decimals: 1 },
+    ],
+    lv75: [
+      { stat: 'lifesteal', min: 2.6, max: 5.5, decimals: 2 },
+      { stat: 'atk_flat', min: 130, max: 245, decimals: 0 },
+      { stat: 'skill_cd_pct', min: 3.8, max: 8.2, decimals: 1 },
+      { stat: 'skill_dmg', min: 9.0, max: 19.5, decimals: 1 },
+    ],
+  },
+  // ส่วนอาวุธ: พลังโจมตีกายภาพ/เวทย์, คริเรท, คริดาเมจ, ดาเมจสกิล
+  weapon: {
+    lv1: [
+      { stat: 'atk_flat', min: 18, max: 38, decimals: 0 },
+      { stat: 'crit_rate', min: 0.5, max: 1.2, decimals: 2 },
+      { stat: 'crit_dmg', min: 1.2, max: 2.8, decimals: 2 },
+      { stat: 'skill_dmg', min: 1.0, max: 2.5, decimals: 1 },
+    ],
+    lv10: [
+      { stat: 'atk_flat', min: 32, max: 64, decimals: 0 },
+      { stat: 'crit_rate', min: 0.8, max: 1.8, decimals: 2 },
+      { stat: 'crit_dmg', min: 2.0, max: 4.2, decimals: 2 },
+      { stat: 'skill_dmg', min: 1.8, max: 4.0, decimals: 1 },
+    ],
+    lv20: [
+      { stat: 'atk_flat', min: 50, max: 96, decimals: 0 },
+      { stat: 'crit_rate', min: 1.2, max: 2.6, decimals: 2 },
+      { stat: 'crit_dmg', min: 3.0, max: 6.0, decimals: 2 },
+      { stat: 'skill_dmg', min: 2.8, max: 6.0, decimals: 1 },
+    ],
+    lv30: [
+      { stat: 'atk_flat', min: 72, max: 136, decimals: 0 },
+      { stat: 'crit_rate', min: 1.6, max: 3.5, decimals: 2 },
+      { stat: 'crit_dmg', min: 4.2, max: 8.0, decimals: 2 },
+      { stat: 'skill_dmg', min: 4.0, max: 8.5, decimals: 1 },
+    ],
+    lv40: [
+      { stat: 'atk_flat', min: 98, max: 180, decimals: 0 },
+      { stat: 'crit_rate', min: 2.0, max: 4.4, decimals: 2 },
+      { stat: 'crit_dmg', min: 5.5, max: 10.5, decimals: 2 },
+      { stat: 'skill_dmg', min: 5.5, max: 11.5, decimals: 1 },
+    ],
+    lv50: [
+      { stat: 'atk_flat', min: 128, max: 235, decimals: 0 },
+      { stat: 'crit_rate', min: 2.5, max: 5.5, decimals: 2 },
+      { stat: 'crit_dmg', min: 7.0, max: 13.5, decimals: 2 },
+      { stat: 'skill_dmg', min: 7.0, max: 15.0, decimals: 1 },
+    ],
+    lv75: [
+      { stat: 'atk_flat', min: 175, max: 320, decimals: 0 },
+      { stat: 'crit_rate', min: 3.2, max: 7.2, decimals: 2 },
+      { stat: 'crit_dmg', min: 9.0, max: 17.5, decimals: 2 },
+      { stat: 'skill_dmg', min: 9.0, max: 19.5, decimals: 1 },
+    ],
+  },
+};
 
-export const AWAKEN_ACCESSORY_RANGES: readonly AwakenOptionRange[] = [
-  { stat: 'transform_atk_flat', min: 200, max: 400, decimals: 0 },
-  { stat: 'transform_def_flat', min: 200, max: 400, decimals: 0 },
-  { stat: 'transform_duration_sec', min: 15, max: 60, decimals: 0 },
-  { stat: 'skill_cd_pct', min: 2, max: 7, decimals: 0 },
-  { stat: 'transform_cd_sec', min: 5, max: 8, decimals: 0 },
-];
+export const AWAKEN_WEAPON_RANGES: readonly AwakenOptionRange[] = AWAKEN_SLOT_TIER_RANGES.weapon.lv30;
+export const AWAKEN_ARMOR_RANGES: readonly AwakenOptionRange[] = AWAKEN_SLOT_TIER_RANGES.armor.lv30;
+export const AWAKEN_ACCESSORY_RANGES: readonly AwakenOptionRange[] = AWAKEN_SLOT_TIER_RANGES.ring.lv30;
+
+export function getAwakenSlotPoolKeyForPiece(piece: GearPieceSlot): AwakenSlotPoolKey {
+  if (piece === 'sword' || piece === 'bow' || piece === 'orb' || piece === 'dagger') return 'weapon';
+  return piece;
+}
+
+export function getAwakenOptionRangesForGear(
+  piece: GearPieceSlot,
+  tier: ArmorSetTier = 'lv1',
+): readonly AwakenOptionRange[] {
+  const poolKey = getAwakenSlotPoolKeyForPiece(piece);
+  return AWAKEN_SLOT_TIER_RANGES[poolKey][tier] ?? AWAKEN_SLOT_TIER_RANGES[poolKey].lv1;
+}
+
+export function getAwakenOptionMetaLabel(stat: SpecialOptionStatKey): string {
+  switch (stat) {
+    case 'atk_flat':
+      return 'พลังโจมตี (กายภาพ/เวทย์)';
+    case 'atk_pct':
+      return 'พลังโจมตี %';
+    case 'def_flat':
+      return 'พลังป้องกัน';
+    case 'def_pct':
+      return 'พลังป้องกัน %';
+    case 'hp_flat':
+      return 'พลังชีวิต (เลือด)';
+    case 'crit_rate':
+      return 'คริเรท (%)';
+    case 'crit_dmg':
+      return 'คริดาเมจ (%)';
+    case 'skill_dmg':
+      return 'ดาเมจสกิล (%)';
+    case 'lifesteal':
+      return 'ดูดเลือด (%)';
+    case 'accuracy':
+      return 'แม่นยำ';
+    case 'dodge':
+      return 'หลบหลีก';
+    case 'skill_cd_pct':
+      return 'ลดคูลดาวน์สกิล (%)';
+    case 'transform_duration_sec':
+      return 'เพิ่มระยะเวลาร่างแปลง (วิ)';
+    case 'transform_atk_flat':
+      return 'เพิ่มพลังโจมตีร่างแปลง';
+    case 'transform_def_flat':
+      return 'เพิ่มพลังป้องกันร่างแปลง';
+    case 'transform_cd_sec':
+      return 'ลดคูลดาวน์ร่างแปลง (วิ)';
+    default:
+      return stat.toUpperCase();
+  }
+}
 
 export function getAwakenCategoryForPiece(
   piece: GearPieceSlot,
@@ -1032,6 +1454,8 @@ const VALID_SPECIAL_STATS = new Set<SpecialOptionStatKey>([
   'crit_dmg',
   'skill_dmg',
   'lifesteal',
+  'accuracy',
+  'dodge',
   'transform_atk_flat',
   'transform_def_flat',
   'transform_duration_sec',
@@ -1041,6 +1465,16 @@ const VALID_SPECIAL_STATS = new Set<SpecialOptionStatKey>([
   'agi',
   'int',
   'vit',
+]);
+
+const DECIMAL_SPECIAL_STATS = new Set<SpecialOptionStatKey>([
+  'crit_rate',
+  'crit_dmg',
+  'lifesteal',
+  'skill_cd_pct',
+  'skill_dmg',
+  'atk_pct',
+  'def_pct',
 ]);
 
 const VALID_SPECIAL_RARITIES = new Set<SpecialOptionRarity>([
@@ -1098,18 +1532,16 @@ function rollAwakenRangeValue(range: AwakenOptionRange): GearSpecialOption {
  * Roll Blacksmith Equipment Awakening options (Any gear at +13+, 1 time per piece, 1 Key + 10,000 G).
  * Row probabilities: 1 row 45%, 2 rows 35%, 3 rows 15%, 4 rows 5%.
  * All-same-option probability: 4 rows 0.03%, 3 rows 0.7%, 2 rows 1%.
+ * Balanced per gear slot (helm, arms, armor, boots, ring, neck, weapon) and scaled by set tier level.
  */
-export function rollAwakenOptionsForGear(piece: GearPieceSlot): GearSpecialOption[] {
+export function rollAwakenOptionsForGear(
+  piece: GearPieceSlot,
+  tier: ArmorSetTier = 'lv1',
+): GearSpecialOption[] {
   const rowRoll = Math.random();
   const rowCount = rowRoll < 0.45 ? 1 : rowRoll < 0.80 ? 2 : rowRoll < 0.95 ? 3 : 4;
 
-  const cat = getAwakenCategoryForPiece(piece);
-  const ranges =
-    cat === 'weapon'
-      ? AWAKEN_WEAPON_RANGES
-      : cat === 'accessory'
-        ? AWAKEN_ACCESSORY_RANGES
-        : AWAKEN_ARMOR_RANGES;
+  const ranges = getAwakenOptionRangesForGear(piece, tier);
 
   const sameChance = rowCount === 4 ? 0.0003 : rowCount === 3 ? 0.007 : rowCount === 2 ? 0.01 : 0;
   const allSame = rowCount >= 2 && Math.random() < sameChance;
@@ -1130,7 +1562,6 @@ export function rollAwakenOptionsForGear(piece: GearPieceSlot): GearSpecialOptio
       const idx = Math.floor(Math.random() * available.length);
       picked = available.splice(idx, 1)[0];
     } else {
-      // Weapon & Armor pools have 3 distinct options, so a 4th distinct-rolled row picks freely
       picked = ranges[Math.floor(Math.random() * ranges.length)];
     }
     result.push(rollAwakenRangeValue(picked));
@@ -1165,10 +1596,9 @@ export function sanitizeSingleSpecialOptionsList(raw: unknown): GearSpecialOptio
     ) {
       continue;
     }
-    const sanitizedVal =
-      stat === 'crit_dmg' || stat === 'crit_rate'
-        ? Math.max(0.01, Math.min(100, Math.round(value * 100) / 100))
-        : Math.max(1, Math.min(1200, Math.round(value)));
+    const sanitizedVal = DECIMAL_SPECIAL_STATS.has(stat)
+      ? Math.max(0.01, Math.min(100, Math.round(value * 100) / 100))
+      : Math.max(1, Math.min(2000, Math.round(value)));
     cleanList.push({
       stat,
       rarity,
@@ -1608,24 +2038,50 @@ export function rollGearPieceDropForMonsterLevel(
   monsterLevel: number,
   isBoss = false,
   monsterKind?: MonsterKind,
+  mapId?: string,
 ): RolledGearPieceDrop | null {
+  const inIceValley = mapId
+    ? mapId === 'ice_valley_v1'
+    : monsterKind === 'lv72_frost_wolf' ||
+      monsterKind === 'lv78_ice_bear' ||
+      monsterKind === 'lv84_frost_knight' ||
+      monsterKind === 'lv90_ice_titan_boss' ||
+      monsterKind === 'lv100_summit_raid_boss';
+
+  // Lv.75 equipment ONLY drops inside Snow Valley (หุบเขาหิมะ / ice_valley_v1) at a rare 0.3% drop chance
+  if (inIceValley && Math.random() < 0.003) {
+    const piece = GEAR_PIECE_ORDER[Math.floor(Math.random() * GEAR_PIECE_ORDER.length)];
+    const upgradePlus =
+      monsterLevel >= 105
+        ? Math.floor(Math.random() * 2) + 4
+        : isBoss
+          ? Math.floor(Math.random() * 3) + 3
+          : Math.floor(Math.random() * 3) + 1;
+    const specialOptions = rollSpecialOptionsForGearDrop('lv75', piece, monsterLevel, isBoss);
+    return { tier: 'lv75', piece, upgradePlus, specialOptions };
+  }
+
   const isIceBossHighTierOnly =
     monsterKind === 'lv90_ice_titan_boss' ||
     monsterKind === 'lv100_summit_raid_boss' ||
     (isBoss && monsterLevel >= 100);
   if (isIceBossHighTierOnly) {
+    if (Math.random() >= 0.35) return null;
     const piece = GEAR_PIECE_ORDER[Math.floor(Math.random() * GEAR_PIECE_ORDER.length)];
+    const rolledTier: ArmorSetTier = 'lv50';
     const upgradePlus = monsterLevel >= 105 ? Math.floor(Math.random() * 2) + 4 : Math.floor(Math.random() * 3) + 3;
-    const specialOptions = rollSpecialOptionsForGearDrop('lv50', piece, monsterLevel, true);
-    return { tier: 'lv50', piece, upgradePlus, specialOptions };
+    const specialOptions = rollSpecialOptionsForGearDrop(rolledTier, piece, monsterLevel, true);
+    return { tier: rolledTier, piece, upgradePlus, specialOptions };
   }
+
   const eligibleTiers = ARMOR_SET_ORDER.filter((tier) => {
+    if (tier === 'lv75') return false;
     const req = ARMOR_SET_DEFS[tier].requiredLevel;
     return tier === 'lv50' ? monsterLevel >= 50 : monsterLevel > req;
   });
   if (eligibleTiers.length === 0) return null;
 
-  const dropChance = isBoss ? 0.35 : 0.035;
+  const dropChance = isBoss ? 0.12 : 0.01;
   if (Math.random() >= dropChance) return null;
 
   const weights = eligibleTiers.map((_, idx) => Math.pow(isBoss ? 2.8 : 2.2, idx));
@@ -1658,20 +2114,23 @@ export function rollUpgradeStoneDrops(
   const isIceBossHighTierOnly =
     monsterKind === 'lv90_ice_titan_boss' || monsterKind === 'lv100_summit_raid_boss';
   if (isIceBossHighTierOnly) {
-    const drops: RolledUpgradeStoneKind[] = ['upgrade_stone_high'];
-    if (monsterKind === 'lv100_summit_raid_boss' || Math.random() < 0.42) {
+    const drops: RolledUpgradeStoneKind[] = [];
+    if (Math.random() < 0.25) {
+      drops.push('upgrade_stone_high');
+    }
+    if (Math.random() < 0.0001) {
       drops.push('upgrade_stone_super');
     }
     return drops;
   }
   const drops: RolledUpgradeStoneKind[] = [];
-  if (Math.random() < (isBoss ? 0.25 : 0.012)) {
+  if (Math.random() < (isBoss ? 0.1 : 0.004)) {
     drops.push('upgrade_stone_normal');
   }
-  if (Math.random() < (isBoss ? 0.08 : 0.004)) {
+  if (Math.random() < (isBoss ? 0.03 : 0.001)) {
     drops.push('upgrade_stone_high');
   }
-  if (Math.random() < (isBoss ? 0.015 : 0.0005)) {
+  if (isBoss && Math.random() < 0.0001) {
     drops.push('upgrade_stone_super');
   }
   return drops;
@@ -1728,6 +2187,10 @@ export interface PlayerCombatStats {
   expToNext: number;
   maxHp: number;
   atk: number;
+  physicalAtk: number;
+  magicAtk: number;
+  damageType: 'physical' | 'magic';
+  attackSpeedMult: number;
   def: number;
   accuracy: number;
   dodge: number;
@@ -1795,14 +2258,16 @@ export function computePlayerStats(
 
   let setHpBonus = 0;
   let setDefBonus = 0;
-  let setAtkFlatBonus = 0;
+  let sharedAtkFlatBonus = 0;
   let setCritBonus = 0;
-  let setAtkMultBonus = 0;
+  let weaponPhysPctBonus = 0;
+  let weaponMagPctBonus = 0;
   let setAccuracyBonus = 0;
   let setDodgeBonus = 0;
 
   let upgradeHpBonus = 0;
-  let upgradeAtkBonus = 0;
+  let weaponPhysFlatBonus = 0;
+  let weaponMagFlatBonus = 0;
   let upgradeDefBonus = 0;
   let upgradeCritBonus = 0;
   let upgradeAccuracyBonus = 0;
@@ -1818,6 +2283,8 @@ export function computePlayerStats(
   let optCritDmg = 0;
   let optSkillDmg = 0;
   let optLifesteal = 0;
+  let optAccuracy = 0;
+  let optDodge = 0;
   let optTransformAtkFlat = 0;
   let optTransformDefFlat = 0;
   let optTransformDurationSec = 0;
@@ -1847,20 +2314,30 @@ export function computePlayerStats(
     setDodgeBonus += Math.round(def.dodgeBonus * share.dodge);
     if (piece === 'ring' || piece === 'neck') {
       const accBase = ACCESSORY_BASE_STATS[piece][slotTier];
-      setAtkFlatBonus += accBase.atk;
+      sharedAtkFlatBonus += accBase.atk;
       setCritBonus += accBase.crit;
       setAccuracyBonus += accBase.accuracy;
     } else {
       setCritBonus += def.critChanceBonus * share.crit;
       setAccuracyBonus += Math.round(def.weaponAccuracyBonus * share.accuracy);
     }
-    setAtkMultBonus += (def.atkMultiplier - 1) * share.atk;
+    if (piece === 'orb') {
+      weaponMagPctBonus += (def.atkMultiplier - 1) * share.atk;
+    } else {
+      weaponPhysPctBonus += (def.atkMultiplier - 1) * share.atk;
+    }
 
     const upgLv = eqInst ? eqInst.upgradeLevel : (upgradeLevels?.[slotTier]?.[piece] ?? 0);
     if (upgLv > 0) {
       const bonus = getPieceUpgradeStatBonus(slotTier, piece, upgLv);
       upgradeHpBonus += bonus.hp;
-      upgradeAtkBonus += bonus.atk;
+      if (piece === 'orb') {
+        weaponMagFlatBonus += bonus.atk;
+      } else if (piece === 'sword' || piece === 'bow' || piece === 'dagger') {
+        weaponPhysFlatBonus += bonus.atk;
+      } else {
+        sharedAtkFlatBonus += bonus.atk;
+      }
       upgradeDefBonus += bonus.def;
       upgradeCritBonus += bonus.crit;
       upgradeAccuracyBonus += bonus.accuracy;
@@ -1899,6 +2376,12 @@ export function computePlayerStats(
             break;
           case 'lifesteal':
             optLifesteal += opt.value / 100;
+            break;
+          case 'accuracy':
+            optAccuracy += opt.value;
+            break;
+          case 'dodge':
+            optDodge += opt.value;
             break;
           case 'transform_atk_flat':
             optTransformAtkFlat += opt.value;
@@ -1939,75 +2422,102 @@ export function computePlayerStats(
   const effInt = safeAlloc.int + optInt + guildBonus.bonusAllStats;
   const effVit = safeAlloc.vit + optVit + guildBonus.bonusAllStats;
 
-  // Balanced class-aware stat scaling
-  const statAtkBonus =
+  const isMagicClass = weaponMode === 'orb';
+  const damageType: 'physical' | 'magic' = isMagicClass ? 'magic' : 'physical';
+
+  // Separate Physical vs Magic stat scaling per class archetype
+  const statPhysAtkBonus =
     weaponMode === 'sword'
-      ? effStr * 2.75 + effAgi * 1.05 + effInt * 0.65
+      ? effStr * 3.15 + effAgi * 0.90 + effInt * 0.25
       : weaponMode === 'bow'
-        ? effAgi * 2.6 + effStr * 1.15 + effInt * 0.85
+        ? effAgi * 2.45 + effStr * 1.15 + effInt * 0.35
         : weaponMode === 'dagger'
-          ? effAgi * 2.45 + effStr * 1.65 + effInt * 0.55
-          : effInt * 3.05 + effAgi * 0.75 + effStr * 0.65;
+          ? effAgi * 2.35 + effStr * 1.45 + effInt * 0.25
+          : effStr * 0.85 + effAgi * 0.50;
+
+  const statMagAtkBonus =
+    weaponMode === 'orb'
+      ? effInt * 3.35 + effAgi * 0.55 + effStr * 0.25
+      : effInt * 1.10;
 
   const statDefBonus =
     weaponMode === 'sword'
-      ? effVit * 1.65 + effStr * 0.55 + effAgi * 0.35
+      ? effVit * 1.75 + effStr * 0.58 + effAgi * 0.30
       : weaponMode === 'bow'
-        ? effVit * 1.3 + effAgi * 0.45 + effStr * 0.35
+        ? effVit * 1.15 + effAgi * 0.40 + effStr * 0.30
         : weaponMode === 'dagger'
-          ? effVit * 1.25 + effAgi * 0.55 + effStr * 0.38
-          : effVit * 1.15 + effInt * 0.32 + effAgi * 0.25;
+          ? effVit * 1.10 + effAgi * 0.48 + effStr * 0.30
+          : effVit * 1.08 + effInt * 0.30 + effAgi * 0.22;
 
   const statHpBonus =
     weaponMode === 'sword'
-      ? effVit * 28 + effStr * 6
+      ? effVit * 30 + effStr * 6
       : weaponMode === 'bow'
-        ? effVit * 22 + effStr * 5
+        ? effVit * 19 + effStr * 4
         : weaponMode === 'dagger'
-          ? effVit * 21 + effStr * 5 + effAgi * 2
-          : effVit * 20 + effInt * 4;
+          ? effVit * 18 + effStr * 4 + effAgi * 2
+          : effVit * 18 + effInt * 3;
 
   const statCritBonus =
-    weaponMode === 'bow'
-      ? effAgi * 0.0028 + effInt * 0.0008
-      : weaponMode === 'dagger'
-        ? effAgi * 0.0032 + effStr * 0.001
+    weaponMode === 'dagger'
+      ? effAgi * 0.0036 + effStr * 0.0010
+      : weaponMode === 'bow'
+        ? effAgi * 0.0028 + effStr * 0.0007
         : weaponMode === 'orb'
-          ? effAgi * 0.0022 + effInt * 0.0014
-          : effAgi * 0.0024 + effStr * 0.0007;
+          ? effAgi * 0.0020 + effInt * 0.0012
+          : effAgi * 0.0016 + effStr * 0.0005;
 
-  const statCritDmgBonus = effAgi * 0.0028 + effStr * 0.0012;
+  const statCritDmgBonus =
+    weaponMode === 'bow'
+      ? effAgi * 0.0032 + effStr * 0.0012
+      : weaponMode === 'dagger'
+        ? effAgi * 0.0030 + effStr * 0.0014
+        : effAgi * 0.0020 + effStr * 0.0010;
 
   const statSkillDmgBonus =
     weaponMode === 'orb'
-      ? effInt * 0.0038
+      ? effInt * 0.0042
       : weaponMode === 'dagger'
         ? effAgi * 0.0024 + effStr * 0.0018
         : weaponMode === 'bow'
-          ? effInt * 0.0026 + effAgi * 0.0012
-          : effInt * 0.0024 + effStr * 0.0012;
+          ? effAgi * 0.0022 + effInt * 0.0020
+          : effStr * 0.0022 + effInt * 0.0016;
 
-  // Rebalanced class roles:
-  // Knight (sword): High DEF, High HP, Medium DMG
-  // Archer (bow): Medium HP, Medium DEF, Medium DMG
-  // Mage (orb): Low HP, Low DEF, High DMG
-  // Assassin (dagger): Low DEF, Low DMG, Medium HP, High Crit
+  // Distinct Rebalanced Class Roles:
+  // Knight (sword, Physical): Heavy ATK, High DEF, High HP, Low ACC, Low CRIT, Lowest Dodge
+  // Archer (bow, Physical): High ACC, Fast Speed, High Crit DMG, Medium ATK, High Dodge, Low HP & Low DEF
+  // Assassin (dagger, Physical): Fragile (Low HP & Low DEF), Medium ATK, Fastest Speed & Highest Crit Rate, Highest Dodge, Medium ACC
+  // Mage (orb, Magic): Fragile (Low HP & Low DEF), Highest Magic ATK, Medium ACC, Low Dodge
   const hpRoleMult =
-    weaponMode === 'sword' ? 1.40 : weaponMode === 'bow' ? 1.00 : weaponMode === 'dagger' ? 1.00 : 0.72;
+    weaponMode === 'sword' ? 1.44 : weaponMode === 'bow' ? 0.76 : weaponMode === 'dagger' ? 0.74 : 0.74;
   const defRoleMult =
-    weaponMode === 'sword' ? 1.48 : weaponMode === 'bow' ? 1.00 : weaponMode === 'dagger' ? 0.74 : 0.70;
+    weaponMode === 'sword' ? 1.50 : weaponMode === 'bow' ? 0.76 : weaponMode === 'dagger' ? 0.72 : 0.68;
   const atkRoleMult =
-    weaponMode === 'sword' ? 0.96 : weaponMode === 'bow' ? 1.02 : weaponMode === 'dagger' ? 0.84 : 1.34;
+    weaponMode === 'sword' ? 1.18 : weaponMode === 'bow' ? 0.94 : weaponMode === 'dagger' ? 0.92 : 1.36;
   const critRoleBonus =
-    weaponMode === 'bow' ? 0.05 : weaponMode === 'dagger' ? 0.18 : weaponMode === 'orb' ? 0.03 : 0;
+    weaponMode === 'dagger' ? 0.20 : weaponMode === 'bow' ? 0.05 : weaponMode === 'orb' ? 0.02 : -0.04;
+  const critDmgRoleBase =
+    weaponMode === 'bow' ? 1.80 : weaponMode === 'dagger' ? 1.78 : weaponMode === 'orb' ? 1.52 : 1.42;
 
-  // Bare-hand penalty when player unequips their active weapon (still playable, clearly reflects unequipped state)
+  const attackSpeedMult = Number(
+    (
+      weaponMode === 'dagger'
+        ? 1.28 + Math.min(0.16, effAgi * 0.0006)
+        : weaponMode === 'bow'
+          ? 1.18 + Math.min(0.14, effAgi * 0.0005)
+          : weaponMode === 'orb'
+            ? 1.00
+            : 0.90
+    ).toFixed(3),
+  );
+
+  // Bare-hand penalty when player unequips their active weapon
   const activeWeaponSlot: GearPieceSlot =
     weaponMode === 'bow' ? 'bow' : weaponMode === 'orb' ? 'orb' : weaponMode === 'dagger' ? 'dagger' : 'sword';
   const hasWeaponEquipped = gearMap[activeWeaponSlot] !== 'none';
   const bareHandMult = hasWeaponEquipped ? 1.0 : 0.78;
 
-  // All classes level-up stat gains reduced by 70% (x0.30)
+  // All classes level-up stat gains scaled consistently
   const lvScale = 0.30;
 
   const baseMaxHp = Math.round(
@@ -2022,22 +2532,29 @@ export function computePlayerStats(
       (1 + guildBonus.hpPct),
   );
 
-  const rawBaseAtk = Math.round(
-    (24 +
-      ((lv - 1) * 7.2 + Math.pow(Math.max(0, lv - 1), 1.28) * 2.1) * lvScale +
-      setAtkFlatBonus +
-      upgradeAtkBonus +
-      optAtkFlat +
-      (isTransformed ? optTransformAtkFlat : 0) +
-      statAtkBonus +
-      guildBonus.atkFlat) *
-      bareHandMult,
-  );
+  const levelBaseAtk = 24 + ((lv - 1) * 7.2 + Math.pow(Math.max(0, lv - 1), 1.28) * 2.1) * lvScale;
+  const commonAtkFlat =
+    sharedAtkFlatBonus + optAtkFlat + (isTransformed ? optTransformAtkFlat : 0) + guildBonus.atkFlat;
+  const commonAtkMult =
+    (1 + Math.min(0.65, optAtkPct) + guildBonus.atkPct) * (isTransformed ? 1.52 : 1.0);
 
-  const atkMult =
-    (1 + setAtkMultBonus + Math.min(0.65, optAtkPct) + guildBonus.atkPct) *
-    (isTransformed ? 1.52 : 1.0) *
-    atkRoleMult;
+  const physRawBase = Math.round(
+    (levelBaseAtk + weaponPhysFlatBonus + commonAtkFlat + statPhysAtkBonus) *
+      (isMagicClass ? 0.78 : bareHandMult),
+  );
+  const physMult =
+    (1 + weaponPhysPctBonus) * commonAtkMult * (isMagicClass ? 0.85 : atkRoleMult);
+  const physicalAtk = Math.max(1, Math.round(physRawBase * physMult));
+
+  const magRawBase = Math.round(
+    (levelBaseAtk + weaponMagFlatBonus + commonAtkFlat + statMagAtkBonus) *
+      (isMagicClass ? bareHandMult : 0.78),
+  );
+  const magMult =
+    (1 + weaponMagPctBonus) * commonAtkMult * (isMagicClass ? atkRoleMult : 0.85);
+  const magicAtk = Math.max(1, Math.round(magRawBase * magMult));
+
+  const atk = isMagicClass ? magicAtk : physicalAtk;
 
   const def = Math.round(
     (9 +
@@ -2053,23 +2570,25 @@ export function computePlayerStats(
       defRoleMult,
   );
 
-  const critChance = Math.min(
-    0.85,
-    0.09 +
-      (lv - 1) * 0.0065 * lvScale +
-      setCritBonus +
-      upgradeCritBonus +
-      optCritRate +
-      statCritBonus +
-      critRoleBonus +
-      guildBonus.critRateBonus +
-      (isTransformed ? 0.14 : 0),
+  const critChance = Math.max(
+    0.04,
+    Math.min(
+      0.85,
+      0.09 +
+        (lv - 1) * 0.0065 * lvScale +
+        setCritBonus +
+        upgradeCritBonus +
+        optCritRate +
+        statCritBonus +
+        critRoleBonus +
+        guildBonus.critRateBonus +
+        (isTransformed ? 0.14 : 0),
+    ),
   );
 
-  const assassinCritDmgBonus = weaponMode === 'dagger' ? 0.16 : 0;
   const critMultiplier = Math.min(
-    2.95,
-    (isTransformed ? 1.78 : 1.54) + assassinCritDmgBonus + Math.min(0.85, optCritDmg + statCritDmgBonus),
+    3.15,
+    (critDmgRoleBase + (isTransformed ? 0.24 : 0)) + Math.min(0.85, optCritDmg + statCritDmgBonus),
   );
 
   const skillDamageBonus = Math.min(0.85, optSkillDmg + statSkillDmgBonus);
@@ -2077,13 +2596,27 @@ export function computePlayerStats(
   const skillCooldownReductionPct = Math.min(50, optSkillCdPct);
   const transformCooldownReductionSec = Math.min(TRANSFORM_COOLDOWN_SECONDS - 5, optTransformCdSec);
 
-  // Balanced Accuracy & Dodge derived from level, allocated stats, class trait, gear & transform
+  // Class-differentiated Accuracy & Dodge
   const classAccBonus =
-    weaponMode === 'bow' ? 12 : weaponMode === 'orb' ? 10 : weaponMode === 'dagger' ? 8 : 4;
+    weaponMode === 'bow' ? 38 : weaponMode === 'dagger' ? 14 : weaponMode === 'orb' ? 12 : -10;
   const classDodgeBonus =
-    weaponMode === 'dagger' ? 18 : weaponMode === 'bow' ? 8 : weaponMode === 'orb' ? 4 : 0;
-  const statAccBonus = effAgi * 1.1 + effStr * 0.45 + effInt * 0.45;
-  const statDodgeBonus = effAgi * 1.25 + effVit * 0.2;
+    weaponMode === 'dagger' ? 36 : weaponMode === 'bow' ? 22 : weaponMode === 'orb' ? -4 : -12;
+  const statAccBonus =
+    weaponMode === 'bow'
+      ? effAgi * 1.45 + effStr * 0.35
+      : weaponMode === 'orb'
+        ? effInt * 0.65 + effAgi * 0.95
+        : weaponMode === 'dagger'
+          ? effAgi * 1.15 + effStr * 0.45
+          : effAgi * 0.75 + effStr * 0.35;
+  const statDodgeBonus =
+    weaponMode === 'dagger'
+      ? effAgi * 1.55 + effVit * 0.15
+      : weaponMode === 'bow'
+        ? effAgi * 1.38 + effVit * 0.15
+        : weaponMode === 'orb'
+          ? effAgi * 0.95 + effVit * 0.15
+          : effAgi * 0.90 + effVit * 0.12;
   const accuracy = Math.max(
     1,
     Math.round(
@@ -2091,6 +2624,7 @@ export function computePlayerStats(
         (lv - 1) * 3.2 +
         setAccuracyBonus +
         upgradeAccuracyBonus +
+        optAccuracy +
         statAccBonus +
         classAccBonus +
         (isTransformed ? 16 : 0),
@@ -2103,6 +2637,7 @@ export function computePlayerStats(
         (lv - 1) * 3.0 +
         setDodgeBonus +
         upgradeDodgeBonus +
+        optDodge +
         statDodgeBonus +
         classDodgeBonus +
         (isTransformed ? 14 : 0),
@@ -2114,7 +2649,11 @@ export function computePlayerStats(
     exp: lv >= MAX_PLAYER_LEVEL ? 0 : Math.max(0, exp),
     expToNext: lv >= MAX_PLAYER_LEVEL ? 0 : getXpRequiredForLevel(lv),
     maxHp: baseMaxHp,
-    atk: Math.round(rawBaseAtk * atkMult),
+    atk,
+    physicalAtk,
+    magicAtk,
+    damageType,
+    attackSpeedMult,
     def,
     accuracy,
     dodge,
@@ -2245,9 +2784,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon3.glb',
     archetype: 'quadruped_agile',
     combatStyle: 'melee',
-    maxHp: 235,
-    atk: 19,
-    def: 6,
+    maxHp: 340,
+    atk: 26,
+    def: 10,
     xpReward: 26,
     respawnSec: 6.5,
     targetHeight: 1.9,
@@ -2274,9 +2813,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon3.glb',
     archetype: 'quadruped_agile',
     combatStyle: 'melee',
-    maxHp: 390,
-    atk: 27,
-    def: 10,
+    maxHp: 560,
+    atk: 36,
+    def: 16,
     xpReward: 42,
     respawnSec: 7.0,
     targetHeight: 2.38,
@@ -2306,9 +2845,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon6-v1.glb',
     archetype: 'quadruped_prowl',
     combatStyle: 'melee',
-    maxHp: 475,
-    atk: 30,
-    def: 12,
+    maxHp: 680,
+    atk: 40,
+    def: 19,
     xpReward: 50,
     respawnSec: 7.5,
     targetHeight: 1.8,
@@ -2335,9 +2874,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon6-v1.glb',
     archetype: 'quadruped_prowl',
     combatStyle: 'melee',
-    maxHp: 760,
-    atk: 42,
-    def: 17,
+    maxHp: 1100,
+    atk: 56,
+    def: 27,
     xpReward: 82,
     respawnSec: 8.0,
     targetHeight: 2.34,
@@ -2367,9 +2906,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon11-v1.glb',
     archetype: 'quadruped_heavy',
     combatStyle: 'melee',
-    maxHp: 940,
-    atk: 49,
-    def: 21,
+    maxHp: 1360,
+    atk: 66,
+    def: 34,
     xpReward: 102,
     respawnSec: 8.5,
     targetHeight: 2.05,
@@ -2396,9 +2935,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon11-v1.glb',
     archetype: 'quadruped_heavy',
     combatStyle: 'melee',
-    maxHp: 1480,
-    atk: 66,
-    def: 29,
+    maxHp: 2150,
+    atk: 88,
+    def: 46,
     xpReward: 155,
     respawnSec: 9.5,
     targetHeight: 2.48,
@@ -2428,9 +2967,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'boss15.glb',
     archetype: 'quadruped_boss',
     combatStyle: 'melee',
-    maxHp: 11800,
-    atk: 138,
-    def: 66,
+    maxHp: 17500,
+    atk: 185,
+    def: 105,
     xpReward: 920,
     respawnSec: 300,
     targetHeight: 3.1,
@@ -2457,9 +2996,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon20-v1.glb',
     archetype: 'flyer',
     combatStyle: 'melee',
-    maxHp: 2450,
-    atk: 94,
-    def: 40,
+    maxHp: 3650,
+    atk: 125,
+    def: 64,
     xpReward: 212,
     respawnSec: 9,
     targetHeight: 2.05,
@@ -2486,9 +3025,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon24-v1.glb',
     archetype: 'arachnid',
     combatStyle: 'melee',
-    maxHp: 3650,
-    atk: 118,
-    def: 50,
+    maxHp: 5450,
+    atk: 158,
+    def: 80,
     xpReward: 320,
     respawnSec: 9.5,
     targetHeight: 2.1,
@@ -2515,9 +3054,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon27-v1.glb',
     archetype: 'serpent',
     combatStyle: 'melee',
-    maxHp: 5350,
-    atk: 144,
-    def: 64,
+    maxHp: 7950,
+    atk: 192,
+    def: 102,
     xpReward: 468,
     respawnSec: 10.5,
     targetHeight: 2.4,
@@ -2545,9 +3084,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     archetype: 'worm_boss',
     combatStyle: 'ranged',
     projectileSpeed: 21.5,
-    maxHp: 38500,
-    atk: 305,
-    def: 155,
+    maxHp: 58000,
+    atk: 410,
+    def: 245,
     xpReward: 3040,
     respawnSec: 300,
     targetHeight: 3.45,
@@ -2574,9 +3113,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon33-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 7900,
-    atk: 212,
-    def: 88,
+    maxHp: 11800,
+    atk: 285,
+    def: 140,
     xpReward: 728,
     respawnSec: 10.5,
     targetHeight: 2.25,
@@ -2604,9 +3143,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     archetype: 'biped_shaman',
     combatStyle: 'ranged',
     projectileSpeed: 19.0,
-    maxHp: 10900,
-    atk: 254,
-    def: 104,
+    maxHp: 16400,
+    atk: 340,
+    def: 165,
     xpReward: 1032,
     respawnSec: 11.5,
     targetHeight: 2.35,
@@ -2634,9 +3173,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     archetype: 'flyer_spirit',
     combatStyle: 'ranged',
     projectileSpeed: 21.0,
-    maxHp: 16500,
-    atk: 310,
-    def: 128,
+    maxHp: 24800,
+    atk: 415,
+    def: 205,
     xpReward: 1536,
     respawnSec: 12.5,
     targetHeight: 2.65,
@@ -2663,9 +3202,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'boss50-v1.glb',
     archetype: 'biped_colossus',
     combatStyle: 'melee',
-    maxHp: 112000,
-    atk: 615,
-    def: 315,
+    maxHp: 172000,
+    atk: 825,
+    def: 495,
     xpReward: 9600,
     respawnSec: 300,
     targetHeight: 3.85,
@@ -2686,15 +3225,15 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
   },
   lv51_pharaoh_guard: {
     kind: 'lv51_pharaoh_guard',
-    name: 'ผู้พิทักษ์วิหารฟาโร',
+    name: 'ผู้พิทักษ์สุสารแห่งอดูบิส',
     level: 51,
     isBoss: false,
     glbFile: 'mon51-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 24200,
-    atk: 360,
-    def: 150,
+    maxHp: 36500,
+    atk: 480,
+    def: 240,
     xpReward: 2224,
     respawnSec: 12,
     targetHeight: 2.38,
@@ -2721,9 +3260,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon54-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 32800,
-    atk: 415,
-    def: 174,
+    maxHp: 49500,
+    atk: 555,
+    def: 275,
     xpReward: 2920,
     respawnSec: 13,
     targetHeight: 2.52,
@@ -2750,9 +3289,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'mon57-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 44000,
-    atk: 470,
-    def: 200,
+    maxHp: 66500,
+    atk: 630,
+    def: 320,
     xpReward: 3800,
     respawnSec: 14,
     targetHeight: 2.66,
@@ -2779,9 +3318,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'boss60-v1.glb',
     archetype: 'biped_colossus',
     combatStyle: 'melee',
-    maxHp: 275000,
-    atk: 910,
-    def: 460,
+    maxHp: 425000,
+    atk: 1220,
+    def: 725,
     xpReward: 22400,
     respawnSec: 300,
     targetHeight: 4.25,
@@ -2808,9 +3347,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'boss60-v1.glb',
     archetype: 'biped_colossus',
     combatStyle: 'melee',
-    maxHp: 240000,
-    atk: 820,
-    def: 410,
+    maxHp: 360000,
+    atk: 1090,
+    def: 640,
     xpReward: 34000,
     respawnSec: 99999,
     targetHeight: 4.8,
@@ -2837,9 +3376,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'dun55-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 44000,
-    atk: 620,
-    def: 180,
+    maxHp: 66000,
+    atk: 810,
+    def: 285,
     xpReward: 5800,
     respawnSec: 99999,
     targetHeight: 2.35,
@@ -2866,9 +3405,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'dun58-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 56000,
-    atk: 730,
-    def: 210,
+    maxHp: 84000,
+    atk: 950,
+    def: 335,
     xpReward: 6800,
     respawnSec: 99999,
     targetHeight: 2.45,
@@ -2895,9 +3434,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'dun61-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 69000,
-    atk: 840,
-    def: 240,
+    maxHp: 104000,
+    atk: 1090,
+    def: 380,
     xpReward: 8000,
     respawnSec: 99999,
     targetHeight: 2.52,
@@ -2924,9 +3463,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'dun63-v1.glb',
     archetype: 'biped_warrior',
     combatStyle: 'melee',
-    maxHp: 82000,
-    atk: 950,
-    def: 265,
+    maxHp: 124000,
+    atk: 1230,
+    def: 420,
     xpReward: 9400,
     respawnSec: 99999,
     targetHeight: 2.6,
@@ -2953,9 +3492,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     glbFile: 'bossdun1-v1.glb',
     archetype: 'biped_colossus',
     combatStyle: 'melee',
-    maxHp: 330000,
-    atk: 1380,
-    def: 370,
+    maxHp: 510000,
+    atk: 1800,
+    def: 585,
     xpReward: 30000,
     respawnSec: 99999,
     targetHeight: 4.35,
@@ -2979,18 +3518,18 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     name: 'จอมมารแห่งบัลลังก์เพลิง',
     level: 70,
     isBoss: true,
-    glbFile: 'bossdun2-v1.glb',
+    glbFile: 'aurasy-v1.glb',
     archetype: 'biped_colossus',
     combatStyle: 'melee',
-    maxHp: 640000,
-    atk: 1840,
-    def: 510,
+    maxHp: 980000,
+    atk: 2420,
+    def: 810,
     xpReward: 62000,
     respawnSec: 99999,
-    targetHeight: 10.2,
-    hoverHeight: 0,
-    hpBarHeight: 11.9,
-    bodyRadius: 3.45,
+    targetHeight: 5.1,
+    hoverHeight: 0.9,
+    hpBarHeight: 6.5,
+    bodyRadius: 1.75,
     yawOffset: 0,
     moveSpeed: 5.85,
     leashRange: 56,
@@ -2998,10 +3537,10 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     attackRange: 7.2,
     hitReach: 8.8,
     portraitUrl: '',
-    accentHex: 0xef4444,
-    attackLightHex: 0xff1e00,
-    vfxCoreColor: [1.0, 0.78, 0.42],
-    vfxEdgeColor: [0.96, 0.14, 0.06],
+    accentHex: 0x6366f1,
+    attackLightHex: 0x93c5fd,
+    vfxCoreColor: [0.88, 0.95, 1.0],
+    vfxEdgeColor: [0.36, 0.32, 0.95],
   },
   lv72_frost_wolf: {
     kind: 'lv72_frost_wolf',
@@ -3012,9 +3551,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     archetype: 'quadruped_prowl',
     combatStyle: 'melee',
     snowVariant: true,
-    maxHp: 98000,
-    atk: 1080,
-    def: 310,
+    maxHp: 142000,
+    atk: 1380,
+    def: 480,
     xpReward: 13200,
     respawnSec: 12,
     targetHeight: 2.35,
@@ -3042,9 +3581,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     archetype: 'quadruped_heavy',
     combatStyle: 'melee',
     snowVariant: true,
-    maxHp: 138000,
-    atk: 1320,
-    def: 385,
+    maxHp: 200000,
+    atk: 1690,
+    def: 595,
     xpReward: 18400,
     respawnSec: 13.5,
     targetHeight: 2.75,
@@ -3072,9 +3611,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     archetype: 'biped_warrior',
     combatStyle: 'melee',
     snowVariant: true,
-    maxHp: 186000,
-    atk: 1580,
-    def: 465,
+    maxHp: 270000,
+    atk: 2020,
+    def: 720,
     xpReward: 25600,
     respawnSec: 14.5,
     targetHeight: 3.0,
@@ -3103,9 +3642,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     combatStyle: 'ranged',
     projectileSpeed: 22.0,
     snowVariant: true,
-    maxHp: 7840000,
-    atk: 7950,
-    def: 2100,
+    maxHp: 10600000,
+    atk: 9850,
+    def: 3250,
     xpReward: 120000,
     respawnSec: 300,
     targetHeight: 13.25,
@@ -3133,9 +3672,9 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
     archetype: 'biped_colossus',
     combatStyle: 'melee',
     snowVariant: true,
-    maxHp: 23520000,
-    atk: 39750,
-    def: 10500,
+    maxHp: 31500000,
+    atk: 48500,
+    def: 15800,
     xpReward: 420000,
     respawnSec: 360,
     targetHeight: 9.0,
@@ -3158,24 +3697,24 @@ export const MONSTER_TIER_STATS: Record<MonsterKind, MonsterTierStats> = {
 
 /**
  * Balanced Accuracy & Dodge ratings for monsters and bosses by level.
- * Tuned to offset player gear + level scaling cleanly across Lv.1–Lv.70.
+ * Scaled through Lv.105 with strong monster evasion so Accuracy gear and Combo accuracy matter.
  */
 export function getMonsterCombatStats(
   monsterLevel: number,
   isBoss = false,
 ): { accuracy: number; dodge: number } {
-  const lv = Math.max(1, Math.min(80, Math.round(monsterLevel)));
-  const baseAcc = 32 + (lv - 1) * 7.8;
-  const baseDodge = 24 + (lv - 1) * 7.6;
+  const lv = Math.max(1, Math.min(110, Math.round(monsterLevel)));
+  const baseAcc = 38 + (lv - 1) * 9.2;
+  const baseDodge = 46 + (lv - 1) * 11.2;
   return {
-    accuracy: Math.round(baseAcc * (isBoss ? 1.2 : 1.0)),
-    dodge: Math.round(baseDodge * (isBoss ? 1.16 : 1.0)),
+    accuracy: Math.round(baseAcc * (isBoss ? 1.22 : 1.0)),
+    dodge: Math.round(baseDodge * (isBoss ? 1.28 : 1.0)),
   };
 }
 
 /**
  * Shared balanced hit-chance formula offsetting attacker Accuracy vs defender Dodge.
- * Equal Accuracy & Dodge yields 90% hit chance (10% dodge).
+ * Equal Accuracy & Dodge yields 88% hit chance (12% dodge).
  * Bonus accuracy % from Combo (Good +5%, Great +8%, Perfect +10%) stacks cleanly up to 100%.
  */
 export function computeHitChance(
@@ -3186,10 +3725,10 @@ export function computeHitChance(
   const acc = Math.max(1, attackerAccuracy);
   const dod = Math.max(0, defenderDodge);
   const diff = acc - dod;
-  const scale = Math.max(60, (acc + dod) * 0.45);
-  const baseChance = Math.max(0.58, Math.min(0.99, 0.9 + (diff / scale) * 0.22));
+  const scale = Math.max(55, (acc + dod) * 0.42);
+  const baseChance = Math.max(0.45, Math.min(0.98, 0.88 + (diff / scale) * 0.28));
   const bonus = Math.max(0, bonusAccuracyPct) / 100;
-  return Math.max(0.55, Math.min(1.0, baseChance + bonus));
+  return Math.max(0.42, Math.min(1.0, baseChance + bonus));
 }
 
 export interface PlayerDamageOptions {
@@ -3324,8 +3863,8 @@ function summarizePiecePowerMetrics(
   let atkPct = bd.baseAtkPct;
   let upgradeAtk = bd.totalAtk;
   let critPct = bd.totalCritPct;
-  const accuracy = bd.totalAccuracy;
-  const dodge = bd.totalDodge;
+  let accuracy = bd.totalAccuracy;
+  let dodge = bd.totalDodge;
   let extraScore = 0;
 
   if (specialOptions && specialOptions.length > 0) {
@@ -3358,6 +3897,12 @@ function summarizePiecePowerMetrics(
           break;
         case 'lifesteal':
           extraScore += opt.value * 6.5;
+          break;
+        case 'accuracy':
+          accuracy += opt.value;
+          break;
+        case 'dodge':
+          dodge += opt.value;
           break;
         case 'transform_atk_flat':
           extraScore += opt.value * 0.45;

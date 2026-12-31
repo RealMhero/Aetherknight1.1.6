@@ -1,0 +1,13 @@
+.gcloudignore
+.git/
+.gitignore
+.dockerignore
+.aistudio/
+.github/
+node_modules/
+tmp/
+*.log
+.DS_Store
+bun.lock
+firestore.rules.test.ts
+security_spec.md

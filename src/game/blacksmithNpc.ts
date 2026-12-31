@@ -8,6 +8,8 @@ import {
   parseGlbArrayBuffer,
 } from './assetDownloader';
 import { createBannerNameplateTexture } from './nameplateRenderer';
+import { NpcQuestBadge } from './npcQuestBadge';
+import type { NpcQuestBadgeStatus } from './questEngine';
 import {
   capObjectTexturesResolution,
   collectMaterialTextures,
@@ -149,6 +151,7 @@ export class BlacksmithNpc {
   public readonly position = new THREE.Vector3();
   private readonly modelHolder = new THREE.Group();
   private readonly disposables: Array<{ dispose: () => void }> = [];
+  private readonly questBadge: NpcQuestBadge;
   private unsubReady: (() => void) | null = null;
   private npcMesh: THREE.Mesh | null = null;
   private elapsed = 0;
@@ -213,6 +216,7 @@ export class BlacksmithNpc {
     this.group.add(orbMesh);
     this.disposables.push(orbGeo, orbMat);
 
+    this.questBadge = new NpcQuestBadge(this.group, 3.0);
     scene.add(this.group);
 
     if (cachedNpcPart) {
@@ -238,16 +242,22 @@ export class BlacksmithNpc {
     }
   }
 
+  public setQuestBadgeStatus(status: NpcQuestBadgeStatus): void {
+    this.questBadge.setStatus(status);
+  }
+
   public update(dt: number): void {
     this.elapsed += dt;
     const breathe = 1 + Math.sin(this.elapsed * 2.1) * 0.008;
     this.modelHolder.scale.setScalar(breathe);
     this.modelHolder.rotation.y = Math.sin(this.elapsed * 0.9) * 0.055;
+    this.questBadge.updateBob(this.elapsed);
   }
 
   public dispose(): void {
     this.unsubReady?.();
     this.unsubReady = null;
+    this.questBadge.dispose();
     this.group.removeFromParent();
     for (const d of this.disposables) {
       d.dispose();

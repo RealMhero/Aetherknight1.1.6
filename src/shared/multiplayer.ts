@@ -188,8 +188,10 @@ export interface NetworkPlayerState {
   weaponUpgradeTier?: UpgradeVisualTier;
   armorButterflyTier?: UpgradeVisualTier;
   armorUpgradeLevel?: number;
+  armorPlus15Pieces?: { chest: boolean; arms: boolean; legs: boolean };
   isTransformed: boolean;
   isSliding: boolean;
+  isMining?: boolean;
   isDead: boolean;
   actionName?: string;
   actionSeq?: number;
@@ -309,6 +311,7 @@ export type ClientToServerMessage =
   | { type: 'trade_update_offer'; tradeSessionId: string; offer: TradeOfferDraft }
   | { type: 'trade_confirm'; tradeSessionId: string; version: number; confirm: boolean }
   | { type: 'trade_cancel'; tradeSessionId: string }
+  | { type: 'upgrade_announce'; itemName?: string; isWeapon?: boolean; level: number }
   | { type: 'ping'; t: number };
 
 export type ServerToClientMessage =

@@ -505,24 +505,24 @@ export function paintBannerNameplateCanvas(
   const bannerY = guildReserve + topOffset;
   const bannerW = w - 14;
 
-  // Draw Guild Name above the character nameplate in crisp dark green
+  // Draw Guild Name above the character nameplate in crisp high-contrast emerald
   if (guildText && guildReserve > 0) {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '800 22px "Noto Sans Thai", "Cinzel", sans-serif';
+    ctx.font = '800 24px "Noto Sans Thai", "Cinzel", sans-serif';
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
     const guildLabel = `[${guildText}]`;
     const guildY = guildReserve * 0.48;
     const guildMaxW = Math.max(48, w - 16);
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
-    ctx.shadowBlur = 0;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.6)';
+    ctx.shadowBlur = 2;
     ctx.shadowOffsetY = 1;
-    ctx.lineWidth = 4.5;
-    ctx.strokeStyle = 'rgba(236, 253, 245, 0.98)';
+    ctx.lineWidth = 5.5;
+    ctx.strokeStyle = 'rgba(2, 6, 23, 0.96)';
     ctx.strokeText(guildLabel, w * 0.5, guildY, guildMaxW);
-    ctx.fillStyle = '#14532d';
+    ctx.fillStyle = '#4ade80';
     ctx.fillText(guildLabel, w * 0.5, guildY, guildMaxW);
     ctx.restore();
   }

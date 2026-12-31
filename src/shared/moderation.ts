@@ -92,40 +92,89 @@ export function isSuperGmEmail(email?: string | null): boolean {
 }
 
 export type NameValidationResult =
-  | { ok: true; cleanName: string }
+  | { ok: true; cleanName: string; reason?: never }
   | { ok: false; reason: string };
+
+// Explicit disallowed symbol set & Unicode emoji detection for character names
+const FORBIDDEN_NAME_SYMBOLS_RE =
+  /[@#฿_&\-+()/*"':;!?,.`£€$|¢^√π°=÷×{}¶∆\\\]\[℅™®©%~<>]/;
+const EMOJI_NAME_RE = /(?:\p{Extended_Pictographic}|\p{Emoji_Presentation}|\uFE0F|\u200D)/u;
+
+export function hasForbiddenCharacterNameChars(rawName: string): 'space' | 'symbol' | 'emoji' | null {
+  if (/\s/.test(rawName)) return 'space';
+  if (EMOJI_NAME_RE.test(rawName)) return 'emoji';
+  if (FORBIDDEN_NAME_SYMBOLS_RE.test(rawName)) return 'symbol';
+  return null;
+}
 
 export function validateCharacterName(
   rawName: string,
-  options?: { minLength?: number; maxLength?: number; allowGm?: boolean },
+  options?: { minLength?: number; maxLength?: number; allowGm?: boolean; lang?: 'th' | 'en' },
 ): NameValidationResult {
   const minLength = options?.minLength ?? 2;
   const maxLength = options?.maxLength ?? 24;
   const allowGm = Boolean(options?.allowGm);
-  const cleanName = rawName.replace(/\s+/g, ' ').trim();
+  const isEn = options?.lang === 'en';
+  const raw = typeof rawName === 'string' ? rawName : '';
+
+  if (/\s/.test(raw)) {
+    return {
+      ok: false,
+      reason: isEn
+        ? 'Spaces are not allowed in character names.'
+        : 'ห้ามเว้นวรรคในการตั้งชื่อตัวละคร',
+    };
+  }
+
+  const cleanName = raw.trim();
 
   if (cleanName.length < minLength) {
     return {
       ok: false,
-      reason: `กรุณาตั้งชื่อตัวละครอย่างน้อย ${minLength} ตัวอักษร`,
+      reason: isEn
+        ? `Character name must be at least ${minLength} characters.`
+        : `กรุณาตั้งชื่อตัวละครอย่างน้อย ${minLength} ตัวอักษร`,
     };
   }
   if (cleanName.length > maxLength) {
     return {
       ok: false,
-      reason: `ชื่อตัวละครต้องไม่เกิน ${maxLength} ตัวอักษร`,
+      reason: isEn
+        ? `Character name cannot exceed ${maxLength} characters.`
+        : `ชื่อตัวละครต้องไม่เกิน ${maxLength} ตัวอักษร`,
+    };
+  }
+  const badChar = hasForbiddenCharacterNameChars(cleanName);
+  if (badChar === 'emoji') {
+    return {
+      ok: false,
+      reason: isEn
+        ? 'Emojis are not allowed in character names.'
+        : 'ห้ามใช้อีโมจิในการตั้งชื่อตัวละคร',
+    };
+  }
+  if (badChar === 'symbol') {
+    return {
+      ok: false,
+      reason: isEn
+        ? 'Special symbols are not allowed in character names.'
+        : 'ห้ามใช้อักขระพิเศษในการตั้งชื่อตัวละคร',
     };
   }
   if (!allowGm && containsForbiddenGmName(cleanName)) {
     return {
       ok: false,
-      reason: 'ห้ามตั้งชื่อที่มีคำว่า GM หรือแอบอ้างเป็นทีมงาน',
+      reason: isEn
+        ? 'Character names cannot contain GM or impersonate staff.'
+        : 'ห้ามตั้งชื่อที่มีคำว่า GM หรือแอบอ้างเป็นทีมงาน',
     };
   }
   if (containsProfanity(cleanName)) {
     return {
       ok: false,
-      reason: 'ห้ามใช้คำหยาบคายหรือคำไม่เหมาะสมในการตั้งชื่อตัวละคร',
+      reason: isEn
+        ? 'Inappropriate language is not allowed in character names.'
+        : 'ห้ามใช้คำหยาบคายหรือคำไม่เหมาะสมในการตั้งชื่อตัวละคร',
     };
   }
   return { ok: true, cleanName };

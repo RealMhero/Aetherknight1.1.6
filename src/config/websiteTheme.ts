@@ -42,13 +42,13 @@ export const WEBSITE_THEME = {
     assassin: ASSASSIN_CLASS_LOGO_URL,
   },
   colors: {
-    canvas: '#08060a',
-    surface: '#110d13',
-    crimsonPrimary: '#991b1b',
-    crimsonGlow: 'rgba(220, 38, 38, 0.55)',
-    goldHighlight: '#eab308',
-    goldBorder: 'rgba(217, 169, 86, 0.28)',
+    canvas: '#06111f',
+    surface: '#0d1d31',
+    crimsonPrimary: '#1d4f7a',
+    crimsonGlow: 'rgba(125, 211, 252, 0.42)',
+    goldHighlight: '#f2d38a',
+    goldBorder: 'rgba(212, 175, 95, 0.45)',
   },
   fallbackBackdropGradient:
-    'radial-gradient(ellipse at 55% 22%, rgba(153, 27, 27, 0.34) 0%, transparent 56%), radial-gradient(circle at 20% 30%, rgba(217, 119, 6, 0.2) 0%, transparent 48%), linear-gradient(180deg, #130b0f 0%, #09070c 58%, #060508 100%)',
+    'radial-gradient(ellipse at 26% 32%, rgba(212, 175, 95, 0.24) 0%, transparent 52%), radial-gradient(ellipse at 74% 30%, rgba(56, 189, 248, 0.28) 0%, transparent 54%), linear-gradient(180deg, #0b1c30 0%, #081526 56%, #06101d 100%)',
 } as const;

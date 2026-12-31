@@ -22,6 +22,7 @@ export default defineConfig(({command}) => {
       : 'dev';
 
   return {
+    cacheDir: '/tmp/vite-cache',
     define: {
       __APP_BUILD_ID__: JSON.stringify(buildId),
     },

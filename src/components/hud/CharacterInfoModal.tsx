@@ -136,6 +136,7 @@ const TIER_BADGE_TEXT: Record<ArmorSetTier, string> = {
   lv30: 'Lv.30+',
   lv40: 'Lv.40+',
   lv50: 'Lv.50+',
+  lv75: 'Lv.75+',
 };
 
 const LEVEL_MILESTONES: ReadonlyArray<{
@@ -143,12 +144,13 @@ const LEVEL_MILESTONES: ReadonlyArray<{
   title: string;
   detail: string;
 }> = [
-  { level: 1, title: 'เริ่มต้นเส้นทางอัศวิน', detail: 'ได้รับชุด Set Lv.1 ในกระเป๋า พร้อมดาบคู่และคันธนูเริ่มต้น' },
-  { level: 10, title: 'ปลดล็อกชุด Set Lv.10', detail: 'ชุดเหล็กกล้ารุ่งอรุณ +150 HP · ATK x1.15 · +15 DEF' },
-  { level: 20, title: 'ปลดล็อกชุด Set Lv.20', detail: 'ชุดองครักษ์ราชันย์ +280 HP · ATK x1.26 · +28 DEF' },
-  { level: 30, title: 'ปลดล็อกชุด Set Lv.30', detail: 'ชุดขุนพลปีกแสง +440 HP · ATK x1.38 · +42 DEF' },
-  { level: 40, title: 'ปลดล็อกชุด Set Lv.40', detail: 'ชุดมหาอัศวินสวรรค์ +660 HP · ATK x1.54 · +62 DEF' },
-  { level: 50, title: 'ปลดล็อกชุด Set Lv.50', detail: 'ชุดเทพเซราฟิมนิรันดร์ +950 HP · ATK x1.74 · +88 DEF' },
+  { level: 1, title: 'เริ่มต้นเส้นทางอัศวิน', detail: 'ได้รับชุด Set Lv.1 ในกระเป๋า พร้อมอาวุธประจำอาชีพเริ่มต้น' },
+  { level: 10, title: 'ปลดล็อกชุด Set Lv.10', detail: 'ชุดเหล็กกล้ารุ่งอรุณ +130 HP · ATK x1.15 · +14 DEF' },
+  { level: 20, title: 'ปลดล็อกชุด Set Lv.20', detail: 'ชุดองครักษ์ราชันย์ +240 HP · ATK x1.26 · +26 DEF' },
+  { level: 30, title: 'ปลดล็อกชุด Set Lv.30', detail: 'ชุดขุนพลปีกแสง +390 HP · ATK x1.38 · +40 DEF' },
+  { level: 40, title: 'ปลดล็อกชุด Set Lv.40', detail: 'ชุดมหาอัศวินสวรรค์ +580 HP · ATK x1.54 · +58 DEF' },
+  { level: 50, title: 'ปลดล็อกชุด Set Lv.50', detail: 'ชุดเทพเซราฟิมนิรันดร์ +840 HP · ATK x1.74 · +82 DEF' },
+  { level: 75, title: 'ปลดล็อกชุด Set Lv.75', detail: 'ชุดราชันย์จักรวาลนิรันดร์ +1,380 HP · ATK x1.92 · +132 DEF' },
   { level: 100, title: 'จุดสูงสุดแห่งอัศวิน (Lv.100 MAX)', detail: 'ปลดล็อกขีดจำกัดระดับสูงสุดของโลกเอเธอร์' },
 ];
 
@@ -162,6 +164,10 @@ export interface CharacterInfoModalProps {
   playerExp: number;
   playerExpToNext: number;
   playerAtk: number;
+  playerPhysicalAtk?: number;
+  playerMagicAtk?: number;
+  playerDamageType?: 'physical' | 'magic';
+  playerAttackSpeedMult?: number;
   playerDef: number;
   allocatedStats?: AllocatedStats;
   availableStatPoints?: number;
@@ -171,6 +177,7 @@ export interface CharacterInfoModalProps {
   armorEquipped: boolean;
   equippedSet: ArmorSetTier;
   equippedGear: EquippedGearMap;
+  armorPlus15Pieces?: { chest: boolean; arms: boolean; legs: boolean };
   isDivine: boolean;
   skillKit: SkillKitId;
   monstersSlain: number;
@@ -197,6 +204,10 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
     playerExp,
     playerExpToNext,
     playerAtk,
+    playerPhysicalAtk,
+    playerMagicAtk,
+    playerDamageType,
+    playerAttackSpeedMult,
     playerDef,
     allocatedStats = DEFAULT_ALLOCATED_STATS,
     availableStatPoints = 0,
@@ -206,6 +217,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
     armorEquipped,
     equippedSet,
     equippedGear,
+    armorPlus15Pieces,
     isDivine,
     skillKit,
     monstersSlain,
@@ -743,15 +755,23 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                       <span className="text-amber-200">
                         เอฟเฟคชุดเกราะ:{' '}
                         <strong>
-                          {armorSetUpgradeLevel >= 15
-                            ? '+15 ผิวเงาระยิบระยับ + ออร่าไอแสงตามสีชุด'
-                            : armorSetUpgradeLevel >= 7
-                              ? `+${armorSetUpgradeLevel} ผิวเงาเปล่งประกายระยิบระยับ`
-                              : armorSetUpgradeLevel >= 6
-                                ? '+6 ผิวเกราะเงางามตามโมเดล'
-                                : armorSetUpgradeLevel >= 1
-                                  ? `+${armorSetUpgradeLevel} ผิวเกราะด้านเรียบ`
-                                  : 'ใส่เกราะครบ 4 ชิ้น +1 ขึ้นไป'}
+                          {armorPlus15Pieces && (armorPlus15Pieces.chest || armorPlus15Pieces.arms || armorPlus15Pieces.legs)
+                            ? `ออร่าประจำอาชีพ +15 (${[
+                                armorPlus15Pieces.chest ? 'เสื้อ' : null,
+                                armorPlus15Pieces.arms ? 'แขน' : null,
+                                armorPlus15Pieces.legs ? 'ขา' : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')})`
+                            : armorSetUpgradeLevel >= 15
+                              ? '+15 ผิวเงาระยิบระยับ + ออร่าประจำอาชีพ (เสื้อ/แขน/ขา)'
+                              : armorSetUpgradeLevel >= 7
+                                ? `+${armorSetUpgradeLevel} ผิวเงาเปล่งประกายระยิบระยับ`
+                                : armorSetUpgradeLevel >= 6
+                                  ? '+6 ผิวเกราะเงางามตามโมเดล'
+                                  : armorSetUpgradeLevel >= 1
+                                    ? `+${armorSetUpgradeLevel} ผิวเกราะด้านเรียบ`
+                                    : 'ใส่เกราะครบ 4 ชิ้น +1 ขึ้นไป'}
                         </strong>
                       </span>
                     </div>
@@ -826,21 +846,21 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                           {
                             key: 'str' as StatKey,
                             label: 'STR (พละกำลัง)',
-                            effect: 'เพิ่ม ATK กายภาพ & พลังทำลาย',
+                            effect: 'เพิ่มพลังโจมตีกายภาพ (PATK) & พลังทำลาย',
                             color: 'text-rose-300',
                             effTotal: statBreakdown.current.effectiveStr,
                           },
                           {
                             key: 'agi' as StatKey,
                             label: 'AGI (ความคล่องตัว)',
-                            effect: 'เพิ่ม CRIT, แม่นยำ, หลบหลีก & ATK',
+                            effect: 'เพิ่ม CRIT, แม่นยำ, หลบหลีก & PATK',
                             color: 'text-emerald-300',
                             effTotal: statBreakdown.current.effectiveAgi,
                           },
                           {
                             key: 'int' as StatKey,
                             label: 'INT (สติปัญญา)',
-                            effect: 'เพิ่มพลังเวท, แรงสกิล & ความแรงคริ',
+                            effect: 'เพิ่มพลังเวท (MATK), แรงสกิล & ความแรงคริ',
                             color: 'text-purple-300',
                             effTotal: statBreakdown.current.effectiveInt,
                           },
@@ -992,17 +1012,54 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                       </div>
 
                       <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
-                        <span className="col-span-4 font-bold text-rose-200">พลังโจมตี (ATK)</span>
+                        <span className="col-span-4 font-bold text-rose-200">
+                          โจมตีกายภาพ (PATK)
+                          {(playerDamageType ?? statBreakdown.current.damageType) === 'physical' && (
+                            <span className="ml-1 text-[9px] text-amber-300">(หลัก)</span>
+                          )}
+                        </span>
                         <span className="col-span-3 text-right font-extrabold text-amber-100">
-                          {playerAtk.toLocaleString()}
+                          {(playerPhysicalAtk ?? statBreakdown.current.physicalAtk).toLocaleString()}
                         </span>
                         <span className="col-span-3 text-right text-[10px] text-rose-300/90">
-                          {statBreakdown.baseNormal.atk.toLocaleString()} + {statBreakdown.bonusAtk.toLocaleString()}
+                          {statBreakdown.baseNormal.physicalAtk.toLocaleString()} +{' '}
+                          {Math.max(0, statBreakdown.current.physicalAtk - statBreakdown.baseNormal.physicalAtk).toLocaleString()}
                         </span>
                         <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
                           {isMaxLevel
                             ? 'MAX'
-                            : `+${Math.max(0, statBreakdown.nextLv.atk - statBreakdown.current.atk)}`}
+                            : `+${Math.max(0, statBreakdown.nextLv.physicalAtk - statBreakdown.current.physicalAtk)}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-fuchsia-200">
+                          โจมตีเวท (MATK)
+                          {(playerDamageType ?? statBreakdown.current.damageType) === 'magic' && (
+                            <span className="ml-1 text-[9px] text-amber-300">(หลัก)</span>
+                          )}
+                        </span>
+                        <span className="col-span-3 text-right font-extrabold text-fuchsia-100">
+                          {(playerMagicAtk ?? statBreakdown.current.magicAtk).toLocaleString()}
+                        </span>
+                        <span className="col-span-3 text-right text-[10px] text-fuchsia-300/90">
+                          {statBreakdown.baseNormal.magicAtk.toLocaleString()} +{' '}
+                          {Math.max(0, statBreakdown.current.magicAtk - statBreakdown.baseNormal.magicAtk).toLocaleString()}
+                        </span>
+                        <span className="col-span-2 text-right text-[10px] font-bold text-sky-300">
+                          {isMaxLevel
+                            ? 'MAX'
+                            : `+${Math.max(0, statBreakdown.nextLv.magicAtk - statBreakdown.current.magicAtk)}`}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 items-center gap-1 border-b border-amber-500/10 py-1">
+                        <span className="col-span-4 font-bold text-cyan-200">ความเร็วโจมตี (SPD)</span>
+                        <span className="col-span-3 text-right font-extrabold text-cyan-200">
+                          {((playerAttackSpeedMult ?? statBreakdown.current.attackSpeedMult) * 100).toFixed(0)}%
+                        </span>
+                        <span className="col-span-5 text-right text-[10px] text-amber-100/75">
+                          x{(playerAttackSpeedMult ?? statBreakdown.current.attackSpeedMult).toFixed(2)} รอบการโจมตี
                         </span>
                       </div>
 
@@ -1076,7 +1133,7 @@ export const CharacterInfoModal: React.FC<CharacterInfoModalProps> = React.memo(
                             ? characterClass === 'assassin'
                               ? 'โบนัสเงาหมาป่าทมิฬทำงานอยู่'
                               : 'โบนัสเซราฟิมทำงานอยู่'
-                            : `กด R แปลงร่างเป็น x1.78 (${statBreakdown.divinePreview.atk} ATK)`}
+                            : `กด R แปลงร่างเป็น x1.78 (${statBreakdown.divinePreview.atk} ${statBreakdown.divinePreview.damageType === 'magic' ? 'MATK' : 'PATK'})`}
                         </span>
                       </div>
 

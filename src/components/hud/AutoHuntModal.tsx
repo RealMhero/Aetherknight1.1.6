@@ -17,13 +17,21 @@ import {
   getSkillById,
   getSkillsForClassAndForm,
 } from '../../game/skillConfig';
+import {
+  CASH_POTION_DEFS,
+  CASH_POTION_IDS,
+  type CashPotionId,
+} from '../../game/inventory';
+import type { AutoHuntSkillOrderMode } from '../../game/settings';
 import { SkillIconBadge } from './BagItemIcon';
 import { OrnateModalFrame } from './OrnateModalFrame';
 
 export interface AutoHuntConfigPatch {
   radius?: number;
+  skillOrderMode?: AutoHuntSkillOrderMode;
   skills?: string[];
   buffs?: string[];
+  autoPotions?: CashPotionId[];
   autoPickup?: boolean;
   autoHpPotion?: boolean;
   autoHpThreshold?: number;
@@ -37,8 +45,11 @@ export interface AutoHuntModalProps {
   learnedSkills: string[];
   enabled: boolean;
   radius: number; // 5..15m
+  skillOrderMode: AutoHuntSkillOrderMode;
   autoSkills: string[]; // 9 slots (3x3 combat skills)
   autoBuffs: string[]; // configured class buffs
+  autoPotions: CashPotionId[]; // configured auto-use buff/support potions
+  cashPotions: Record<CashPotionId, number>;
   autoPickup: boolean;
   autoHpPotion: boolean;
   autoHpThreshold: number;
@@ -66,8 +77,11 @@ export const AutoHuntModal: React.FC<AutoHuntModalProps> = React.memo(
     learnedSkills,
     enabled,
     radius,
+    skillOrderMode,
     autoSkills,
     autoBuffs,
+    autoPotions,
+    cashPotions,
     autoPickup,
     autoHpPotion,
     autoHpThreshold,
@@ -102,9 +116,10 @@ export const AutoHuntModal: React.FC<AutoHuntModalProps> = React.memo(
       return sk && !sk.isBuff && sk.form === 'normal' ? sid : '';
     });
 
-    const activeBuffCount = classBuffSkills.filter(
-      (sk) => autoBuffs.includes(sk.id) && learnedSkills.includes(sk.id),
-    ).length;
+    const activeBuffCount =
+      classBuffSkills.filter(
+        (sk) => autoBuffs.includes(sk.id) && learnedSkills.includes(sk.id),
+      ).length + autoPotions.length;
 
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
@@ -154,6 +169,17 @@ export const AutoHuntModal: React.FC<AutoHuntModalProps> = React.memo(
       const exists = autoBuffs.includes(buffId);
       const next = exists ? autoBuffs.filter((id) => id !== buffId) : [...autoBuffs, buffId];
       onChangeBuffs(next);
+    };
+
+    const handleToggleAutoPotion = (potionId: CashPotionId) => {
+      const exists = autoPotions.includes(potionId);
+      if (exists) {
+        onChangeConfig({ autoPotions: autoPotions.filter((id) => id !== potionId) });
+        return;
+      }
+      const targetGroup = CASH_POTION_DEFS[potionId].group;
+      const filtered = autoPotions.filter((id) => CASH_POTION_DEFS[id].group !== targetGroup);
+      onChangeConfig({ autoPotions: [...filtered, potionId] });
     };
 
     return (
@@ -402,9 +428,9 @@ export const AutoHuntModal: React.FC<AutoHuntModalProps> = React.memo(
                   }`}
                 >
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>หน้าบัพ</span>
+                  <span>หน้าบัพ / ยาบัพ</span>
                   <span className="rounded bg-black/50 px-1.5 py-0.5 text-[9px] font-black tabular-nums text-emerald-200">
-                    {activeBuffCount}/{classBuffSkills.length}
+                    {activeBuffCount}
                   </span>
                 </button>
               </div>
@@ -412,6 +438,35 @@ export const AutoHuntModal: React.FC<AutoHuntModalProps> = React.memo(
               {/* Page 1: Combat Skills (3x3 Normal Grid + Auto Transformed Info) */}
               {activeTab === 'skills' && (
                 <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/35 bg-stone-950/85 px-2.5 py-2">
+                    <span className="text-[10.5px] font-extrabold text-amber-200">
+                      โหมดการเรียงใช้สกิล
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onChangeConfig({ skillOrderMode: 'cooldown' })}
+                        className={`rounded-md border px-2.5 py-1 text-[10px] font-extrabold transition ${
+                          skillOrderMode !== 'sequence'
+                            ? 'border-amber-300 bg-amber-800/60 text-amber-50'
+                            : 'border-amber-500/30 bg-stone-900 text-amber-200/75 hover:border-amber-300/60'
+                        }`}
+                      >
+                        ใช้วนตามคูลดาวน์
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeConfig({ skillOrderMode: 'sequence' })}
+                        className={`rounded-md border px-2.5 py-1 text-[10px] font-extrabold transition ${
+                          skillOrderMode === 'sequence'
+                            ? 'border-sky-300 bg-sky-800/60 text-sky-50'
+                            : 'border-amber-500/30 bg-stone-900 text-amber-200/75 hover:border-amber-300/60'
+                        }`}
+                      >
+                        เรียงตามลำดับ
+                      </button>
+                    </div>
+                  </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-[auto_1fr]">
                     {/* Left: 3x3 Auto Combat Skill Grid */}
                     <div className="flex flex-col items-center gap-1.5 rounded-lg border border-amber-400/35 bg-stone-950/85 p-2.5">
@@ -649,6 +704,86 @@ export const AutoHuntModal: React.FC<AutoHuntModalProps> = React.memo(
 
                   <div className="rounded-md border border-emerald-400/25 bg-black/35 px-2.5 py-1.5 text-[9.5px] font-semibold text-emerald-100/85">
                     บัพที่เปิดไว้จะร่ายให้อัตโนมัติทั้งร่างปกติและร่างแปลง (บัพ Lv.5 ใช้ซ้ำได้เมื่อใกล้หมดกระพริบเตือน ≤10 วิ หรือหมดอายุแล้ว)
+                  </div>
+
+                  {/* Auto-Use Buff / Support Potions */}
+                  <div className="mt-2.5 space-y-2 border-t border-emerald-400/25 pt-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-sky-200">
+                        <FlaskConical className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+                        <span>ติดตั้งยาช่วยเหลือ / ยาบัพอัตโนมัติ</span>
+                      </span>
+                      <span className="text-[9.5px] font-semibold text-sky-200/80 tabular-nums">
+                        เลือกแล้ว {autoPotions.length} รายการ
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      {CASH_POTION_IDS.map((pid) => {
+                        const def = CASH_POTION_DEFS[pid];
+                        const owned = cashPotions?.[pid] ?? 0;
+                        const enabledPotion = autoPotions.includes(pid);
+                        return (
+                          <div
+                            key={pid}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-2 py-1.5 transition ${
+                              enabledPotion
+                                ? owned > 0
+                                  ? 'border-sky-300/80 bg-sky-950/40'
+                                  : 'border-amber-400/60 bg-amber-950/30'
+                                : 'border-amber-400/25 bg-black/40'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-md border border-amber-400/40 bg-stone-950 p-0.5">
+                                <img
+                                  src={def.icon}
+                                  alt={def.nameTh}
+                                  className="h-full w-full object-contain"
+                                />
+                                <span
+                                  className={`font-display absolute bottom-0 right-0 rounded-tl px-1 text-[7.5px] font-black tabular-nums ${
+                                    owned > 0
+                                      ? 'bg-emerald-950/95 text-emerald-200'
+                                      : 'bg-rose-950/95 text-rose-200'
+                                  }`}
+                                >
+                                  {owned}
+                                </span>
+                              </div>
+                              <div className="min-w-0">
+                                <div className="truncate text-[10px] font-extrabold text-amber-100">
+                                  {def.shortNameTh} · {def.durationLabelTh}
+                                </div>
+                                <div className="truncate text-[8.5px] text-amber-100/70">
+                                  {def.effectTh}
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={enabledPotion}
+                              onClick={() => handleToggleAutoPotion(pid)}
+                              className={`shrink-0 rounded border px-2 py-1 text-[9.5px] font-extrabold transition ${
+                                enabledPotion
+                                  ? owned > 0
+                                    ? 'border-sky-300/85 bg-sky-800/80 text-sky-50'
+                                    : 'border-amber-300/80 bg-amber-900/75 text-amber-100'
+                                  : 'border-stone-600/80 bg-stone-900 text-stone-300 hover:border-sky-400/60'
+                              }`}
+                            >
+                              {enabledPotion ? 'เปิด' : 'ปิด'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="rounded-md border border-sky-400/25 bg-black/35 px-2.5 py-1.5 text-[9px] font-semibold text-sky-100/85">
+                      เมื่อเปิดโหมดออโต้ ระบบจะกดใช้ยาบัพที่เลือกให้อัตโนมัติทันทีที่มีในกระเป๋าและบัพหมดอายุ (ยากลุ่มเดียวกันจะเลือกได้ 1 ระดับ)
+                    </div>
                   </div>
                 </div>
               )}

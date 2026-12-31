@@ -58,7 +58,7 @@ service cloud.firestore {
     }
 
     function isValidArmorTier(tier) {
-      return tier is string && tier in ['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50'];
+      return tier is string && tier in ['lv1', 'lv10', 'lv20', 'lv30', 'lv40', 'lv50', 'lv75'];
     }
 
     function isValidAllocatedStats(stats) {
@@ -155,12 +155,59 @@ service cloud.firestore {
     }
 
     function isValidCashPotions(m) {
-      return m is map && m.keys().hasOnly([
+      return m is map && m.size() <= 9 && m.keys().toSet().hasOnly([
         'cash_exp_x2_1h', 'cash_exp_x5_10m', 'cash_guild_exp_x2_1h',
         'cash_speed_10_10m', 'cash_atk_spd_10_10m',
         'cash_atk_def_lv1_10m', 'cash_atk_def_lv2_10m', 'cash_atk_def_lv3_10m',
         'cash_crit_x2_10m'
       ]);
+    }
+
+    function isValidUtilityScrolls(m) {
+      return m is map && m.size() <= 7 && m.keys().toSet().hasOnly([
+        'option_reset_scroll', 'stat_reset_scroll', 'location_save_scroll',
+        'location_warp_scroll', 'upgrade_protect_scroll', 'upgrade_chance_scroll',
+        'option_seal_scroll'
+      ]);
+    }
+
+    function isValidRedeemCode(codeId) {
+      return codeId in ['ATK2027', 'ATKLOVE2027', 'GB2026', 'CASHFREETEST'];
+    }
+
+    function isBeforeRedeemCodeExpiry() {
+      return request.time < timestamp.date(2027, 1, 14) + duration.time(17, 0, 0, 0);
+    }
+
+    function isValidEpochMs(v) {
+      return v is number && v >= 0 && v <= 4102444800000;
+    }
+
+    function isValidActiveBuffs(buffs) {
+      return buffs is map &&
+        buffs.size() <= 5 &&
+        buffs.keys().toSet().hasOnly(['lv5', 'lv45', 'lv45CooldownSec', 'lv45CooldownUntilMs', 'cashPotions']) &&
+        (!('lv5' in buffs) || (
+          buffs.lv5 is map &&
+          buffs.lv5.size() >= 3 && buffs.lv5.size() <= 4 &&
+          'skillId' in buffs.lv5 && 'remainingSec' in buffs.lv5 && 'maxDurationSec' in buffs.lv5 &&
+          buffs.lv5.skillId is string && buffs.lv5.skillId.size() >= 1 && buffs.lv5.skillId.size() <= 48 &&
+          buffs.lv5.remainingSec is number && buffs.lv5.remainingSec > 0 && buffs.lv5.remainingSec <= 600 &&
+          buffs.lv5.maxDurationSec is number && buffs.lv5.maxDurationSec >= 1 && buffs.lv5.maxDurationSec <= 600 &&
+          (buffs.lv5.size() == 3 || ('expiresAtMs' in buffs.lv5 && isValidEpochMs(buffs.lv5.expiresAtMs)))
+        )) &&
+        (!('lv45' in buffs) || (
+          buffs.lv45 is map &&
+          buffs.lv45.size() >= 3 && buffs.lv45.size() <= 4 &&
+          'skillId' in buffs.lv45 && 'remainingSec' in buffs.lv45 && 'maxDurationSec' in buffs.lv45 &&
+          buffs.lv45.skillId is string && buffs.lv45.skillId.size() >= 1 && buffs.lv45.skillId.size() <= 48 &&
+          buffs.lv45.remainingSec is number && buffs.lv45.remainingSec > 0 && buffs.lv45.remainingSec <= 120 &&
+          buffs.lv45.maxDurationSec is number && buffs.lv45.maxDurationSec >= 1 && buffs.lv45.maxDurationSec <= 120 &&
+          (buffs.lv45.size() == 3 || ('expiresAtMs' in buffs.lv45 && isValidEpochMs(buffs.lv45.expiresAtMs)))
+        )) &&
+        (!('lv45CooldownSec' in buffs) || (buffs.lv45CooldownSec is number && buffs.lv45CooldownSec >= 0 && buffs.lv45CooldownSec <= 180)) &&
+        (!('lv45CooldownUntilMs' in buffs) || isValidEpochMs(buffs.lv45CooldownUntilMs)) &&
+        (!('cashPotions' in buffs) || isValidCashPotions(buffs.cashPotions));
     }
 
     function isValidCharacterSlot(data, userId, slotId) {
@@ -173,20 +220,21 @@ service cloud.firestore {
         data.keys().hasOnly([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
           'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
-          'gold', 'cash', 'cashPotions', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
+          'gold', 'cash', 'cashPotions', 'utilityScrolls', 'savedLocations', 'sealedOptionScrolls',
+          'hpPotions', 'expPotions', 'divineElixirs',
+          'warpScrolls', 'transformScrolls', 'dungeonTickets',
           'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
           'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
           'miningGloves', 'miningGloveDurability',
           'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
-          'pieceCounts', 'gearUpgradeLevels', 'gearSpecialOptions', 'gearItems', 'equippedGearIds', 'allocatedStats',
-          'equippedSet', 'equippedGear',
-          'armorEquipped', 'weaponMode', 'isTransformed', 'transformRemainingSec', 'transformCooldownSec',
+          'pieceCounts', 'gearUpgradeLevels', 'gearSpecialOptions', 'gearItems', 'equippedGearIds',
+          'allocatedStats', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+          'isTransformed', 'transformRemainingSec', 'transformCooldownSec', 'activeBuffs',
           'transformUnlocked', 'transformQuestStatus', 'transformQuestKills',
           'claimedLevelRewards', 'learnedSkills', 'preferences',
           'guildId', 'guildName', 'guildRole',
           'lastMapId', 'lastPosX', 'lastPosY', 'lastPosZ', 'lastYaw', 'playerHp',
-          'saveRevision', 'lastTradeId',
-          'createdAt', 'updatedAt'
+          'saveRevision', 'lastTradeId', 'createdAt', 'updatedAt'
         ]) &&
         data.userId == userId &&
         data.userId == request.auth.uid &&
@@ -196,10 +244,13 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
         data.characterNameLocked is bool &&
         data.level is number && data.level >= 1 && data.level <= 100 &&
-        data.exp is number && data.exp >= 0 && data.exp <= 10000000 &&
+        data.exp is number && data.exp >= 0 && data.exp <= 211932112 &&
         data.gold is number && data.gold >= 0 && data.gold <= 1000000000 &&
         (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
         (!('cashPotions' in data) || isValidCashPotions(data.cashPotions)) &&
+        (!('utilityScrolls' in data) || isValidUtilityScrolls(data.utilityScrolls)) &&
+        (!('savedLocations' in data) || (data.savedLocations is list && data.savedLocations.size() <= 10)) &&
+        (!('sealedOptionScrolls' in data) || (data.sealedOptionScrolls is list && data.sealedOptionScrolls.size() <= 60)) &&
         (!('dungeonTickets' in data) || (data.dungeonTickets is number && data.dungeonTickets >= 0 && data.dungeonTickets <= 999)) &&
         data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000 &&
         isValidArmorTier(data.equippedSet) &&
@@ -212,6 +263,7 @@ service cloud.firestore {
         (!('guildName' in data) || (data.guildName is string && data.guildName.size() <= 48)) &&
         (!('guildRole' in data) || (data.guildRole is string && data.guildRole in ['none', 'leader', 'vice_leader', 'member'])) &&
         (!('transformUnlocked' in data) || data.transformUnlocked is bool) &&
+        (!('activeBuffs' in data) || isValidActiveBuffs(data.activeBuffs)) &&
         (!('transformQuestStatus' in data) || (data.transformQuestStatus is string && data.transformQuestStatus.size() <= 16 && data.transformQuestStatus in ['not_started', 'active', 'completed'])) &&
         (!('transformQuestKills' in data) || (data.transformQuestKills is number && data.transformQuestKills >= 0 && data.transformQuestKills <= 50)) &&
         (!('saveRevision' in data) || (data.saveRevision is number && data.saveRevision >= 0 && data.saveRevision <= 1000000000)) &&
@@ -231,19 +283,75 @@ service cloud.firestore {
     }
 
     function isValidCharacterSlotUpdate(data, prev, userId, slotId) {
-      return isValidCharacterSlot(data, userId, slotId) &&
-        (!('userId' in prev) || data.userId == prev.userId) &&
-        (!('slotId' in prev) || data.slotId == prev.slotId) &&
-        (!('characterClass' in prev) || data.characterClass == prev.characterClass) &&
-        (!('createdAt' in data) || data.createdAt is timestamp) &&
-        (!('createdAt' in prev) || !(prev.createdAt is timestamp) || data.createdAt == prev.createdAt) &&
-        !data.diff(prev).removedKeys().hasAny([
+      let d = data.diff(prev);
+      let changed = d.affectedKeys();
+      let removed = d.removedKeys();
+      return changed.hasOnly([
+          'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
+          'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
+          'gold', 'cash', 'cashPotions', 'utilityScrolls', 'savedLocations', 'sealedOptionScrolls',
+          'hpPotions', 'expPotions', 'divineElixirs',
+          'warpScrolls', 'transformScrolls', 'dungeonTickets',
+          'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
+          'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
+          'miningGloves', 'miningGloveDurability',
+          'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
+          'pieceCounts', 'gearUpgradeLevels', 'gearSpecialOptions', 'gearItems', 'equippedGearIds',
+          'allocatedStats', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+          'isTransformed', 'transformRemainingSec', 'transformCooldownSec', 'activeBuffs',
+          'transformUnlocked', 'transformQuestStatus', 'transformQuestKills',
+          'claimedLevelRewards', 'learnedSkills', 'preferences',
+          'guildId', 'guildName', 'guildRole',
+          'lastMapId', 'lastPosX', 'lastPosY', 'lastPosZ', 'lastYaw', 'playerHp',
+          'saveRevision', 'lastTradeId', 'createdAt', 'updatedAt'
+        ]) &&
+        !removed.hasAny([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
           'level', 'exp', 'gold', 'equippedSet', 'equippedGear',
           'armorEquipped', 'weaponMode', 'learnedSkills',
           'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp',
           'saveRevision', 'createdAt', 'updatedAt'
-        ]);
+        ]) &&
+        (!('userId' in changed) || (data.userId == userId && data.userId == request.auth.uid && (!('userId' in prev) || data.userId == prev.userId))) &&
+        (!('slotId' in changed) || (data.slotId == slotId && isValidSlotId(data.slotId) && (!('slotId' in prev) || data.slotId == prev.slotId))) &&
+        (!('characterClass' in changed) || (data.characterClass is string && data.characterClass in ['knight', 'elf', 'mage', 'assassin'] && (!('characterClass' in prev) || data.characterClass == prev.characterClass))) &&
+        (!('createdAt' in changed) || ((!('createdAt' in prev) || !(prev.createdAt is timestamp)) && data.createdAt == request.time)) &&
+        (!('displayName' in changed) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
+        (!('characterNameLocked' in changed) || data.characterNameLocked is bool) &&
+        (!('level' in changed) || (data.level is number && data.level >= 1 && data.level <= 100)) &&
+        (!('exp' in changed) || (data.exp is number && data.exp >= 0 && data.exp <= 211932112)) &&
+        (!('gold' in changed) || (data.gold is number && data.gold >= 0 && data.gold <= 1000000000)) &&
+        (!('cash' in changed) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
+        (!('cashPotions' in changed) || isValidCashPotions(data.cashPotions)) &&
+        (!('utilityScrolls' in changed) || isValidUtilityScrolls(data.utilityScrolls)) &&
+        (!('savedLocations' in changed) || (data.savedLocations is list && data.savedLocations.size() <= 10)) &&
+        (!('sealedOptionScrolls' in changed) || (data.sealedOptionScrolls is list && data.sealedOptionScrolls.size() <= 60)) &&
+        (!('dungeonTickets' in changed) || (data.dungeonTickets is number && data.dungeonTickets >= 0 && data.dungeonTickets <= 999)) &&
+        (!('playerHp' in changed) || (data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000)) &&
+        (!('equippedSet' in changed) || isValidArmorTier(data.equippedSet)) &&
+        (!('equippedGear' in changed) || data.equippedGear is map) &&
+        (!('allocatedStats' in changed) || isValidAllocatedStats(data.allocatedStats)) &&
+        (!('gearSpecialOptions' in changed) || isValidGearSpecialOptions(data.gearSpecialOptions)) &&
+        (!('gearItems' in changed) || (data.gearItems is list && data.gearItems.size() <= 220)) &&
+        (!('equippedGearIds' in changed) || data.equippedGearIds is map) &&
+        (!('guildId' in changed) || (data.guildId is string && data.guildId.size() <= 128)) &&
+        (!('guildName' in changed) || (data.guildName is string && data.guildName.size() <= 48)) &&
+        (!('guildRole' in changed) || (data.guildRole is string && data.guildRole in ['none', 'leader', 'vice_leader', 'member'])) &&
+        (!('transformUnlocked' in changed) || data.transformUnlocked is bool) &&
+        (!('activeBuffs' in changed) || isValidActiveBuffs(data.activeBuffs)) &&
+        (!('transformQuestStatus' in changed) || (data.transformQuestStatus is string && data.transformQuestStatus.size() <= 16 && data.transformQuestStatus in ['not_started', 'active', 'completed'])) &&
+        (!('transformQuestKills' in changed) || (data.transformQuestKills is number && data.transformQuestKills >= 0 && data.transformQuestKills <= 50)) &&
+        (!('saveRevision' in changed) || (data.saveRevision is number && data.saveRevision >= 0 && data.saveRevision <= 1000000000)) &&
+        (!('lastTradeId' in changed) || (data.lastTradeId is string && data.lastTradeId.size() <= 64)) &&
+        (!('armorEquipped' in changed) || data.armorEquipped is bool) &&
+        (!('weaponMode' in changed) || (data.weaponMode is string && data.weaponMode in ['sword', 'bow', 'orb', 'dagger'])) &&
+        (!('learnedSkills' in changed) || (data.learnedSkills is list && data.learnedSkills.size() >= 1 && data.learnedSkills.size() <= 64 && data.learnedSkills[0] is string && data.learnedSkills[0].size() >= 1 && data.learnedSkills[0].size() <= 48)) &&
+        (!('lastMapId' in changed) || isValidMapId(data.lastMapId)) &&
+        (!('lastPosX' in changed) || data.lastPosX is number) &&
+        (!('lastPosY' in changed) || data.lastPosY is number) &&
+        (!('lastPosZ' in changed) || data.lastPosZ is number) &&
+        (!('lastYaw' in changed) || data.lastYaw is number) &&
+        data.updatedAt == request.time;
     }
 
     function isValidLegacyPlayerSave(data, userId) {
@@ -254,20 +362,21 @@ service cloud.firestore {
         data.keys().hasOnly([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
           'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
-          'gold', 'cash', 'cashPotions', 'hpPotions', 'expPotions', 'divineElixirs', 'warpScrolls', 'transformScrolls', 'dungeonTickets',
+          'gold', 'cash', 'cashPotions', 'utilityScrolls', 'savedLocations', 'sealedOptionScrolls',
+          'hpPotions', 'expPotions', 'divineElixirs',
+          'warpScrolls', 'transformScrolls', 'dungeonTickets',
           'manaShards', 'ancientKeys', 'magicScrolls', 'beastTrophies', 'bossCores',
           'crystalSeals', 'upgradeStonesNormal', 'upgradeStonesHigh', 'upgradeStonesSuper',
           'miningGloves', 'miningGloveDurability',
           'setCounts', 'starterSets', 'kings1Sets', 'kings2Sets',
-          'pieceCounts', 'gearUpgradeLevels', 'gearSpecialOptions', 'gearItems', 'equippedGearIds', 'allocatedStats',
-          'equippedSet', 'equippedGear',
-          'armorEquipped', 'weaponMode', 'isTransformed', 'transformRemainingSec', 'transformCooldownSec',
+          'pieceCounts', 'gearUpgradeLevels', 'gearSpecialOptions', 'gearItems', 'equippedGearIds',
+          'allocatedStats', 'equippedSet', 'equippedGear', 'armorEquipped', 'weaponMode',
+          'isTransformed', 'transformRemainingSec', 'transformCooldownSec', 'activeBuffs',
           'transformUnlocked', 'transformQuestStatus', 'transformQuestKills',
           'claimedLevelRewards', 'learnedSkills', 'preferences',
           'guildId', 'guildName', 'guildRole',
           'lastMapId', 'lastPosX', 'lastPosY', 'lastPosZ', 'lastYaw', 'playerHp',
-          'saveRevision', 'lastTradeId',
-          'updatedAt'
+          'saveRevision', 'lastTradeId', 'createdAt', 'updatedAt'
         ]) &&
         data.userId == userId &&
         data.userId == request.auth.uid &&
@@ -283,6 +392,7 @@ service cloud.firestore {
         (!('gearItems' in data) || (data.gearItems is list && data.gearItems.size() <= 220)) &&
         (!('equippedGearIds' in data) || data.equippedGearIds is map) &&
         (!('transformUnlocked' in data) || data.transformUnlocked is bool) &&
+        (!('activeBuffs' in data) || isValidActiveBuffs(data.activeBuffs)) &&
         (!('transformQuestStatus' in data) || (data.transformQuestStatus is string && data.transformQuestStatus.size() <= 16 && data.transformQuestStatus in ['not_started', 'active', 'completed'])) &&
         (!('transformQuestKills' in data) || (data.transformQuestKills is number && data.transformQuestKills >= 0 && data.transformQuestKills <= 50)) &&
         isValidMapId(data.lastMapId) &&
@@ -379,14 +489,15 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) &&
           isValidId(rewardId) &&
-          rewardId in ['ATKTEST01', 'ATKTEST02'] &&
+          isValidRedeemCode(rewardId) &&
+          isBeforeRedeemCodeExpiry() &&
           incoming().keys().hasAll([
             'rewardId', 'userId', 'codeId', 'targetSlotId', 'titleTh', 'rewardSummaryTh',
             'gold', 'cash', 'gearTier', 'gearUpgradeLevel', 'gearDurationDays', 'claimed', 'createdAt'
           ]) &&
           incoming().keys().hasOnly([
             'rewardId', 'userId', 'codeId', 'targetSlotId', 'titleTh', 'rewardSummaryTh',
-            'gold', 'cash', 'gearTier', 'gearUpgradeLevel', 'gearDurationDays', 'claimed', 'createdAt'
+            'gold', 'cash', 'cashPotions', 'utilityScrolls', 'gearTier', 'gearUpgradeLevel', 'gearDurationDays', 'claimed', 'createdAt'
           ]) &&
           incoming().rewardId == rewardId &&
           incoming().userId == userId &&
@@ -395,18 +506,57 @@ service cloud.firestore {
           incoming().titleTh is string && incoming().titleTh.size() >= 1 && incoming().titleTh.size() <= 120 &&
           incoming().rewardSummaryTh is string && incoming().rewardSummaryTh.size() >= 1 && incoming().rewardSummaryTh.size() <= 300 &&
           (
-            (rewardId == 'ATKTEST01' &&
-              incoming().gold == 100000 &&
-              incoming().cash == 5000 &&
+            (rewardId == 'ATK2027' &&
+              !('utilityScrolls' in incoming()) &&
+              incoming().gold == 0 &&
+              incoming().cash == 0 &&
+              'cashPotions' in incoming() &&
+              incoming().cashPotions is map &&
+              incoming().cashPotions.keys().hasAll([
+                'cash_atk_def_lv1_10m', 'cash_atk_def_lv2_10m', 'cash_atk_def_lv3_10m'
+              ]) &&
+              incoming().cashPotions.keys().hasOnly([
+                'cash_atk_def_lv1_10m', 'cash_atk_def_lv2_10m', 'cash_atk_def_lv3_10m'
+              ]) &&
+              incoming().cashPotions.cash_atk_def_lv1_10m == 5 &&
+              incoming().cashPotions.cash_atk_def_lv2_10m == 5 &&
+              incoming().cashPotions.cash_atk_def_lv3_10m == 5 &&
               incoming().gearTier == '' &&
               incoming().gearUpgradeLevel == 0 &&
               incoming().gearDurationDays == 0) ||
-            (rewardId == 'ATKTEST02' &&
+            (rewardId == 'GB2026' &&
+              !('utilityScrolls' in incoming()) &&
               incoming().gold == 0 &&
               incoming().cash == 0 &&
-              incoming().gearTier == 'lv10' &&
-              incoming().gearUpgradeLevel == 15 &&
-              incoming().gearDurationDays == 3)
+              'cashPotions' in incoming() &&
+              incoming().cashPotions is map &&
+              incoming().cashPotions.keys().hasAll(['cash_exp_x2_1h']) &&
+              incoming().cashPotions.keys().hasOnly(['cash_exp_x2_1h']) &&
+              incoming().cashPotions.cash_exp_x2_1h == 5 &&
+              incoming().gearTier == '' &&
+              incoming().gearUpgradeLevel == 0 &&
+              incoming().gearDurationDays == 0) ||
+            (rewardId == 'ATKLOVE2027' &&
+              !('cashPotions' in incoming()) &&
+              incoming().gold == 0 &&
+              incoming().cash == 0 &&
+              'utilityScrolls' in incoming() &&
+              incoming().utilityScrolls is map &&
+              incoming().utilityScrolls.keys().hasAll(['stat_reset_scroll', 'upgrade_chance_scroll']) &&
+              incoming().utilityScrolls.keys().hasOnly(['stat_reset_scroll', 'upgrade_chance_scroll']) &&
+              incoming().utilityScrolls.stat_reset_scroll == 1 &&
+              incoming().utilityScrolls.upgrade_chance_scroll == 30 &&
+              incoming().gearTier == '' &&
+              incoming().gearUpgradeLevel == 0 &&
+              incoming().gearDurationDays == 0) ||
+            (rewardId == 'CASHFREETEST' &&
+              !('cashPotions' in incoming()) &&
+              !('utilityScrolls' in incoming()) &&
+              incoming().gold == 200000 &&
+              incoming().cash == 3000 &&
+              incoming().gearTier == '' &&
+              incoming().gearUpgradeLevel == 0 &&
+              incoming().gearDurationDays == 0)
           ) &&
           incoming().claimed == false &&
           incoming().createdAt == request.time &&
@@ -532,11 +682,19 @@ service cloud.firestore {
           (
             isSignedIn() &&
             existsAfter(/databases/$(database)/documents/guilds/$(guildId)) &&
-            request.auth.uid in getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.memberUids &&
+            (
+              request.auth.uid in getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.memberUids ||
+              (
+                exists(/databases/$(database)/documents/guilds/$(guildId)) &&
+                request.auth.uid in get(/databases/$(database)/documents/guilds/$(guildId)).data.memberUids
+              )
+            ) &&
             incoming().name == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.name &&
             incoming().leaderName == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.leaderName &&
             incoming().level == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.level &&
-            incoming().totalPoints == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.totalPoints
+            incoming().points == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.points &&
+            incoming().totalPoints == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.totalPoints &&
+            incoming().memberCount == getAfter(/databases/$(database)/documents/guilds/$(guildId)).data.members.size()
           )
         );
       allow delete: if isValidId(guildId) &&
@@ -782,16 +940,17 @@ service cloud.firestore {
         incoming().keys().hasAll(['codeId', 'redeemedCount', 'maxUses', 'active', 'updatedAt']) &&
         incoming().keys().hasOnly(['codeId', 'redeemedCount', 'maxUses', 'active', 'updatedAt']) &&
         incoming().codeId == codeId &&
-        incoming().maxUses is number && incoming().maxUses >= 1 && incoming().maxUses <= 300 &&
+        incoming().maxUses is number && incoming().maxUses >= 1 && incoming().maxUses <= 1000000 &&
         incoming().active is bool &&
         incoming().updatedAt == request.time &&
         (
           (isVerifiedAdmin() && incoming().redeemedCount is number && incoming().redeemedCount >= 0 && incoming().redeemedCount <= incoming().maxUses) ||
           (
             isSignedIn() &&
-            codeId in ['ATKTEST01', 'ATKTEST02'] &&
+            isValidRedeemCode(codeId) &&
+            isBeforeRedeemCodeExpiry() &&
             incoming().active == true &&
-            incoming().maxUses == 300 &&
+            incoming().maxUses == 1000000 &&
             incoming().redeemedCount == 1 &&
             existsAfter(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
           )
@@ -804,11 +963,12 @@ service cloud.firestore {
           isVerifiedAdmin() ||
           (
             isSignedIn() &&
-            codeId in ['ATKTEST01', 'ATKTEST02'] &&
+            isValidRedeemCode(codeId) &&
+            isBeforeRedeemCodeExpiry() &&
             existing().active == true &&
             incoming().active == existing().active &&
-            incoming().maxUses == existing().maxUses &&
-            existing().redeemedCount < existing().maxUses &&
+            (incoming().maxUses == existing().maxUses || incoming().maxUses == 1000000) &&
+            existing().redeemedCount < incoming().maxUses &&
             incoming().redeemedCount == existing().redeemedCount + 1 &&
             !exists(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid)) &&
             existsAfter(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
@@ -821,7 +981,8 @@ service cloud.firestore {
         allow list: if isVerifiedAdmin();
         allow create: if isOwner(userId) &&
           isValidId(codeId) &&
-          codeId in ['ATKTEST01', 'ATKTEST02'] &&
+          isValidRedeemCode(codeId) &&
+          isBeforeRedeemCodeExpiry() &&
           incoming().keys().hasAll(['userId', 'codeId', 'slotId', 'characterName', 'redeemedAt']) &&
           incoming().keys().hasOnly(['userId', 'codeId', 'slotId', 'characterName', 'redeemedAt']) &&
           incoming().userId == userId &&

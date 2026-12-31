@@ -1,5 +1,35 @@
 import * as THREE from 'three';
-import type { BodyElectricSlot, CircleLightningSlot, LightningRibbonSlot } from './types';
+import type {
+  BodyElectricSlot,
+  BowCurveLightningSlot,
+  CircleLightningSlot,
+  LightningRibbonSlot,
+} from './types';
+
+const _bowPtA = new THREE.Vector3();
+const _bowPtB = new THREE.Vector3();
+const _bowTan = new THREE.Vector3();
+const _bowNorm = new THREE.Vector3();
+const _bowBinorm = new THREE.Vector3();
+const _bowFallbackAxis = new THREE.Vector3(1, 0, 0);
+const _bowAltAxis = new THREE.Vector3(0, 0, 1);
+
+export function sampleBowSpinePolyline(
+  points: readonly THREE.Vector3[],
+  u: number,
+  out: THREE.Vector3,
+): THREE.Vector3 {
+  const n = points.length;
+  if (n === 0) return out.set(0, 0, 0);
+  if (n === 1) return out.copy(points[0]);
+  const clamped = THREE.MathUtils.clamp(u, 0, 1);
+  const f = clamped * (n - 1);
+  const idx = Math.min(n - 2, Math.floor(f));
+  const frac = f - idx;
+  // Smooth Hermite blend inside segment for silky-smooth curvature
+  const s = frac * frac * (3 - 2 * frac);
+  return out.lerpVectors(points[idx], points[idx + 1], s);
+}
 
 export function buildCrescentRibbonGeo(
   innerR: number,
@@ -55,9 +85,9 @@ export function createSlashShaderMaterial(): THREE.ShaderMaterial {
       uProgress: { value: 0 },
       uOpacity: { value: 0 },
       uTime: { value: 0 },
-      uTrailSpan: { value: 0.56 },
-      uCoreColor: { value: new THREE.Color(0.82, 1.05, 1.32) },
-      uEdgeColor: { value: new THREE.Color(0.14, 0.38, 0.78) },
+      uTrailSpan: { value: 0.62 },
+      uCoreColor: { value: new THREE.Color(1.08, 0.88, 0.42) },
+      uEdgeColor: { value: new THREE.Color(0.18, 0.62, 1.02) },
     },
     transparent: true,
     depthWrite: false,
@@ -82,32 +112,46 @@ export function createSlashShaderMaterial(): THREE.ShaderMaterial {
       void main() {
         if (uOpacity <= 0.002) discard;
 
-        float head = mix(-0.10, 1.34, uProgress);
+        float head = mix(-0.12, 1.38, uProgress);
         float behind = head - vUv.x;
-        float leadMask = smoothstep(-0.035, 0.075, behind);
-        float tailMask = 1.0 - smoothstep(0.04, uTrailSpan, behind);
+        float leadMask = smoothstep(-0.04, 0.065, behind);
+        float tailMask = 1.0 - smoothstep(0.03, uTrailSpan, behind);
         float sweepMask = leadMask * tailMask;
 
-        float endFade = pow(max(clamp(sin(vUv.x * 3.14159265), 0.0, 1.0), 1e-4), 0.42);
+        // Soft feathered arc ends so ribbon never clips sharply
+        float endFade = pow(max(clamp(sin(vUv.x * 3.14159265), 0.0, 1.0), 1e-4), 0.55);
 
-        float outerFeather = smoothstep(1.0, 0.76, vUv.y);
-        float innerFeather = smoothstep(0.0, 0.68, vUv.y);
-        float radialProfile = pow(max(clamp(outerFeather * innerFeather * 2.1, 0.0, 1.0), 1e-4), 1.55);
-        float razorDist = (vUv.y - 0.82) * 7.2;
+        // Multi-strand silk wind ribbons instead of one flat uniform band
+        float strandA = sin(vUv.y * 28.0 - vUv.x * 9.0 + uTime * 20.0) * 0.5 + 0.5;
+        float strandB = sin(vUv.y * 44.0 + vUv.x * 13.0 - uTime * 28.0) * 0.5 + 0.5;
+        float strandC = sin(vUv.y * 16.0 - vUv.x * 18.0 + uTime * 14.0) * 0.5 + 0.5;
+        float silk = mix(0.42, 1.18, strandA * 0.48 + strandB * 0.32 + strandC * 0.20);
+
+        float outerFeather = smoothstep(1.0, 0.72, vUv.y);
+        float innerFeather = smoothstep(0.0, 0.52, vUv.y);
+        float radialProfile = pow(max(clamp(outerFeather * innerFeather * 2.15, 0.0, 1.0), 1e-4), 1.38);
+
+        // Dual hot veins: razor outer edge + drifting inner core highlight
+        float razorDist = (vUv.y - 0.80 + (strandC - 0.5) * 0.05) * 6.8;
         float razorCore = exp(-(razorDist * razorDist));
+        float innerVeinDist = (vUv.y - 0.44 + (strandA - 0.5) * 0.07) * 5.2;
+        float innerVein = exp(-(innerVeinDist * innerVeinDist)) * 0.52;
 
-        float streak1 = 0.5 + 0.5 * sin(vUv.y * 24.0 - vUv.x * 10.0 + uTime * 18.0);
-        float streak2 = 0.5 + 0.5 * sin(vUv.y * 38.0 + vUv.x * 15.0 - uTime * 24.0);
-        float wisp = mix(0.62, 1.04, streak1 * 0.65 + streak2 * 0.35);
-        float tailBreakup = smoothstep(0.0, 0.58, tailMask + (streak1 - 0.45) * 0.30);
+        // Organic wispy erosion breakup along tail edge (Stage 06 dissipation feel)
+        float tailErode = smoothstep(0.06, 0.62, tailMask + (strandA * 0.6 + strandB * 0.4 - 0.5) * 0.42);
+        float tipSpark = exp(-pow(max(behind - 0.03, 0.0) * 8.0, 2.0)) * leadMask * outerFeather;
 
-        float alpha = clamp(sweepMask * endFade * radialProfile * wisp * tailBreakup * uOpacity * 0.88, 0.0, 0.94);
-        vec3 deepEdge = uEdgeColor * 0.34;
-        vec3 midCol = mix(deepEdge, uEdgeColor * 1.06, radialProfile);
-        vec3 col = mix(midCol, uCoreColor, clamp(pow(max(razorCore, 1e-4), 1.45) * 0.82 + leadMask * (1.0 - tailMask) * 0.14, 0.0, 1.0));
-        col *= (0.48 + razorCore * 0.84);
+        float alpha = clamp(sweepMask * endFade * radialProfile * silk * tailErode * uOpacity * 0.96, 0.0, 0.96);
+        if (alpha <= 0.003) discard;
 
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(6.0)), alpha);
+        // Dual-tone Azure <-> Gold stratification across ribbon width & wisps
+        vec3 deepEdge = uEdgeColor * 0.46;
+        vec3 midCol = mix(deepEdge, uEdgeColor * 1.12, clamp(radialProfile + strandC * 0.22, 0.0, 1.0));
+        float coreMix = clamp(pow(max(razorCore, 1e-4), 1.25) * 0.88 + innerVein * 0.72 + tipSpark * 0.65, 0.0, 1.0);
+        vec3 col = mix(midCol, uCoreColor, coreMix);
+        col *= (0.58 + razorCore * 0.78 + tipSpark * 0.42);
+
+        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(4.5)), alpha);
       }
     `,
   });
@@ -571,6 +615,7 @@ export function createCurvedBowGlowShaderMaterial(): THREE.ShaderMaterial {
       uTime: { value: 0 },
       uIntensity: { value: 0 },
       uColor: { value: new THREE.Vector3(0.56, 0.96, 1.38) },
+      uCoreColor: { value: new THREE.Vector3(0.95, 1.18, 1.38) },
     },
     transparent: true,
     depthWrite: false,
@@ -595,30 +640,33 @@ export function createCurvedBowGlowShaderMaterial(): THREE.ShaderMaterial {
       uniform float uTime;
       uniform float uIntensity;
       uniform vec3 uColor;
+      uniform vec3 uCoreColor;
       varying vec2 vUv;
       varying vec3 vNormalView;
       varying vec3 vViewDir;
       varying float vShellWeight;
       void main() {
         if (uIntensity <= 0.004) discard;
-        // Soft breathing mist flowing gently from riser center (0.5) toward both bow tips
+        // Organic flowing aura vapor drifting gently from riser outward to tips & around limbs
         float distFromGrip = abs(vUv.x - 0.5) * 2.0;
-        float w1 = 0.5 + 0.5 * sin(distFromGrip * 8.5 - uTime * 3.4);
-        float w2 = 0.5 + 0.5 * sin(vUv.x * 16.0 + uTime * 4.6);
-        float shimmer = mix(0.76, 1.18, w1 * 0.65 + w2 * 0.35);
+        float ang = vUv.y * 6.2831853;
+        float w1 = 0.5 + 0.5 * sin(distFromGrip * 7.5 - uTime * 2.8 + sin(ang * 2.0 + uTime * 1.4) * 0.85);
+        float w2 = 0.5 + 0.5 * cos(vUv.x * 13.0 + uTime * 3.6 - ang * 3.0);
+        float w3 = 0.5 + 0.5 * sin(vUv.x * 21.0 - uTime * 4.4 + ang * 2.0);
+        float mistPattern = mix(0.58, 1.28, w1 * 0.52 + w2 * 0.30 + w3 * 0.18);
 
-        // Deep Gaussian-like edge feathering so the aura never looks like a hard glowing tube
+        // Ultra-soft Gaussian-like silhouette falloff so zero stiff tube edges ever appear
         float ndotv = clamp(abs(dot(normalize(vNormalView), normalize(vViewDir))), 0.0, 1.0);
-        float radialFalloff = pow(ndotv, vShellWeight > 0.45 ? 2.55 : 3.55);
+        float falloffExp = vShellWeight > 0.32 ? 3.8 : (vShellWeight > 0.19 ? 4.8 : 5.8);
+        float radialFalloff = pow(ndotv, falloffExp);
 
-        // Smooth fade out toward both bow tips
-        float ends = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
-        float pulse = 0.88 + 0.12 * sin(uTime * 2.9);
+        // Soft organic fade out at both limb tips
+        float ends = pow(max(sin(clamp(vUv.x, 0.0, 1.0) * 3.14159265), 0.0), 0.72);
+        float pulse = 0.86 + 0.14 * sin(uTime * 2.6 + distFromGrip * 2.0);
 
-        vec3 coreHighlight = mix(uColor, vec3(0.95, 1.24, 1.52), radialFalloff * 0.28);
-        vec3 col = coreHighlight * shimmer;
-        float alpha = clamp(radialFalloff * ends * pulse * shimmer * vShellWeight * uIntensity, 0.0, 0.82);
-        gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(3.2)), alpha);
+        vec3 auraCol = mix(uColor * 1.15, uCoreColor, clamp(radialFalloff * 0.58 + w3 * 0.16, 0.0, 1.0)) * mistPattern;
+        float alpha = clamp(radialFalloff * ends * pulse * mistPattern * vShellWeight * uIntensity * 1.35, 0.0, 0.78);
+        gl_FragColor = vec4(clamp(auraCol, vec3(0.0), vec3(3.2)), alpha);
       }
     `,
   });
@@ -657,13 +705,13 @@ export function createSoftBowMistMaterial(): THREE.ShaderMaterial {
         if (r >= 1.0) discard;
 
         float ang = (abs(p.x) + abs(p.y) > 1e-5) ? atan(p.y, p.x) : 0.0;
-        float edgeFade = pow(1.0 - r, 2.4);
+        float edgeFade = pow(1.0 - r, 2.6);
         float coreMist = exp(-r * r * 5.2);
-        float outerMist = exp(-r * r * 2.3) * 0.58;
-        float wisp = 0.82 + 0.18 * sin(ang * 3.0 - uTime * 2.4 + r * 4.5) * cos(ang * 2.0 + uTime * 1.9);
+        float outerMist = exp(-r * r * 2.1) * 0.62;
+        float wisp = 0.80 + 0.20 * sin(ang * 3.0 - uTime * 2.4 + r * 4.5) * cos(ang * 2.0 + uTime * 1.9);
 
         vec3 col = mix(uOuterColor, uCoreColor, coreMist) * wisp;
-        float alpha = clamp((coreMist * 0.58 + outerMist) * edgeFade * wisp * uIntensity, 0.0, 0.72);
+        float alpha = clamp((coreMist * 0.52 + outerMist) * edgeFade * wisp * uIntensity, 0.0, 0.68);
         gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(2.8)), alpha);
       }
     `,
@@ -678,11 +726,12 @@ export function buildCurvedBowAuraMeshGroup(
   const grp = new THREE.Group();
   const curve = new THREE.CatmullRomCurve3(points, false, 'centripetal', 0.5);
   const layers: Array<{ radius: number; weight: number }> = [
-    { radius: 0.036, weight: 0.52 },
-    { radius: 0.072, weight: 0.24 },
+    { radius: 0.044, weight: 0.40 },
+    { radius: 0.094, weight: 0.25 },
+    { radius: 0.158, weight: 0.15 },
   ];
   for (const layer of layers) {
-    const geo = new THREE.TubeGeometry(curve, 44, layer.radius, 12, false);
+    const geo = new THREE.TubeGeometry(curve, 44, layer.radius, 14, false);
     const posCount = geo.attributes.position.count;
     const weights = new Float32Array(posCount);
     weights.fill(layer.weight);
@@ -694,6 +743,133 @@ export function buildCurvedBowAuraMeshGroup(
     grp.add(mesh);
   }
   return grp;
+}
+
+export function buildBowCurveLightningRibbon(
+  segCount: number,
+  colorHex: number,
+  width: number,
+  phaseOffset: number,
+  speed: number,
+  radius: number,
+  isCore: boolean,
+): BowCurveLightningSlot {
+  const vertCount = (segCount + 1) * 2;
+  const positions = new Float32Array(vertCount * 3);
+  const indices: number[] = [];
+  for (let i = 0; i < segCount; i++) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = a + 2;
+    const d = a + 3;
+    indices.push(a, b, c, b, d, c);
+  }
+  const geo = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('position', posAttr);
+  geo.setIndex(indices);
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: isCore ? 0.94 : 0.86,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 4;
+  return {
+    mesh,
+    geo,
+    mat,
+    positions,
+    segCount,
+    phaseOffset,
+    speed,
+    radius,
+    width,
+    isCore,
+  };
+}
+
+export function updateBowCurveLightningRibbon(
+  slot: BowCurveLightningSlot,
+  spinePts: readonly THREE.Vector3[],
+  time: number,
+  drawBoost = 0,
+): void {
+  const { segCount, positions, phaseOffset, speed, radius, width, isCore } = slot;
+  const tick = Math.floor(time * 22 + phaseOffset * 3.7);
+  const snapSeed = (Math.sin(tick * 12.9898 + phaseOffset * 78.233) * 43758.5453) % 1;
+  const tFlow = time * speed * 1.25 + phaseOffset + snapSeed * 0.42;
+  const travelWave = Math.sin(time * speed * 0.9 + phaseOffset);
+  const surgeCenter = 0.5 + 0.46 * travelWave;
+
+  for (let i = 0; i <= segCount; i++) {
+    const u = i / segCount;
+    const uNext = Math.min(1, u + 0.02);
+    const uPrev = Math.max(0, u - 0.02);
+    sampleBowSpinePolyline(spinePts, u, _bowPtA);
+    sampleBowSpinePolyline(spinePts, uPrev, _bowPtB);
+    sampleBowSpinePolyline(spinePts, uNext, _bowTan);
+    _bowTan.sub(_bowPtB);
+    if (_bowTan.lengthSq() < 1e-6) _bowTan.set(0, 1, 0);
+    else _bowTan.normalize();
+
+    const refAxis = Math.abs(_bowTan.dot(_bowFallbackAxis)) > 0.92 ? _bowAltAxis : _bowFallbackAxis;
+    _bowNorm.crossVectors(_bowTan, refAxis).normalize();
+    _bowBinorm.crossVectors(_bowTan, _bowNorm).normalize();
+
+    const endsTaper = Math.sin(u * Math.PI);
+    const surgeEnv = 0.46 + 0.92 * Math.exp(-Math.pow((u - surgeCenter) * 3.6, 2));
+
+    const spiralAng = u * 10.5 + tFlow * (isCore ? 1.55 : -1.35);
+    const jagA =
+      (Math.sin(u * 23.0 - tFlow * 3.1 + tick * 1.7) * 0.55 +
+        Math.cos(u * 41.0 + tFlow * 4.4 + tick * 2.3) * 0.45) *
+      endsTaper;
+    const jagB =
+      (Math.cos(u * 19.0 + tFlow * 2.7 + tick * 1.3) * 0.6 +
+        Math.sin(u * 35.0 - tFlow * 3.8) * 0.4) *
+      endsTaper;
+
+    const r = radius * (0.52 + 0.68 * Math.abs(jagA) + drawBoost * 0.14) * endsTaper;
+    const cosA = Math.cos(spiralAng);
+    const sinA = Math.sin(spiralAng);
+
+    const cx =
+      _bowPtA.x +
+      _bowNorm.x * (cosA * r + jagB * 0.016) +
+      _bowBinorm.x * (sinA * r + jagA * 0.016);
+    const cy =
+      _bowPtA.y +
+      _bowNorm.y * (cosA * r + jagB * 0.016) +
+      _bowBinorm.y * (sinA * r + jagA * 0.016);
+    const cz =
+      _bowPtA.z +
+      _bowNorm.z * (cosA * r + jagB * 0.016) +
+      _bowBinorm.z * (sinA * r + jagA * 0.016);
+
+    const halfW = width * (0.38 + 0.62 * endsTaper) * surgeEnv * (1 + drawBoost * 0.22);
+    // Twist ribbon normal along arc so bolt stays bright and visible from all camera angles
+    const twistCos = Math.cos(spiralAng + 1.15);
+    const twistSin = Math.sin(spiralAng + 1.15);
+    const wx = (_bowNorm.x * twistCos + _bowBinorm.x * twistSin) * halfW;
+    const wy = (_bowNorm.y * twistCos + _bowBinorm.y * twistSin) * halfW;
+    const wz = (_bowNorm.z * twistCos + _bowBinorm.z * twistSin) * halfW;
+
+    const idx = i * 6;
+    positions[idx] = cx - wx;
+    positions[idx + 1] = cy - wy;
+    positions[idx + 2] = cz - wz;
+    positions[idx + 3] = cx + wx;
+    positions[idx + 4] = cy + wy;
+    positions[idx + 5] = cz + wz;
+  }
+  const attr = slot.geo.attributes.position as THREE.BufferAttribute;
+  attr.needsUpdate = true;
 }
 
 export function createButterflyAuraShaderMaterial(colorHex: number): THREE.ShaderMaterial {
@@ -918,85 +1094,174 @@ export function createWolfShadowPlumeMaterial(isCrimson = false): THREE.ShaderMa
   });
 }
 
-export function createArmorPlus15AuraPointsMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uOpacity: { value: 0 },
-      uArmorColor: { value: new THREE.Color(0x93c5fd) },
-      uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
-    },
+export function createArmorPlus15AuraMaterials(): {
+  bodyMat: THREE.ShaderMaterial;
+  glowMat: THREE.ShaderMaterial;
+} {
+  const sharedUniforms = () => ({
+    uTime: { value: 0 },
+    uSlotOpacities: { value: new THREE.Vector3(0, 0, 0) },
+    uPrimaryColor: { value: new THREE.Color(0xfde047) },
+    uSecondaryColor: { value: new THREE.Color(0xffffff) },
+    uPixelRatio: { value: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1 },
+  });
+
+  const vertexShader = `
+    attribute float aPhase;
+    attribute float aKind;
+    attribute float aSize;
+    attribute float aSlot;
+    attribute vec3 aDrift;
+    uniform float uTime;
+    uniform float uPixelRatio;
+    uniform vec3 uSlotOpacities;
+    varying float vPhase;
+    varying float vKind;
+    varying float vSlotOpacity;
+    varying float vToneMix;
+    varying float vLifeFade;
+    varying float vCycle;
+    void main() {
+      vPhase = aPhase;
+      vKind = aKind;
+      vSlotOpacity = aSlot < 0.5 ? uSlotOpacities.x : (aSlot < 1.5 ? uSlotOpacities.y : uSlotOpacities.z);
+      float t = uTime;
+      float speed = aKind < 0.5 ? 0.34 : 0.48;
+      float cycle = fract(t * speed + aPhase * 0.15915494);
+      vCycle = cycle;
+      float envelope = sin(cycle * 3.14159265);
+      vLifeFade = pow(max(0.0, envelope), 0.72);
+
+      vec3 p = position + aDrift * sin(t * (aKind < 0.5 ? 1.15 : 1.55) + aPhase);
+      float riseH = aKind < 0.5 ? 0.22 : 0.30;
+      p.y += (cycle - 0.18) * riseH;
+
+      float swirlAmp = aKind < 0.5 ? (0.022 + cycle * 0.026) : (0.028 + cycle * 0.036);
+      p.x += sin(t * 1.45 + aPhase + cycle * 4.4) * swirlAmp;
+      p.z += cos(t * 1.25 + aPhase * 1.35 + cycle * 4.1) * swirlAmp;
+
+      vToneMix = clamp(0.45 + 0.45 * sin(t * 0.95 + aPhase * 1.9 - cycle * 2.2), 0.0, 1.0);
+      vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
+      float dist = max(1.15, -mvPos.z);
+      float scaleCurve = aKind < 0.5
+        ? (0.78 + 0.44 * sin(cycle * 3.14159265) + 0.12 * sin(t * 1.8 + aPhase))
+        : (0.74 + 0.36 * sin(t * 2.2 + aPhase * 2.1));
+      gl_PointSize = clamp((aSize * scaleCurve * uPixelRatio * 295.0) / dist, 1.5, 108.0);
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `;
+
+  // NormalBlending flame-vapor wisps driven by equipped armor primary + secondary colors
+  const bodyMat = new THREE.ShaderMaterial({
+    uniforms: sharedUniforms(),
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    toneMapped: false,
+    vertexShader,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uPrimaryColor;
+      uniform vec3 uSecondaryColor;
+      varying float vPhase;
+      varying float vKind;
+      varying float vSlotOpacity;
+      varying float vToneMix;
+      varying float vLifeFade;
+      varying float vCycle;
+      void main() {
+        if (vSlotOpacity <= 0.004 || vKind >= 0.5 || vLifeFade <= 0.01) discard;
+        vec2 rawP = (gl_PointCoord - 0.5) * 2.0;
+        // Gently taper upward like a rising heat plume (gl_PointCoord.y = 0 at top)
+        float flameTaper = mix(1.16, 0.88, gl_PointCoord.y);
+        vec2 p = vec2(rawP.x * flameTaper, rawP.y * 0.88 + 0.06);
+        float r = length(p);
+        if (r >= 1.0) discard;
+
+        float ang = (abs(p.x) + abs(p.y) > 1e-4) ? atan(p.y, p.x) : 0.0;
+        float lick = 0.68 + 0.32 * sin(ang * 2.0 - uTime * 2.1 + p.y * 3.8 + vPhase);
+        float curl = 0.5 + 0.5 * sin(ang * 3.0 + uTime * 1.35 - r * 3.2 + vPhase * 1.7);
+        float cloud = exp(-r * r * 2.85) * pow(1.0 - r, 1.32) * lick;
+        float breathe = 0.58 + 0.42 * (0.5 + 0.5 * sin(uTime * 1.4 + vPhase));
+        float secLuma = dot(uSecondaryColor, vec3(0.299, 0.587, 0.114));
+        float isDarkMist = step(secLuma, 0.08);
+        float alpha = cloud * breathe * vLifeFade * mix(0.31, 0.50, isDarkMist) * vSlotOpacity;
+        if (alpha <= 0.002) discard;
+
+        float heatMix = clamp(mix(vToneMix, curl, 0.52) + (1.0 - vCycle) * 0.16, 0.0, 1.0);
+        vec3 standardCol = mix(uSecondaryColor, uPrimaryColor, heatMix);
+        vec3 darkMistCol = mix(uSecondaryColor, uPrimaryColor, smoothstep(0.34, 0.90, heatMix));
+        vec3 col = mix(standardCol, darkMistCol, isDarkMist);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  // AdditiveBlending incandescent flame rim + spiralling hot embers/sparks
+  const glowMat = new THREE.ShaderMaterial({
+    uniforms: sharedUniforms(),
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
-    vertexShader: `
-      attribute float aPhase;
-      attribute float aKind;
-      attribute float aSize;
-      attribute vec3 aDrift;
-      uniform float uTime;
-      uniform float uPixelRatio;
-      varying float vPhase;
-      varying float vKind;
-      void main() {
-        vPhase = aPhase;
-        vKind = aKind;
-        float t = uTime;
-        vec3 p = position + aDrift * sin(t * (aKind < 0.5 ? 0.72 : 1.05) + aPhase);
-        if (aKind < 0.5) {
-          p.y += sin(t * 0.62 + aPhase * 1.3) * 0.028;
-        }
-        vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
-        float dist = max(1.15, -mvPos.z);
-        float breath = aKind < 0.5
-          ? (0.90 + 0.14 * sin(t * 1.1 + aPhase))
-          : (0.82 + 0.28 * sin(t * 1.65 + aPhase * 2.1));
-        gl_PointSize = clamp((aSize * breath * uPixelRatio * 290.0) / dist, 1.5, 96.0);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
+    vertexShader,
     fragmentShader: `
       uniform float uTime;
-      uniform float uOpacity;
-      uniform vec3 uArmorColor;
+      uniform vec3 uPrimaryColor;
+      uniform vec3 uSecondaryColor;
       varying float vPhase;
       varying float vKind;
+      varying float vSlotOpacity;
+      varying float vToneMix;
+      varying float vLifeFade;
+      varying float vCycle;
       void main() {
-        if (uOpacity <= 0.004) discard;
+        if (vSlotOpacity <= 0.004 || vLifeFade <= 0.01) discard;
         vec2 p = (gl_PointCoord - 0.5) * 2.0;
         float r = length(p);
         if (r >= 1.0) discard;
 
-        vec3 tint = clamp(uArmorColor, vec3(0.08), vec3(1.0));
-        vec3 brightTint = mix(tint, vec3(1.0), 0.52);
+        float secLuma = dot(uSecondaryColor, vec3(0.299, 0.587, 0.114));
+        bool isDarkMist = secLuma < 0.08;
+        vec3 additiveSec = isDarkMist ? uPrimaryColor * 0.65 : uSecondaryColor;
 
         if (vKind < 0.5) {
-          // Soft translucent dimensional vapor mist: never covers sculpted armor details
-          float ang = (abs(p.x) + abs(p.y) > 1e-4) ? atan(p.y, p.x) : 0.0;
-          float wisp = 0.76 + 0.24 * sin(ang * 2.0 - uTime * 0.85 + r * 3.4 + vPhase);
-          float cloud = exp(-r * r * 3.2) * pow(1.0 - r, 1.45) * wisp;
-          float slowBreathe = 0.40 + 0.60 * (0.5 + 0.5 * sin(uTime * 1.15 + vPhase));
-          float alpha = cloud * slowBreathe * 0.115 * uOpacity;
+          float flameTaper = mix(1.15, 0.88, gl_PointCoord.y);
+          vec2 q = vec2(p.x * flameTaper, p.y * 0.88 + 0.06);
+          float rq = length(q);
+          if (rq >= 1.0) discard;
+          float ang = (abs(q.x) + abs(q.y) > 1e-4) ? atan(q.y, q.x) : 0.0;
+          float wisp = 0.72 + 0.28 * sin(ang * 2.0 - uTime * 2.0 + q.y * 3.4 + vPhase);
+          float cloud = exp(-rq * rq * 2.95) * pow(1.0 - rq, 1.38) * wisp;
+          float breathe = 0.55 + 0.45 * (0.5 + 0.5 * sin(uTime * 1.45 + vPhase));
+          float baseAlpha = isDarkMist ? 0.115 : 0.145;
+          float alpha = cloud * breathe * vLifeFade * (baseAlpha + (1.0 - vCycle) * 0.032) * vSlotOpacity;
           if (alpha <= 0.002) discard;
-          vec3 col = mix(tint, brightTint, cloud * 0.42);
+          vec3 baseFlame = mix(uPrimaryColor, additiveSec, 0.42 * vToneMix);
+          vec3 coreTint = isDarkMist ? min(uPrimaryColor * 1.18, vec3(1.0, 0.20, 0.16)) : vec3(1.0, 0.98, 0.92);
+          vec3 col = mix(baseFlame, coreTint, exp(-rq * rq * 4.5) * (isDarkMist ? 0.16 : 0.18) * (1.0 - vCycle));
           gl_FragColor = vec4(col, alpha);
         } else {
-          // Crisp yet delicate starlight sparkle that slowly blinks in and out
-          float core = exp(-r * r * 11.0);
-          float crossH = exp(-abs(p.y) * 10.5) * exp(-abs(p.x) * 2.6);
-          float crossV = exp(-abs(p.x) * 10.5) * exp(-abs(p.y) * 2.6);
-          float star = clamp(core * 0.85 + (crossH + crossV) * 0.55 * (1.0 - r), 0.0, 1.0);
-          float blinkWave = 0.5 + 0.5 * sin(uTime * 1.55 + vPhase * 2.7);
-          float subWave = 0.5 + 0.5 * cos(uTime * 0.82 + vPhase * 1.4);
-          float blink = (0.14 + 0.86 * pow(blinkWave, 2.8)) * (0.55 + 0.45 * subWave);
-          float alpha = star * blink * 0.64 * uOpacity;
+          float core = exp(-r * r * 11.5);
+          float halo = exp(-r * r * 4.2) * 0.42;
+          float crossH = exp(-abs(p.y) * 10.0) * exp(-abs(p.x) * 3.0);
+          float crossV = exp(-abs(p.x) * 10.0) * exp(-abs(p.y) * 3.0);
+          float ember = clamp(core * 0.85 + halo + (crossH + crossV) * 0.42 * (1.0 - r), 0.0, 1.0);
+          float blinkWave = 0.5 + 0.5 * sin(uTime * 2.1 + vPhase * 2.7);
+          float subWave = 0.5 + 0.5 * cos(uTime * 1.15 + vPhase * 1.4);
+          float blink = (0.24 + 0.76 * pow(blinkWave, 2.0)) * (0.62 + 0.38 * subWave);
+          float alpha = ember * blink * vLifeFade * 0.68 * vSlotOpacity;
           if (alpha <= 0.003) discard;
-          vec3 col = mix(brightTint, vec3(1.0), core * 0.68);
+          vec3 emberCol = mix(uPrimaryColor, additiveSec, 0.45 * vToneMix);
+          vec3 sparkCore = isDarkMist ? min(uPrimaryColor * 1.32, vec3(1.0, 0.32, 0.24)) : vec3(1.0, 0.97, 0.90);
+          vec3 col = mix(emberCol, sparkCore, core * (isDarkMist ? 0.40 : 0.52));
           gl_FragColor = vec4(col, alpha);
         }
       }
     `,
   });
+
+  return { bodyMat, glowMat };
 }
+
 

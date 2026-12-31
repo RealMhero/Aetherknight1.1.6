@@ -2065,7 +2065,7 @@ function buildSingleLandmark(
     // 4. Overhead Entrance Banner
     const signBanner = track(
       createFloatingLabelTexture(
-        lm.label || 'ทางเข้าวิหารแห่งฟาโร',
+        lm.label || 'ทางเข้าสุสารแห่งอดูบิส',
         '#fbbf24',
         'โถงศิลาศักดิ์สิทธิ์',
         'portal',

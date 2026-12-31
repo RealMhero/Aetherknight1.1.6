@@ -32,7 +32,8 @@ export type FullSetBagItemId =
   | 'set_lv20'
   | 'set_lv30'
   | 'set_lv40'
-  | 'set_lv50';
+  | 'set_lv50'
+  | 'set_lv75';
 
 export type CashPotionId =
   | 'cash_exp_x2_1h'
@@ -250,6 +251,390 @@ export function sanitizeCashPotionsRecord(raw: unknown): Record<CashPotionId, nu
   return out;
 }
 
+export type UtilityScrollId =
+  | 'option_reset_scroll'
+  | 'stat_reset_scroll'
+  | 'location_save_scroll'
+  | 'location_warp_scroll'
+  | 'upgrade_protect_scroll'
+  | 'upgrade_chance_scroll'
+  | 'option_seal_scroll';
+
+export const UTILITY_SCROLL_IDS: readonly UtilityScrollId[] = [
+  'option_reset_scroll',
+  'stat_reset_scroll',
+  'location_save_scroll',
+  'location_warp_scroll',
+  'upgrade_protect_scroll',
+  'upgrade_chance_scroll',
+  'option_seal_scroll',
+];
+
+export const CASH_SHOP_UTILITY_SCROLL_IDS: readonly UtilityScrollId[] = [
+  'option_reset_scroll',
+  'stat_reset_scroll',
+  'upgrade_protect_scroll',
+  'upgrade_chance_scroll',
+  'option_seal_scroll',
+];
+
+export const GENERAL_SHOP_UTILITY_SCROLL_IDS: readonly ('location_save_scroll' | 'location_warp_scroll')[] = [
+  'location_save_scroll',
+  'location_warp_scroll',
+];
+
+export interface UtilityScrollDef {
+  id: UtilityScrollId;
+  nameTh: string;
+  shortEffect: string;
+  icon: string;
+  rarity: 'rare' | 'epic' | 'legendary';
+  shop: 'cash' | 'general';
+  buyGold?: number;
+  buyCash?: number;
+  bundleQty: number;
+  maxStack: number;
+}
+
+export const UTILITY_SCROLL_DEFS: Record<UtilityScrollId, UtilityScrollDef> = {
+  option_reset_scroll: {
+    id: 'option_reset_scroll',
+    nameTh: 'ใบรีออฟชั่น',
+    shortEffect: 'ล้างค่าสเตตัสออฟชั่นในอุปกรณ์ทั้งหมด ให้ไขพลังใหม่ได้ (ไม่ดรอปมอนสเตอร์)',
+    icon: '/ui/scrolls/option_reset_scroll.webp',
+    rarity: 'legendary',
+    shop: 'cash',
+    buyCash: 199,
+    bundleQty: 1,
+    maxStack: 999,
+  },
+  stat_reset_scroll: {
+    id: 'stat_reset_scroll',
+    nameTh: 'ใบรีสเตตัส',
+    shortEffect: 'ล้างสเตตัสตัวละครทั้งหมดแล้วคืนแต้มให้อัพใหม่ (ไม่ดรอปมอนสเตอร์)',
+    icon: '/ui/scrolls/stat_reset_scroll.webp',
+    rarity: 'epic',
+    shop: 'cash',
+    buyCash: 149,
+    bundleQty: 1,
+    maxStack: 999,
+  },
+  location_save_scroll: {
+    id: 'location_save_scroll',
+    nameTh: 'ใบบันทึกตำแหน่งจุด',
+    shortEffect: 'บันทึกจุดยืนปัจจุบันได้สูงสุด 10 จุด ลบหรือเซฟทับได้ (ไม่ดรอปมอนสเตอร์)',
+    icon: '/ui/scrolls/location_save_scroll.webp',
+    rarity: 'rare',
+    shop: 'general',
+    buyGold: 1000,
+    bundleQty: 1,
+    maxStack: 999,
+  },
+  location_warp_scroll: {
+    id: 'location_warp_scroll',
+    nameTh: 'ใบเคลื่อนย้ายไปยังจุดบันทึก',
+    shortEffect: 'เคลื่อนย้ายไปยังจุดที่บันทึกไว้ได้ทันที (ไม่ดรอปมอนสเตอร์)',
+    icon: '/ui/scrolls/location_warp_scroll.webp',
+    rarity: 'rare',
+    shop: 'general',
+    buyGold: 1000,
+    bundleQty: 1,
+    maxStack: 999,
+  },
+  upgrade_protect_scroll: {
+    id: 'upgrade_protect_scroll',
+    nameTh: 'ใบป้องกันการลดระดับการตีบวก',
+    shortEffect: 'ป้องกันการลดระดับและเสียหาย 100% เมื่อตีบวกพลาด (ไม่ดรอปมอนสเตอร์)',
+    icon: '/ui/scrolls/upgrade_protect_scroll.webp',
+    rarity: 'epic',
+    shop: 'cash',
+    buyCash: 79,
+    bundleQty: 1,
+    maxStack: 999,
+  },
+  upgrade_chance_scroll: {
+    id: 'upgrade_chance_scroll',
+    nameTh: 'ใบเพิ่มโอกาสในการตีบวก 1%',
+    shortEffect: 'เพิ่มโอกาสตีบวกสำเร็จ +1% ต่อใบ ใช้ซ้อนได้หลายใบ (ไม่ดรอปมอนสเตอร์)',
+    icon: '/ui/scrolls/upgrade_chance_scroll.webp',
+    rarity: 'rare',
+    shop: 'cash',
+    buyCash: 19,
+    bundleQty: 10,
+    maxStack: 9999,
+  },
+  option_seal_scroll: {
+    id: 'option_seal_scroll',
+    nameTh: 'ใบกักออฟชั่น',
+    shortEffect: 'กักออฟชั่นทั้งหมดจากอุปกรณ์แล้วย้ายไปใส่อุปกรณ์ระดับเดียวกัน (ไม่ดรอปมอนสเตอร์)',
+    icon: '/ui/scrolls/option_seal_scroll.webp',
+    rarity: 'legendary',
+    shop: 'cash',
+    buyCash: 199,
+    bundleQty: 1,
+    maxStack: 999,
+  },
+};
+
+export const MAX_SAVED_LOCATIONS = 10;
+
+export interface SavedLocationEntry {
+  id: string;
+  name: string;
+  mapId: string;
+  mapNameTh: string;
+  x: number;
+  y: number;
+  z: number;
+  savedAt: number;
+}
+
+export interface SealedOptionScrollEntry {
+  id: string;
+  sourceTier: ArmorSetTier;
+  sourcePiece: GearPieceSlot;
+  requiredLevel: number;
+  sourceNameTh: string;
+  options: GearSpecialOption[];
+  sealedAt: number;
+}
+
+export function isUtilityScrollId(id: string): id is UtilityScrollId {
+  return (UTILITY_SCROLL_IDS as readonly string[]).includes(id);
+}
+
+export function createEmptyUtilityScrollsRecord(): Record<UtilityScrollId, number> {
+  return {
+    option_reset_scroll: 0,
+    stat_reset_scroll: 0,
+    location_save_scroll: 0,
+    location_warp_scroll: 0,
+    upgrade_protect_scroll: 0,
+    upgrade_chance_scroll: 0,
+    option_seal_scroll: 0,
+  };
+}
+
+export function sanitizeUtilityScrollsRecord(raw: unknown): Record<UtilityScrollId, number> {
+  const out = createEmptyUtilityScrollsRecord();
+  if (!raw || typeof raw !== 'object') return out;
+  const obj = raw as Record<string, unknown>;
+  for (const id of UTILITY_SCROLL_IDS) {
+    const val = obj[id];
+    const n = typeof val === 'number' && Number.isFinite(val) ? Math.floor(val) : 0;
+    out[id] = Math.max(0, Math.min(UTILITY_SCROLL_DEFS[id].maxStack, n));
+  }
+  return out;
+}
+
+export function sanitizeSavedLocations(raw: unknown): SavedLocationEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SavedLocationEntry[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_SAVED_LOCATIONS) break;
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 64) : '';
+    const mapId = typeof obj.mapId === 'string' && obj.mapId.trim() ? obj.mapId.trim().slice(0, 64) : '';
+    const mapNameTh =
+      typeof obj.mapNameTh === 'string' && obj.mapNameTh.trim() ? obj.mapNameTh.trim().slice(0, 80) : mapId;
+    const name =
+      typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim().slice(0, 48) : mapNameTh;
+    const x = typeof obj.x === 'number' && Number.isFinite(obj.x) ? Math.round(obj.x * 100) / 100 : null;
+    const y = typeof obj.y === 'number' && Number.isFinite(obj.y) ? Math.round(obj.y * 100) / 100 : 0;
+    const z = typeof obj.z === 'number' && Number.isFinite(obj.z) ? Math.round(obj.z * 100) / 100 : null;
+    const savedAt =
+      typeof obj.savedAt === 'number' && Number.isFinite(obj.savedAt) && obj.savedAt > 0
+        ? Math.round(obj.savedAt)
+        : Date.now();
+    if (!id || !mapId || x === null || z === null) continue;
+    out.push({ id, name, mapId, mapNameTh, x, y, z, savedAt });
+  }
+  return out;
+}
+
+export function sanitizeSealedOptionScrolls(raw: unknown): SealedOptionScrollEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SealedOptionScrollEntry[] = [];
+  for (const item of raw) {
+    if (out.length >= 60) break;
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 80) : '';
+    const sourceTier = typeof obj.sourceTier === 'string' && ARMOR_SET_ORDER.includes(obj.sourceTier as ArmorSetTier)
+      ? (obj.sourceTier as ArmorSetTier)
+      : null;
+    const sourcePiece = typeof obj.sourcePiece === 'string' && GEAR_PIECE_ORDER.includes(obj.sourcePiece as GearPieceSlot)
+      ? (obj.sourcePiece as GearPieceSlot)
+      : null;
+    const rawOpts = Array.isArray(obj.options) ? obj.options : [];
+    const options = rawOpts.filter(
+      (opt): opt is GearSpecialOption =>
+        Boolean(opt) &&
+        typeof opt === 'object' &&
+        typeof (opt as GearSpecialOption).stat === 'string' &&
+        typeof (opt as GearSpecialOption).value === 'number' &&
+        Number.isFinite((opt as GearSpecialOption).value) &&
+        typeof (opt as GearSpecialOption).rarity === 'string',
+    ).map((opt) => ({ ...opt }));
+    if (!id || !sourceTier || !sourcePiece || options.length === 0) continue;
+    const requiredLevel = ARMOR_SET_DEFS[sourceTier].requiredLevel;
+    const sourceNameTh =
+      typeof obj.sourceNameTh === 'string' && obj.sourceNameTh.trim()
+        ? obj.sourceNameTh.trim().slice(0, 80)
+        : `อุปกรณ์ Lv.${requiredLevel}`;
+    const sealedAt =
+      typeof obj.sealedAt === 'number' && Number.isFinite(obj.sealedAt) && obj.sealedAt > 0
+        ? Math.round(obj.sealedAt)
+        : Date.now();
+    out.push({ id, sourceTier, sourcePiece, requiredLevel, sourceNameTh, options, sealedAt });
+  }
+  return out;
+}
+
+export interface SavedClassBuffSlot {
+  skillId: string;
+  remainingSec: number;
+  maxDurationSec: number;
+  expiresAtMs?: number;
+}
+
+export interface SavedCashBuffSlot {
+  remainingSec: number;
+  maxDurationSec: number;
+  expiresAtMs?: number;
+}
+
+export interface SavedActiveBuffsState {
+  lv5?: SavedClassBuffSlot;
+  lv45?: SavedClassBuffSlot;
+  lv45CooldownSec?: number;
+  lv45CooldownUntilMs?: number;
+  cashPotions?: Partial<Record<CashPotionId, SavedCashBuffSlot>>;
+}
+
+function roundWholeSec(v: unknown, maxSec: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 0;
+  const rounded = Math.ceil(Math.min(maxSec, Math.max(0, v)));
+  return rounded >= 1 ? rounded : 0;
+}
+
+const MAX_REASONABLE_EPOCH_MS = 4_102_444_800_000; // 2100-01-01T00:00:00Z
+
+function normalizeExpiresAtMs(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > MAX_REASONABLE_EPOCH_MS) {
+    return null;
+  }
+  return Math.round(v);
+}
+
+export function sanitizeSavedActiveBuffs(
+  raw: unknown,
+  characterClass: 'knight' | 'elf' | 'mage' | 'assassin',
+  nowMs: number = Date.now(),
+): SavedActiveBuffsState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const src = raw as Record<string, unknown>;
+  const out: SavedActiveBuffsState = {};
+
+  const expectedLv5Id = `${characterClass}_buff_5`;
+  if (src.lv5 && typeof src.lv5 === 'object' && !Array.isArray(src.lv5)) {
+    const lv5 = src.lv5 as Record<string, unknown>;
+    const expMs = normalizeExpiresAtMs(lv5.expiresAtMs);
+    const rem =
+      expMs !== null
+        ? roundWholeSec((expMs - nowMs) / 1000, 600)
+        : roundWholeSec(lv5.remainingSec, 600);
+    if (lv5.skillId === expectedLv5Id && rem > 0) {
+      out.lv5 = {
+        skillId: expectedLv5Id,
+        remainingSec: rem,
+        maxDurationSec: 600,
+        ...(expMs !== null ? { expiresAtMs: Math.min(MAX_REASONABLE_EPOCH_MS, expMs) } : {}),
+      };
+    }
+  }
+
+  const expectedLv45Id = `${characterClass}_buff_45`;
+  if (src.lv45 && typeof src.lv45 === 'object' && !Array.isArray(src.lv45)) {
+    const lv45 = src.lv45 as Record<string, unknown>;
+    const expMs = normalizeExpiresAtMs(lv45.expiresAtMs);
+    const rem =
+      expMs !== null
+        ? roundWholeSec((expMs - nowMs) / 1000, 120)
+        : roundWholeSec(lv45.remainingSec, 120);
+    if (lv45.skillId === expectedLv45Id && rem > 0) {
+      out.lv45 = {
+        skillId: expectedLv45Id,
+        remainingSec: rem,
+        maxDurationSec: 120,
+        ...(expMs !== null ? { expiresAtMs: Math.min(MAX_REASONABLE_EPOCH_MS, expMs) } : {}),
+      };
+    }
+  }
+
+  const cdUntilMs = normalizeExpiresAtMs(src.lv45CooldownUntilMs);
+  const cdSec =
+    cdUntilMs !== null
+      ? roundWholeSec((cdUntilMs - nowMs) / 1000, 180)
+      : roundWholeSec(src.lv45CooldownSec, 180);
+  if (cdSec > 0) {
+    out.lv45CooldownSec = cdSec;
+    if (cdUntilMs !== null) {
+      out.lv45CooldownUntilMs = Math.min(MAX_REASONABLE_EPOCH_MS, cdUntilMs);
+    }
+  }
+
+  if (src.cashPotions && typeof src.cashPotions === 'object' && !Array.isArray(src.cashPotions)) {
+    const rawCash = src.cashPotions as Record<string, unknown>;
+    const cleanCash: Partial<Record<CashPotionId, SavedCashBuffSlot>> = {};
+    let hasAnyCash = false;
+    for (const id of CASH_POTION_IDS) {
+      const entryRaw = rawCash[id];
+      if (!entryRaw || typeof entryRaw !== 'object' || Array.isArray(entryRaw)) continue;
+      const entry = entryRaw as Record<string, unknown>;
+      const maxDur = CASH_POTION_DEFS[id].durationSec;
+      const expMs = normalizeExpiresAtMs(entry.expiresAtMs);
+      const rem =
+        expMs !== null
+          ? roundWholeSec((expMs - nowMs) / 1000, maxDur)
+          : roundWholeSec(entry.remainingSec, maxDur);
+      if (rem > 0) {
+        cleanCash[id] = {
+          remainingSec: rem,
+          maxDurationSec: maxDur,
+          ...(expMs !== null ? { expiresAtMs: Math.min(MAX_REASONABLE_EPOCH_MS, expMs) } : {}),
+        };
+        hasAnyCash = true;
+      }
+    }
+    if (hasAnyCash) {
+      out.cashPotions = cleanCash;
+    }
+  }
+
+  return out;
+}
+
+export function getActiveBuffsSignature(buffs: SavedActiveBuffsState | undefined): string {
+  if (!buffs) return '';
+  const parts: string[] = [];
+  if (buffs.lv5) parts.push(`lv5:${buffs.lv5.skillId}:${buffs.lv5.expiresAtMs ?? buffs.lv5.remainingSec}`);
+  if (buffs.lv45) parts.push(`lv45:${buffs.lv45.skillId}:${buffs.lv45.expiresAtMs ?? buffs.lv45.remainingSec}`);
+  if (buffs.lv45CooldownSec && buffs.lv45CooldownSec > 0) {
+    parts.push(`cd45:${buffs.lv45CooldownUntilMs ?? buffs.lv45CooldownSec}`);
+  }
+  if (buffs.cashPotions) {
+    for (const id of CASH_POTION_IDS) {
+      const c = buffs.cashPotions[id];
+      if (c && c.remainingSec > 0) {
+        parts.push(`${id}:${c.expiresAtMs ?? c.remainingSec}`);
+      }
+    }
+  }
+  return parts.join('|');
+}
+
 export type BagItemId =
   | 'hp_potion'
   | 'exp_potion'
@@ -277,6 +662,8 @@ export type BagItemId =
   | 'celestial_bow'
   | 'mystic_orb'
   | CashPotionId
+  | UtilityScrollId
+  | 'sealed_option_scroll'
   | FullSetBagItemId
   | GearPieceItemId;
 
@@ -323,6 +710,9 @@ export interface InventoryState {
   gearSpecialOptions?: GearSpecialOptionsMap;
   gearItems?: GearPieceInstance[];
   equippedGearIds?: EquippedGearIdsMap;
+  utilityScrolls?: Record<UtilityScrollId, number>;
+  savedLocations?: SavedLocationEntry[];
+  sealedOptionScrolls?: SealedOptionScrollEntry[];
 }
 
 const INITIAL_GEAR = createInitialGearItems('knight');
@@ -355,12 +745,16 @@ export const DEFAULT_INVENTORY: InventoryState = {
     lv30: 0,
     lv40: 0,
     lv50: 0,
+    lv75: 0,
   },
   pieceCounts: createInitialPieceCounts(1),
   gearUpgradeLevels: createInitialUpgradeLevels(),
   gearSpecialOptions: {},
   gearItems: INITIAL_GEAR.gearItems,
   equippedGearIds: INITIAL_GEAR.equippedGearIds,
+  utilityScrolls: createEmptyUtilityScrollsRecord(),
+  savedLocations: [],
+  sealedOptionScrolls: [],
 };
 
 export const PIECE_SLOT_LABEL_TH: Record<GearPieceSlot, string> = {
@@ -449,6 +843,18 @@ export const SET_PIECE_NAMES_TH: Record<ArmorSetTier, Record<GearPieceSlot, stri
     orb: 'มหาคฑาเซราฟิมนิรันดร์ (Lv.50)',
     dagger: 'มหากริชคู่ราชันย์เงา (Lv.50)',
   },
+  lv75: {
+    helm: 'มงกุฎนิรันดร์ทมิฬทอง (Lv.75)',
+    armor: 'เกราะราชันย์จักรวาลนิรันดร์ (Lv.75)',
+    arms: 'ปลอกแขนจักรวาล (Lv.75)',
+    boots: 'สนับแข้งจักรวาล (Lv.75)',
+    ring: 'แหวนราชันย์จักรวาล (Lv.75)',
+    neck: 'สร้อยสุริยันจักรวาล (Lv.75)',
+    sword: 'มหาดาบปีกสุริยันศักดิ์สิทธิ์ (Lv.75)',
+    bow: 'มหาธนูปีกมรกตนิรันดร์ (Lv.75)',
+    orb: 'มหาคฑาคริสตัลดาราจักรวาล (Lv.75)',
+    dagger: 'มหากริชปีกมังกรโลหิต (Lv.75)',
+  },
 };
 
 export function makeGearPieceItemId(tier: ArmorSetTier, piece: GearPieceSlot): GearPieceItemId {
@@ -473,6 +879,15 @@ export function parseGearPieceItemId(
 }
 
 export function getSetPieceIconPath(tier: ArmorSetTier, piece: SetPieceKey): string {
+  if (tier === 'lv75') {
+    if (piece === 'sword' || piece === 'bow' || piece === 'orb' || piece === 'dagger') {
+      return resolveAssetUrl(`/ui/sets/kings2_${piece}.webp`);
+    }
+    if (piece === 'helm' || piece === 'armor' || piece === 'arms' || piece === 'boots') {
+      return resolveAssetUrl(`/ui/sets/lv50_${piece}.webp`);
+    }
+    return resolveAssetUrl(`/ui/sets/kings2_${piece}.webp`);
+  }
   const lvNum = tier.replace('lv', '');
   if (piece === 'helm' || piece === 'armor' || piece === 'arms' || piece === 'boots') {
     return resolveAssetUrl(`/ui/sets/lv${lvNum}_${piece}.webp`);
@@ -493,6 +908,7 @@ const RARITY_BY_TIER: Record<ArmorSetTier, 'common' | 'rare' | 'epic' | 'legenda
   lv30: 'epic',
   lv40: 'epic',
   lv50: 'legendary',
+  lv75: 'legendary',
 };
 
 const BUY_PIECE_GOLD_BY_TIER: Partial<Record<ArmorSetTier, Record<GearPieceSlot, number>>> = {
@@ -509,19 +925,20 @@ const SELL_PIECE_GOLD_BY_TIER: Record<ArmorSetTier, number> = {
   lv30: 420,
   lv40: 920,
   lv50: 2100,
+  lv75: 4800,
 };
 
 const PIECE_EFFECT_TH: Record<GearPieceSlot, string> = {
   helm: 'เพิ่มพลังป้องกัน, HP สูงสุด และหลบหลีกส่วนหัว',
-  armor: 'เกราะหลัก เพิ่มพลังชีวิต HP, ป้องกันสูงมาก และหลบหลีก',
-  arms: 'เสริมพลังป้องกัน, HP และหลบหลีกส่วนแขน',
-  boots: 'เสริม HP, พลังป้องกัน และหลบหลีกช่วงล่าง',
-  ring: 'เพิ่มพลังโจมตี, คริติคอล และแม่นยำ (50% ของอาวุธ)',
-  neck: 'เพิ่มพลังโจมตี, คริติคอล และแม่นยำ (50% ของอาวุธ)',
-  sword: 'เพิ่มพลังโจมตีและแม่นยำสายดาบคู่ (อาวุธประจำอาชีพ Royal Knight)',
-  bow: 'เพิ่มพลังโจมตีและแม่นยำสายธนู (อาวุธประจำอาชีพ Elf Archer)',
+  armor: 'เกราะหลัก เพิ่มพลังชีวิต HP, ป้องกันสูงมาก และหลบหลีก (ออร่า +15 เฉพาะเสื้อ/แขน/ขา)',
+  arms: 'เสริมพลังป้องกัน, HP และหลบหลีกส่วนแขน (ออร่า +15 แยกชิ้นส่วน)',
+  boots: 'เสริม HP, พลังป้องกัน และหลบหลีกช่วงล่าง (ออร่า +15 แยกชิ้นส่วน)',
+  ring: 'เพิ่มพลังโจมตีกายภาพ/เวท, คริติคอล และแม่นยำ (50% ของอาวุธ)',
+  neck: 'เพิ่มพลังโจมตีกายภาพ/เวท, คริติคอล และแม่นยำ (50% ของอาวุธ)',
+  sword: 'เพิ่มพลังโจมตีกายภาพและแม่นยำสายดาบคู่ (อาวุธประจำอาชีพ Royal Knight)',
+  bow: 'เพิ่มพลังโจมตีกายภาพและแม่นยำสายธนู (อาวุธประจำอาชีพ Elf Archer)',
   orb: 'เพิ่มพลังโจมตีเวทและแม่นยำ (อาวุธประจำอาชีพ Mage)',
-  dagger: 'เพิ่มพลังโจมตี, คริติคอล และแม่นยำ (อาวุธประจำอาชีพ Assassin)',
+  dagger: 'เพิ่มพลังโจมตีกายภาพ, คริติคอล และแม่นยำ (อาวุธประจำอาชีพ Assassin)',
 };
 
 const GENERATED_PIECE_DEFS: Record<GearPieceItemId, BagItemDef> = {} as Record<GearPieceItemId, BagItemDef>;
@@ -604,9 +1021,10 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'ancient_key',
     nameTh: 'กุญแจไขพลัง',
     category: 'quest',
-    shortEffect: 'ใช้ไขพลังออฟชั่นอุปกรณ์ทุกชิ้นที่ตีบวก +13 ขึ้นไป ที่ NPC ช่างตีเหล็ก (+ทอง 10,000 G · 1 ชิ้นไขได้ 1 ครั้ง)',
+    shortEffect: 'ใช้ไขพลังออฟชั่นอุปกรณ์ +13 ขึ้นไปที่ช่างตีเหล็ก (+10,000 G · ซื้อได้ที่ร้านค้า NPC)',
     rarity: 'epic',
-    sellGold: 60,
+    buyGold: 2500,
+    sellGold: 625,
   },
   mana_shard: {
     id: 'mana_shard',
@@ -654,21 +1072,21 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'upgrade_stone_normal',
     nameTh: 'หินตีบวกธรรมดา',
     category: 'material',
-    shortEffect: 'ใช้ตีบวกอุปกรณ์ +1 ถึง +15 ที่ NPC ช่างตีเหล็ก',
+    shortEffect: 'ใช้ตีบวกอุปกรณ์ +1 ถึง +15 (แลก 50 ผนึกคริสตั้น / 1 เม็ด)',
     rarity: 'rare',
   },
   upgrade_stone_high: {
     id: 'upgrade_stone_high',
     nameTh: 'หินสกัดระดับสูง',
     category: 'material',
-    shortEffect: 'หินตีบวกพิเศษ: ป้องกันการลดระดับ/เสียหาย 100% หากตีพลาด',
+    shortEffect: 'เพิ่มโอกาสตีบวกสำเร็จจากหินธรรมดา +30% (ไม่ป้องกันลดระดับ/เสียหาย)',
     rarity: 'epic',
   },
   upgrade_stone_super: {
     id: 'upgrade_stone_super',
     nameTh: 'หินซุปเปอร์',
     category: 'material',
-    shortEffect: 'หินเทพตีบวกติด 100% ทุกระดับ (ถึง +15)',
+    shortEffect: 'ดรอปเฉพาะบอสแมพ/บอสดัน โอกาส 0.01% · ตีบวกติด 100%',
     rarity: 'legendary',
   },
   mining_gloves: {
@@ -757,7 +1175,7 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'set_lv10',
     nameTh: 'เซ็ตเหล็กกล้ารุ่งอรุณ (Lv.10)',
     category: 'equipment',
-    shortEffect: 'Lv.10+ · กดใส่ครบเซ็ต setlv10 (+160 HP, +16 DEF, ATK x1.15)',
+    shortEffect: 'Lv.10+ · กดใส่ครบเซ็ต setlv10 (+155 HP, +16 DEF, ATK x1.14)',
     rarity: 'rare',
     buyGold: 1950,
     sellGold: 360,
@@ -767,7 +1185,7 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'set_lv20',
     nameTh: 'เซ็ตองครักษ์ราชันย์ (Lv.20)',
     category: 'equipment',
-    shortEffect: 'Lv.20+ · กดใส่ครบเซ็ต setlv20 (+295 HP, +30 DEF, ATK x1.26)',
+    shortEffect: 'Lv.20+ · กดใส่ครบเซ็ต setlv20 (+285 HP, +28 DEF, ATK x1.24)',
     rarity: 'rare',
     buyGold: 4600,
     sellGold: 850,
@@ -777,7 +1195,7 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'set_lv30',
     nameTh: 'เซ็ตขุนพลปีกแสง (Lv.30)',
     category: 'equipment',
-    shortEffect: 'Lv.30+ · กดใส่ครบเซ็ต setlv30 (+465 HP, +46 DEF, ATK x1.38)',
+    shortEffect: 'Lv.30+ · กดใส่ครบเซ็ต setlv30 (+445 HP, +44 DEF, ATK x1.35)',
     rarity: 'epic',
     buyGold: 10500,
     sellGold: 1850,
@@ -787,7 +1205,7 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'set_lv40',
     nameTh: 'เซ็ตมหาอัศวินสวรรค์ (Lv.40)',
     category: 'equipment',
-    shortEffect: 'Lv.40+ · กดใส่ครบเซ็ต setlv40 (+700 HP, +68 DEF, ATK x1.54)',
+    shortEffect: 'Lv.40+ · กดใส่ครบเซ็ต setlv40 (+660 HP, +64 DEF, ATK x1.50)',
     rarity: 'epic',
     sellGold: 4200,
     setTier: 'lv40',
@@ -796,10 +1214,19 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
     id: 'set_lv50',
     nameTh: 'เซ็ตเทพเซราฟิมนิรันดร์ (Lv.50)',
     category: 'equipment',
-    shortEffect: 'Lv.50+ · กดใส่ครบเซ็ต setlv50 (+1,020 HP, +96 DEF, ATK x1.74)',
+    shortEffect: 'Lv.50+ · กดใส่ครบเซ็ต setlv50 (+940 HP, +90 DEF, ATK x1.68)',
     rarity: 'legendary',
     sellGold: 9500,
     setTier: 'lv50',
+  },
+  set_lv75: {
+    id: 'set_lv75',
+    nameTh: 'เซ็ตราชันย์จักรวาลนิรันดร์ (Lv.75)',
+    category: 'equipment',
+    shortEffect: 'Lv.75+ · กดใส่ครบเซ็ตจักรวาล (+1380 HP, +132 DEF, ATK x1.92)',
+    rarity: 'legendary',
+    sellGold: 22000,
+    setTier: 'lv75',
   },
   ...(Object.fromEntries(
     CASH_POTION_IDS.map((id) => {
@@ -817,6 +1244,30 @@ export const BAG_ITEM_DEFS: Record<BagItemId, BagItemDef> = {
       ];
     }),
   ) as Record<CashPotionId, BagItemDef>),
+  ...(Object.fromEntries(
+    UTILITY_SCROLL_IDS.map((id) => {
+      const s = UTILITY_SCROLL_DEFS[id];
+      return [
+        id,
+        {
+          id,
+          nameTh: s.nameTh,
+          category: 'consumable',
+          shortEffect: s.shortEffect,
+          rarity: s.rarity,
+          ...(s.buyGold !== undefined ? { buyGold: s.buyGold } : {}),
+          ...(s.buyCash !== undefined ? { buyCash: s.buyCash } : {}),
+        } satisfies BagItemDef,
+      ];
+    }),
+  ) as Record<UtilityScrollId, BagItemDef>),
+  sealed_option_scroll: {
+    id: 'sealed_option_scroll',
+    nameTh: 'ใบกักออฟชั่น (บรรจุแล้ว)',
+    category: 'consumable',
+    shortEffect: 'คลิกใช้งานเพื่อใส่ออฟชั่นที่กักไว้ลงในอุปกรณ์ระดับเดียวกัน',
+    rarity: 'legendary',
+  },
   ...GENERATED_PIECE_DEFS,
 };
 
@@ -829,6 +1280,8 @@ export interface BagGridEntry {
   upgradeLevel?: number;
   specialOptions?: GearSpecialOption[];
   expiresAt?: number;
+  sealedScrollId?: string;
+  sealedLevel?: number;
 }
 
 export const MAX_BAG_SLOTS = 200;
@@ -855,6 +1308,24 @@ export function buildBagGridEntries(
     for (const id of CASH_POTION_IDS) {
       const c = inv.cashPotions[id] ?? 0;
       if (c > 0) list.push({ itemId: id, count: c, equipped: false });
+    }
+  }
+  if (inv.utilityScrolls) {
+    for (const id of UTILITY_SCROLL_IDS) {
+      const c = inv.utilityScrolls[id] ?? 0;
+      if (c > 0) list.push({ itemId: id, count: c, equipped: false });
+    }
+  }
+  if (inv.sealedOptionScrolls && inv.sealedOptionScrolls.length > 0) {
+    for (const sealed of inv.sealedOptionScrolls) {
+      list.push({
+        itemId: 'sealed_option_scroll',
+        count: 1,
+        equipped: false,
+        sealedScrollId: sealed.id,
+        sealedLevel: sealed.requiredLevel,
+        specialOptions: sealed.options,
+      });
     }
   }
   if (inv.ancientKeys > 0) list.push({ itemId: 'ancient_key', count: inv.ancientKeys, equipped: false });
@@ -928,28 +1399,31 @@ export function buildBagGridEntries(
     }
   }
 
-  const finalEntries =
-    sortMode === 'power_desc'
-      ? [...list].sort((a, b) => {
-          const ap = parseGearPieceItemId(a.itemId);
-          const bp = parseGearPieceItemId(b.itemId);
-          if (ap && !bp) return -1;
-          if (!ap && bp) return 1;
-          if (ap && bp) {
-            const aUpg = a.upgradeLevel ?? inv.gearUpgradeLevels?.[ap.tier]?.[ap.piece] ?? 0;
-            const bUpg = b.upgradeLevel ?? inv.gearUpgradeLevels?.[bp.tier]?.[bp.piece] ?? 0;
-            const aOpts = a.specialOptions ?? (!inv.gearItems ? inv.gearSpecialOptions?.[makeSpecialOptionKey(ap.tier, ap.piece)] : undefined);
-            const bOpts = b.specialOptions ?? (!inv.gearItems ? inv.gearSpecialOptions?.[makeSpecialOptionKey(bp.tier, bp.piece)] : undefined);
-            const aScore = computeGearPiecePowerScore(ap.tier, ap.piece, aUpg, aOpts);
-            const bScore = computeGearPiecePowerScore(bp.tier, bp.piece, bUpg, bOpts);
-            if (bScore !== aScore) return bScore - aScore;
-            if (a.equipped !== b.equipped) return a.equipped ? -1 : 1;
-            if (bUpg !== aUpg) return bUpg - aUpg;
-            return ARMOR_SET_ORDER.indexOf(bp.tier) - ARMOR_SET_ORDER.indexOf(ap.tier);
-          }
-          return 0;
-        })
-      : list;
+  const finalEntries = [...list].sort((a, b) => {
+    // Equipped items always stay at the very top of the bag
+    if (a.equipped !== b.equipped) return a.equipped ? -1 : 1;
+
+    if (sortMode === 'power_desc') {
+      const ap = parseGearPieceItemId(a.itemId);
+      const bp = parseGearPieceItemId(b.itemId);
+      if (ap && !bp) return -1;
+      if (!ap && bp) return 1;
+      if (ap && bp) {
+        const aUpg = a.upgradeLevel ?? inv.gearUpgradeLevels?.[ap.tier]?.[ap.piece] ?? 0;
+        const bUpg = b.upgradeLevel ?? inv.gearUpgradeLevels?.[bp.tier]?.[bp.piece] ?? 0;
+        const aOpts = a.specialOptions ?? (!inv.gearItems ? inv.gearSpecialOptions?.[makeSpecialOptionKey(ap.tier, ap.piece)] : undefined);
+        const bOpts = b.specialOptions ?? (!inv.gearItems ? inv.gearSpecialOptions?.[makeSpecialOptionKey(bp.tier, bp.piece)] : undefined);
+        const aScore = computeGearPiecePowerScore(ap.tier, ap.piece, aUpg, aOpts);
+        const bScore = computeGearPiecePowerScore(bp.tier, bp.piece, bUpg, bOpts);
+        if (bScore !== aScore) return bScore - aScore;
+        if (bUpg !== aUpg) return bUpg - aUpg;
+        return ARMOR_SET_ORDER.indexOf(bp.tier) - ARMOR_SET_ORDER.indexOf(ap.tier);
+      }
+      return 0;
+    }
+
+    return 0;
+  });
 
   return finalEntries.slice(0, MAX_BAG_SLOTS).map((entry, idx) => ({
     ...entry,

@@ -5,9 +5,16 @@ import {
   ASSASSIN_WOLF_SKILL_SHEET_URL,
 } from '../config/assetManifest';
 import type { ArmorSetTier } from '../game/progression';
+import type { CharacterClass } from '../game/mapData';
 
 export const DUAL_SWORDS_SKILL_SHEET_URL =
   '/src/assets/images/skill_icons_dual_swords_1797192189290.jpg';
+export const KNIGHT_LV75_SET_SHEET_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjqgUjreQpVSJB1f0aJ0mfPX8PbKZg0Pi-58-lRrD4EtWT_UYb-2hB4eDpZSSSJYU7uOwjZFTr8ne2orJlkSFVQNVkcK6W4y_z3BLOudBvrPwOZe8JtV4DgiWOBMCkbwxL1QYZ0X8086ew6TsUQabzyYyhdL1fmwFH_CdJVQusa82NhiKCFUWa9vPv85k1E/s2304/6482.png';
+export const ASSASSIN_LV75_SET_SHEET_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgcZx00VBmMdJKPBLYHbTAa0qI1xHISDrjL-qKIJXG8g6lUksEtnCcGZmpwQRbzCsZ8-IEW8FLEDJCoM8RPPFqWQkNZ86jX9FjYa7-dpRxW8zdmGJIOJRmbg-3k3y8oS_09-zKb_zxoE3BQLsxPh4wglRb4tmHQN2t97OuIQrH7xHtAOkOylmoragP-qtD-/s2304/6480.png';
+export const LV75_WEAPON_SET_SHEET_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjvEXflGr6u2CD-oTJ5TUeah7qrzQx9pfr21G_A3oWuNYKAxk6aQl_Omup4AZH0syp9tldH7pgH5kMmzio_B8guhFEzRsK5WctEAffcr0Ydhn3WQE_4LTtCZlnu-kC0rUpLd-THNmu8xzvV7VAzxuYL1Al-94E5XnPe1MZj8ebrqOp1mSCyEjkZ1vSoj0sg/s2048/6452.jpg';
 export const ELF_SET_SHEET_URLS: Record<ArmorSetTier, string> = {
   lv1: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhz32n8H7bPGBCnv1KpoCncSxBp4rjkIjG42sjpu5retzejdbikd6JvzIag5YSBw9MA3SUh67H4lEvF9wtOHpwDpY19VTNzjq5AltUzhMdlc2hRQpVdtVwrxe5LkX7jdrEfR8-pOPtNsRuKnlB0knuxE2igBWlrTfASUx1Ye0LVAnKYJkRXp6H9IOEeCIry/s2304/4438.png',
   lv10: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgrGlhZ8cWi3WonhTWRp-OTZUl3gQ1FUfaQTitA_nf8ymXIOKmAC6H_Kt29GgHB2sAnws5-rWRg0YVnWaWSCS155Cuku1rlbeJSMb3G7vqLFH1L2H8pjf9bF_0JA7lEH40EnkNm0PEnA5RsDjE1ZIpxYwRg15Zxn2Xy9ZegxYBoITa53Ws1kerOaToUEBiI/s2304/4437.png',
@@ -15,6 +22,7 @@ export const ELF_SET_SHEET_URLS: Record<ArmorSetTier, string> = {
   lv30: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjHL73wLQgwfd5EieLerpVnWX-HDAX2EZJ9RrSfAAxLNZQPVqIN4SNik5MC41sRaOpS-i_21dB71ZyrNocu4f7JQWwO-r4BSFO2cugRSDQHOj1OWHh6emOPfeuOCjZDIlI1NwB0tASPHQXizVvWcFHEKrV20L_zhc_Uvs55xZ3JkAwIC_1BVCOPB8MMzPv4/s2304/4436.png',
   lv40: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEh6aWao6fJcA27moKs792eAboZU4OTAuxmJWFrgpSGZPtxVt260eutKHj9kPEiEHgWCTxd6qLDzckPCgq_dXwP3wMP1sTdWwgBtqIkutR-SZ1tzNAHrj_0eEy67MspscPsHbnmk24pjE7ipV33j_y13gNflQH7wLGLd8c53TPC-ZkShhSOPtl08jpslHykw/s2304/4435.png',
   lv50: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjMwaHSqKeWiQgphElpwLk-6PCySvGHN-n0CMgXFO3TJwomrlz04AAmKMcNTV1Jv0K03zgKuK3WDZ1RFRskT05QPX18p2D5k-UxIZCfNXoDQcDdK06bBq5VMWGkX4kbGYZOd8jXWNnsRN9GOu7WMXWbe1c6CJc5spbVetuhsM_P4asVhUoTI-h5XHCU3aH-/s2304/4434.png',
+  lv75: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjiZ0RKU60anKYKtELzlJLZnGGkvR2OM03eUhm9Q3HChbu2T4KShPd_6Fq5pkOyBt8q9xdU7TyeYZvZkZik6vKavxvKG6y0FgfdF6Nlqz6P_ioP_rpm379P-pZjzjMK18Tfaua6rpzplzSZvKOdaKK-hHOWg8HPe8X9kQX2uBruL86wgppOeSRQlIOTJABY/s2304/6481.png',
 };
 export const BOW_ICONS_SHEET_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgSNA6LKNEEQpIXPsouE3VSsS8_MuXeL_RO_R4y-rJn8T9Jq6btLUR2lFlA634aRtEn2ZhUq7uvOkKN0Oa8aJSRNrJBu4rPCnvPN_I4XU5X9YJvvUd3XT9SCzLibGsfa2a3hUX385GP0-n23s28o9CKNyyJYjSFEGiDKfgrhVp9bNvgoXd5CN3ZMtwnGYiQ/s2496/3756.png';
@@ -33,9 +41,10 @@ export const MAGE_SET_SHEET_URLS: Record<ArmorSetTier, string> = {
   lv30: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEitWUw7qDor7XVF-B0zaDxmzYpW5i1ZnqSVncHOef42CnUHMgIodOM0Emu1HQdGeyuBvQ5UhVkXPs0QKuXaXaEhrVaOlpGHsVV7fCqONy9XaMQQP_BGm7rEfJLp8A41KLstIs2FYCN-G7OoJMARD-p0cVp3AFizfYXro1IQZeoWMlDOwyABppKS4boyV4o7/s2048/4788.png',
   lv40: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEgLpHyW96w-7ZIghE3NO6o3rr5QW_ldN1HaQWxSr960Z-dz6dvw_dgzmOkBnIm6GeIcG7IcMzw1ONc0MRK_O3H6D5kf-0zwuPK_XHRESC7i9hGxikxNzu1_6x3TTj_eWzAgGnj7L2PKDIcb_iU5PknZtoCvsfHxYoepPB3NZuAAfRZQ3ThMyNoXPG2xh8pA/s2048/4791.png',
   lv50: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhirbWXnlWVFys4VUQZHGbehJaB4qMptLgBOrwh4R1pBNtgnLoncA5cWiIo37p4EBmkPII8Cijjcs6-Co5CQ-TeYg7gAi77JCBbKAzQnCPsqUd9G2Mtryv0-W7TUcCaNoE8Cmm23N_F12YCW3er-CKZtrba6iuPKgqtqQ7KMgA0gUSCEv24VoMJQw-5y0HZ/s2048/4789.png',
+  lv75: 'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhGnpPQKts9nlfXMtnpmQn2OX6IBjj4ovuqYAecaBh7lXfDgULZHTGbW2WxK_tgA_FFMOn7VOWeCPVPS2Gr93xA34Rv8UIzpU-CtSSw5leJC0ELKCiiZNW7MoYsNwhVjlVsbWZlEOzc7bxrDAnm8nRdplwJa_bBl0XqpYeI-9gQZCLFQIqTIOZ9Yq-mpdT1/s2304/6483.png',
 };
 
-export type SheetBackgroundMode = 'dark' | 'light' | 'alpha';
+export type SheetBackgroundMode = 'dark' | 'light' | 'alpha' | 'dark_card';
 
 export interface SpriteIconSpec {
   sheetUrl: string;
@@ -50,6 +59,7 @@ export interface SpriteIconSpec {
   cellBottomCropRatio?: number;
   colXRanges?: ReadonlyArray<readonly [number, number]>;
   rowYRanges?: ReadonlyArray<readonly [number, number]>;
+  recolorMode?: 'green_to_orange';
 }
 
 const processedIconCache = new Map<string, string>();
@@ -61,7 +71,8 @@ function makeSpecCacheKey(spec: SpriteIconSpec, index: number): string {
   const bottomCrop = spec.cellBottomCropRatio ?? 0;
   const colRanges = spec.colXRanges ? spec.colXRanges.map((r) => `${r[0]}:${r[1]}`).join(',') : '';
   const rowRanges = spec.rowYRanges ? spec.rowYRanges.map((r) => `${r[0]}:${r[1]}`).join(',') : '';
-  return `${spec.sheetUrl}|${spec.cols}x${spec.rows}|${spec.bgMode}|p${pad}|i${inset}|b${bottomCrop}|c${colRanges}|r${rowRanges}|${index}`;
+  const recolor = spec.recolorMode ?? '';
+  return `${spec.sheetUrl}|${spec.cols}x${spec.rows}|${spec.bgMode}|p${pad}|i${inset}|b${bottomCrop}|c${colRanges}|r${rowRanges}|rc${recolor}|${index}`;
 }
 
 function loadCorsImage(url: string, withCors: boolean): Promise<HTMLImageElement> {
@@ -94,6 +105,20 @@ function isBackgroundPixel(
     if (maxCh <= 24 && luma <= 20) return { bg: true, softFactor: 0 };
     if (maxCh <= 46 && luma <= 38) {
       const t = (luma - 18) / 20;
+      return { bg: false, softFactor: Math.max(0, Math.min(1, t)) };
+    }
+    return { bg: false, softFactor: 1 };
+  }
+  if (mode === 'dark_card') {
+    const maxCh = Math.max(r, g, b);
+    const minCh = Math.min(r, g, b);
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    const sat = maxCh > 0 ? (maxCh - minCh) / maxCh : 0;
+    if ((maxCh <= 65 && luma <= 52) || (sat < 0.25 && luma < 72)) {
+      return { bg: true, softFactor: 0 };
+    }
+    if (sat < 0.3 && luma < 86) {
+      const t = (luma - 70) / 16;
       return { bg: false, softFactor: Math.max(0, Math.min(1, t)) };
     }
     return { bg: false, softFactor: 1 };
@@ -252,13 +277,62 @@ function cropTrimTransparentCell(
   return outCanvas.toDataURL('image/png');
 }
 
+function recolorImageDataGreenToOrange(imageData: ImageData): void {
+  const { data } = imageData;
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3];
+    if (a <= 8) continue;
+    const r = data[i] / 255;
+    const g = data[i + 1] / 255;
+    const b = data[i + 2] / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    if (d < 0.04 || max < 0.06) continue;
+    const l = (max + min) * 0.5;
+    const s = d / (1 - Math.abs(2 * l - 1) || 1);
+    if (s < 0.14) continue;
+
+    let h = 0;
+    if (max === r) {
+      h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+    } else if (max === g) {
+      h = ((b - r) / d + 2) * 60;
+    } else {
+      h = ((r - g) / d + 4) * 60;
+    }
+
+    // Smoothly recolor emerald/jade/teal greens (68°–195°) to rich fiery orange (22°–38°)
+    if (h >= 68 && h <= 195) {
+      const edgeFade =
+        h < 88 ? (h - 68) / 20 : h > 175 ? (195 - h) / 20 : 1;
+      const targetHue = 22 + ((h - 68) / 127) * 16; // vivid sunset-amber orange
+      const newS = Math.min(1, Math.max(s, s * 1.12 + 0.08));
+      const newL = Math.min(0.92, l * 1.06 + 0.02);
+
+      const c = (1 - Math.abs(2 * newL - 1)) * newS;
+      const x = c * (1 - Math.abs(((targetHue / 60) % 2) - 1));
+      const m = newL - c * 0.5;
+      const nr = (c + m) * 255;
+      const ng = (x + m) * 255;
+      const nb = m * 255;
+
+      const t = Math.max(0, Math.min(1, edgeFade));
+      data[i] = Math.round(data[i] * (1 - t) + nr * t);
+      data[i + 1] = Math.round(data[i + 1] * (1 - t) + ng * t);
+      data[i + 2] = Math.round(data[i + 2] * (1 - t) + nb * t);
+    }
+  }
+}
+
 async function sliceAndCleanSheet(spec: SpriteIconSpec): Promise<string[]> {
   const pad = spec.padRatio ?? 0.08;
   const inset = spec.insetCropRatio ?? 0;
   const bottomCrop = Math.max(0, Math.min(0.45, spec.cellBottomCropRatio ?? 0));
   const colRanges = spec.colXRanges ? spec.colXRanges.map((r) => `${r[0]}:${r[1]}`).join(',') : '';
   const rowRanges = spec.rowYRanges ? spec.rowYRanges.map((r) => `${r[0]}:${r[1]}`).join(',') : '';
-  const jobKey = `${spec.sheetUrl}|${spec.cols}x${spec.rows}|${spec.bgMode}|p${pad}|i${inset}|b${bottomCrop}|c${colRanges}|r${rowRanges}`;
+  const recolor = spec.recolorMode ?? '';
+  const jobKey = `${spec.sheetUrl}|${spec.cols}x${spec.rows}|${spec.bgMode}|p${pad}|i${inset}|b${bottomCrop}|c${colRanges}|r${rowRanges}|rc${recolor}`;
   const existing = inFlightSheetJobs.get(jobKey);
   if (existing) return existing;
 
@@ -330,6 +404,9 @@ async function sliceAndCleanSheet(spec: SpriteIconSpec): Promise<string[]> {
       );
       const raw = cellCtx.getImageData(0, 0, srcW, srcH);
       floodFillRemoveBackground(raw, spec.bgMode);
+      if (spec.recolorMode === 'green_to_orange') {
+        recolorImageDataGreenToOrange(raw);
+      }
       cellCtx.putImageData(raw, 0, 0);
       const cleanDataUrl = cropTrimTransparentCell(
         cellCanvas,
@@ -365,6 +442,7 @@ const TIER_TO_INDEX: Record<ArmorSetTier, number> = {
   lv30: 3,
   lv40: 4,
   lv50: 5,
+  lv75: 5,
 };
 
 export function getDualSwordSkillIconSpec(slotIndex: number): SpriteIconSpec {
@@ -466,6 +544,136 @@ export function getAssassinWolfSkillIconSpec(slotIndex: number): SpriteIconSpec 
   };
 }
 
+const LV75_STANDARD_PIECE_INDEX: Record<'helm' | 'armor' | 'arms' | 'boots', number> = {
+  helm: 0,
+  arms: 1,
+  armor: 2,
+  boots: 3,
+};
+
+const LV75_MAGE_PIECE_INDEX: Record<'helm' | 'armor' | 'arms' | 'boots', number> = {
+  helm: 0,
+  arms: 1,
+  boots: 2,
+  armor: 3,
+};
+
+const LV75_ARMOR_SHEET_LAYOUT: Record<
+  CharacterClass,
+  {
+    sheetUrl: string;
+    colXRanges: ReadonlyArray<readonly [number, number]>;
+    rowYRanges: ReadonlyArray<readonly [number, number]>;
+    pieceIndex: Record<'helm' | 'armor' | 'arms' | 'boots', number>;
+  }
+> = {
+  knight: {
+    sheetUrl: KNIGHT_LV75_SET_SHEET_URL,
+    colXRanges: [
+      [0.172, 0.470],
+      [0.530, 0.827],
+    ],
+    rowYRanges: [
+      [0.097, 0.438],
+      [0.568, 0.909],
+    ],
+    pieceIndex: LV75_STANDARD_PIECE_INDEX,
+  },
+  mage: {
+    sheetUrl: MAGE_SET_SHEET_URLS.lv75,
+    colXRanges: [
+      [0.150, 0.468],
+      [0.530, 0.849],
+    ],
+    rowYRanges: [
+      [0.080, 0.440],
+      [0.567, 0.922],
+    ],
+    pieceIndex: LV75_MAGE_PIECE_INDEX,
+  },
+  elf: {
+    sheetUrl: ELF_SET_SHEET_URLS.lv75,
+    colXRanges: [
+      [0.150, 0.459],
+      [0.542, 0.850],
+    ],
+    rowYRanges: [
+      [0.089, 0.440],
+      [0.566, 0.918],
+    ],
+    pieceIndex: LV75_STANDARD_PIECE_INDEX,
+  },
+  assassin: {
+    sheetUrl: ASSASSIN_LV75_SET_SHEET_URL,
+    colXRanges: [
+      [0.136, 0.434],
+      [0.566, 0.864],
+    ],
+    rowYRanges: [
+      [0.088, 0.442],
+      [0.566, 0.918],
+    ],
+    pieceIndex: LV75_STANDARD_PIECE_INDEX,
+  },
+};
+
+export function getLv75ArmorPieceIconSpec(
+  characterClass: CharacterClass,
+  piece: 'helm' | 'armor' | 'arms' | 'boots',
+): SpriteIconSpec {
+  const layout = LV75_ARMOR_SHEET_LAYOUT[characterClass] ?? LV75_ARMOR_SHEET_LAYOUT.knight;
+  return {
+    sheetUrl: layout.sheetUrl,
+    cols: 2,
+    rows: 2,
+    index: layout.pieceIndex[piece] ?? 2,
+    bgMode: 'dark_card',
+    padRatio: 0.04,
+    insetCropRatio: 0.015,
+    colXRanges: layout.colXRanges,
+    rowYRanges: layout.rowYRanges,
+    fallbackImageUrl: `/ui/sets/lv50_${piece}.webp`,
+  };
+}
+
+/**
+ * Verified 2x2 layout for 6452.jpg:
+ * - index 0 (Top-Left):     Red Dragon Wing Dagger (assassin)
+ * - index 1 (Top-Right):    Emerald Winged Bow (elf)
+ * - index 2 (Bottom-Left):  Purple Cosmic Crystal Staff (mage)
+ * - index 3 (Bottom-Right): Golden Winged Sun Sword (knight)
+ */
+const LV75_WEAPON_INDEX: Record<'sword' | 'bow' | 'orb' | 'dagger', number> = {
+  dagger: 0,
+  bow: 1,
+  orb: 2,
+  sword: 3,
+};
+
+export function getLv75WeaponIconSpec(
+  weapon: 'sword' | 'bow' | 'orb' | 'dagger',
+): SpriteIconSpec {
+  return {
+    sheetUrl: LV75_WEAPON_SET_SHEET_URL,
+    cols: 2,
+    rows: 2,
+    index: LV75_WEAPON_INDEX[weapon] ?? 3,
+    bgMode: 'dark_card',
+    padRatio: 0.02,
+    insetCropRatio: 0.008,
+    colXRanges: [
+      [0.015, 0.49],
+      [0.51, 0.985],
+    ],
+    rowYRanges: [
+      [0.015, 0.49],
+      [0.51, 0.985],
+    ],
+    ...(weapon === 'bow' ? { recolorMode: 'green_to_orange' as const } : {}),
+    fallbackImageUrl: `/ui/sets/kings2_${weapon}.webp`,
+  };
+}
+
 const ELF_PIECE_INDEX: Record<'helm' | 'armor' | 'arms' | 'boots', number> = {
   helm: 0,
   armor: 1,
@@ -487,6 +695,9 @@ export function getElfPieceIconSpec(
   piece: 'helm' | 'armor' | 'arms' | 'boots',
   tier: ArmorSetTier,
 ): SpriteIconSpec {
+  if (tier === 'lv75') {
+    return getLv75ArmorPieceIconSpec('elf', piece);
+  }
   return {
     sheetUrl: ELF_SET_SHEET_URLS[tier] ?? ELF_SET_SHEET_URLS.lv1,
     cols: 2,
@@ -526,6 +737,9 @@ export function getMagePieceIconSpec(
   piece: 'helm' | 'armor' | 'arms' | 'boots',
   tier: ArmorSetTier,
 ): SpriteIconSpec {
+  if (tier === 'lv75') {
+    return getLv75ArmorPieceIconSpec('mage', piece);
+  }
   return {
     sheetUrl: MAGE_SET_SHEET_URLS[tier] ?? MAGE_SET_SHEET_URLS.lv1,
     cols: 2,
@@ -609,6 +823,9 @@ export function getAssassinPieceIconSpec(
   piece: 'helm' | 'armor' | 'arms' | 'boots' | 'dagger',
   tier: ArmorSetTier,
 ): SpriteIconSpec {
+  if (tier === 'lv75' && piece !== 'dagger') {
+    return getLv75ArmorPieceIconSpec('assassin', piece);
+  }
   const row = ASSASSIN_PIECE_ROW[piece] ?? 1;
   const col = TIER_TO_INDEX[tier] ?? 0;
   return {
@@ -634,6 +851,10 @@ export function preloadCustomIconSheets(): void {
     void sliceAndCleanSheet(getElfPieceIconSpec('armor', tier)).catch(() => {});
     void sliceAndCleanSheet(getMagePieceIconSpec('armor', tier)).catch(() => {});
   }
+  for (const cls of ['knight', 'elf', 'mage', 'assassin'] as const) {
+    void sliceAndCleanSheet(getLv75ArmorPieceIconSpec(cls, 'armor')).catch(() => {});
+  }
+  void sliceAndCleanSheet(getLv75WeaponIconSpec('sword')).catch(() => {});
   void sliceAndCleanSheet(getAssassinPieceIconSpec('armor', 'lv1')).catch(() => {});
   void sliceAndCleanSheet(getBowIconSpec('lv1')).catch(() => {});
   void sliceAndCleanSheet(getOrbIconSpec('lv1')).catch(() => {});

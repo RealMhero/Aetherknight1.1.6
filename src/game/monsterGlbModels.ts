@@ -22,6 +22,13 @@ import {
   disposeUnusedGltfScene,
 } from './performanceOptimizer';
 import { shouldUseLowMemoryAssetMode } from './settings';
+import {
+  disposeShadowReaperBossGlbs,
+  preloadShadowReaperBossGlbs,
+  SHADOW_REAPER_GLB_FILES,
+} from './shadowReaperBoss';
+
+const COMPOSITE_BOSS_GLB_SET = new Set<string>(['aura-v1.glb', ...SHADOW_REAPER_GLB_FILES]);
 
 export interface CachedMonsterSubMesh {
   geometry: THREE.BufferGeometry;
@@ -94,7 +101,7 @@ export const ALL_MONSTER_GLB_FILES: readonly string[] = Array.from(
     [
       ...Object.values(MONSTER_TIER_STATS).map((s) => s.glbFile),
       ...DEMON_DUNGEON_GLB_FILES,
-    ].filter((f) => f !== 'aura-v1.glb'),
+    ].filter((f) => !COMPOSITE_BOSS_GLB_SET.has(f)),
   ),
 );
 
@@ -158,6 +165,9 @@ export function disposeMonsterGlbFiles(glbFiles: readonly string[]): void {
     assetCache.delete(file);
     failedGlbs.delete(file);
   }
+  if (glbFiles.some((f) => (SHADOW_REAPER_GLB_FILES as readonly string[]).includes(f))) {
+    disposeShadowReaperBossGlbs();
+  }
 }
 
 export function getMonsterGlbFilesForMap(
@@ -167,14 +177,16 @@ export function getMonsterGlbFilesForMap(
   const neededFiles = new Set<string>();
   for (const sp of mapData.monsterSpawns) {
     const stats = MONSTER_TIER_STATS[sp.kind];
-    if (stats?.glbFile && stats.glbFile !== 'aura-v1.glb') neededFiles.add(stats.glbFile);
+    if (stats?.glbFile && !COMPOSITE_BOSS_GLB_SET.has(stats.glbFile)) neededFiles.add(stats.glbFile);
   }
   if (bossKind) {
     const bossStats = MONSTER_TIER_STATS[bossKind];
-    if (bossStats?.glbFile && bossStats.glbFile !== 'aura-v1.glb') neededFiles.add(bossStats.glbFile);
+    if (bossStats?.glbFile && !COMPOSITE_BOSS_GLB_SET.has(bossStats.glbFile)) neededFiles.add(bossStats.glbFile);
   }
   if (mapData.biome === 'demon_dungeon') {
-    for (const f of DEMON_DUNGEON_GLB_FILES) neededFiles.add(f);
+    for (const f of DEMON_DUNGEON_GLB_FILES) {
+      if (!COMPOSITE_BOSS_GLB_SET.has(f)) neededFiles.add(f);
+    }
   }
   return Array.from(neededFiles);
 }
@@ -557,7 +569,17 @@ export async function preloadMonsterGlbModelsForMap(
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(concurrency, total) }, () => worker()));
+  const needsReaper = mapData.biome === 'demon_dungeon' || bossKind === 'lv70_dungeon_finalboss';
+  await Promise.all([
+    ...Array.from({ length: Math.min(concurrency, total) }, () => worker()),
+    ...(needsReaper
+      ? [
+          preloadShadowReaperBossGlbs(onBytes).catch((err) => {
+            console.warn('Failed to preload Shadow Reaper boss GLBs:', err);
+          }),
+        ]
+      : []),
+  ]);
 }
 
 export async function preloadAllMonsterGlbModels(

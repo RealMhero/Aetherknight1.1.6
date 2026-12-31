@@ -1,4 +1,6 @@
 import { isValidHotbarEntry } from './hotbar';
+import { isCashPotionId, type CashPotionId } from './inventory';
+import { getActiveLanguage, type GameLanguage } from '../config/i18n';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 export type TargetFps = 'max' | 30 | 45 | 60 | 90 | 120 | 144;
@@ -22,6 +24,19 @@ export function isMobileDevice(): boolean {
   const touchTablet =
     navigator.maxTouchPoints > 1 && Math.min(window.screen.width, window.screen.height) <= 1024;
   return uaMobile || touchTablet;
+}
+
+export function isDesktopPlatform(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return true;
+  if (isMobileDevice()) return false;
+  try {
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 1) {
+      return false;
+    }
+  } catch {
+    // ignore matchMedia errors
+  }
+  return true;
 }
 
 export function isLowEndMobileDevice(): boolean {
@@ -126,6 +141,7 @@ export interface GameSettings {
   sfxVolume: number;
   sfxMuted: boolean;
   vocalMuted: boolean;
+  language?: GameLanguage;
 }
 
 export function getDefaultGameSettings(): GameSettings {
@@ -142,6 +158,7 @@ export function getDefaultGameSettings(): GameSettings {
     sfxVolume: 0.9,
     sfxMuted: false,
     vocalMuted: false,
+    language: getActiveLanguage(),
   };
 }
 
@@ -173,6 +190,8 @@ export function loadGameSettings(): GameSettings {
       sfxVolume: clampVolume(parsed.sfxVolume, defaults.sfxVolume),
       sfxMuted: false,
       vocalMuted: false,
+      language:
+        parsed.language === 'th' || parsed.language === 'en' ? parsed.language : getActiveLanguage(),
     };
   } catch {
     return defaults;
@@ -249,8 +268,11 @@ const VALID_ASSASSIN_BUFF_SKILLS = new Set(['assassin_buff_5', 'assassin_buff_45
 const VALID_ASSASSIN_NORMAL_SKILLS = new Set([...LEGACY_ASSASSIN_NORMAL_SKILLS, ...VALID_ASSASSIN_BUFF_SKILLS]);
 const VALID_ASSASSIN_SERAPH_SKILLS = new Set(DEFAULT_SKILL_HOTBARS.assassin.seraph);
 
+export type AutoHuntSkillOrderMode = 'cooldown' | 'sequence';
+
 export interface AutoHuntPreferences {
   radius: number; // 5..15 meters
+  skillOrderMode: AutoHuntSkillOrderMode;
   skills: {
     knight: string[];
     elf: string[];
@@ -263,6 +285,7 @@ export interface AutoHuntPreferences {
     mage: string[];
     assassin: string[];
   };
+  autoPotions: CashPotionId[];
   autoPickup: boolean;
   autoHpPotion: boolean;
   autoHpThreshold: number; // 20..95 %
@@ -274,6 +297,7 @@ export interface AutoHuntPreferences {
 export function getDefaultAutoHuntPreferences(): AutoHuntPreferences {
   return {
     radius: 10,
+    skillOrderMode: 'cooldown',
     skills: {
       knight: Array(9).fill(''),
       elf: Array(9).fill(''),
@@ -286,6 +310,7 @@ export function getDefaultAutoHuntPreferences(): AutoHuntPreferences {
       mage: [],
       assassin: [],
     },
+    autoPotions: [],
     autoPickup: true,
     autoHpPotion: true,
     autoHpThreshold: 65,
@@ -353,8 +378,11 @@ export function sanitizeAutoHuntPreferences(raw: unknown): AutoHuntPreferences {
     typeof src.autoDivineThreshold === 'number' && Number.isFinite(src.autoDivineThreshold)
       ? Math.max(15, Math.min(85, Math.round(src.autoDivineThreshold)))
       : d.autoDivineThreshold;
+  const skillOrderMode: AutoHuntSkillOrderMode =
+    src.skillOrderMode === 'sequence' ? 'sequence' : 'cooldown';
   return {
     radius,
+    skillOrderMode,
     skills: {
       knight: sanitizeAutoSlots(src.skills?.knight, VALID_KNIGHT_COMBAT_SKILLS),
       elf: sanitizeAutoSlots(src.skills?.elf, VALID_ELF_COMBAT_SKILLS),
@@ -367,6 +395,19 @@ export function sanitizeAutoHuntPreferences(raw: unknown): AutoHuntPreferences {
       mage: sanitizeAutoBuffList(src.buffs?.mage, src.skills?.mage, VALID_MAGE_BUFF_SKILLS),
       assassin: sanitizeAutoBuffList(src.buffs?.assassin, src.skills?.assassin, VALID_ASSASSIN_BUFF_SKILLS),
     },
+    autoPotions: (() => {
+      const out: CashPotionId[] = [];
+      const seen = new Set<string>();
+      if (Array.isArray(src.autoPotions)) {
+        for (const id of src.autoPotions) {
+          if (typeof id === 'string' && isCashPotionId(id) && !seen.has(id)) {
+            out.push(id);
+            seen.add(id);
+          }
+        }
+      }
+      return out;
+    })(),
     autoPickup: typeof src.autoPickup === 'boolean' ? src.autoPickup : d.autoPickup,
     autoHpPotion: typeof src.autoHpPotion === 'boolean' ? src.autoHpPotion : d.autoHpPotion,
     autoHpThreshold,
@@ -442,10 +483,54 @@ export interface PlayerPreferences {
   sfxVolume: number;
   skillHotbars?: SkillHotbarsConfig;
   hotbarsVersion?: number;
+  hotbarsUpdatedAt?: number;
   autoHunt?: AutoHuntPreferences;
 }
 
 const PREFS_KEY_PREFIX = 'aetherknight_user_prefs_v1_';
+
+function hasExtractableHotbars(parsed: Partial<PlayerPreferences> | null | undefined): boolean {
+  if (!parsed || typeof parsed !== 'object' || !parsed.skillHotbars || typeof parsed.skillHotbars !== 'object') {
+    return false;
+  }
+  return parsed.hotbarsVersion === HOTBAR_LAYOUT_VERSION || parsed.hotbarsVersion === undefined;
+}
+
+function getHotbarsTimestamp(parsed: Partial<PlayerPreferences> | null | undefined): number {
+  if (!parsed || typeof parsed !== 'object') return 0;
+  return typeof parsed.hotbarsUpdatedAt === 'number' && Number.isFinite(parsed.hotbarsUpdatedAt)
+    ? Math.max(0, Math.floor(parsed.hotbarsUpdatedAt))
+    : 0;
+}
+
+function readLocalPreferencesJson(storageKey: string): Partial<PlayerPreferences> | null {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Partial<PlayerPreferences>) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isLocalHotbarsNewerThanCloud(
+  rawCloudPrefs: unknown,
+  userId: string,
+  slotId: string,
+): boolean {
+  if (!userId || !slotId) return false;
+  const localSlotParsed = readLocalPreferencesJson(`${PREFS_KEY_PREFIX}${userId}_${slotId}`);
+  if (!hasExtractableHotbars(localSlotParsed)) return false;
+  const localTs = getHotbarsTimestamp(localSlotParsed);
+  if (localTs <= 0) return false;
+  const cloudParsed =
+    rawCloudPrefs && typeof rawCloudPrefs === 'object'
+      ? (rawCloudPrefs as Partial<PlayerPreferences>)
+      : null;
+  if (!hasExtractableHotbars(cloudParsed)) return true;
+  return localTs > getHotbarsTimestamp(cloudParsed);
+}
 
 export function sanitizePlayerPreferences(raw: unknown, userId = '', slotId = ''): PlayerPreferences {
   const base = loadGameSettings();
@@ -465,22 +550,47 @@ export function sanitizePlayerPreferences(raw: unknown, userId = '', slotId = ''
     sfxVolume: base.sfxVolume,
     skillHotbars: getDefaultSkillHotbars(),
     hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+    hotbarsUpdatedAt: 0,
     autoHunt: getDefaultAutoHuntPreferences(),
   };
+
+  const localSlotParsed =
+    userId && slotId ? readLocalPreferencesJson(`${PREFS_KEY_PREFIX}${userId}_${slotId}`) : null;
+  const localUserParsed = userId ? readLocalPreferencesJson(`${PREFS_KEY_PREFIX}${userId}`) : null;
+
   let candidate = raw;
   if ((!candidate || typeof candidate !== 'object') && userId) {
-    try {
-      const slotRaw = slotId
-        ? window.localStorage.getItem(`${PREFS_KEY_PREFIX}${userId}_${slotId}`)
-        : null;
-      const localRaw = slotRaw ?? window.localStorage.getItem(`${PREFS_KEY_PREFIX}${userId}`);
-      if (localRaw) candidate = JSON.parse(localRaw);
-    } catch {
-      // Ignore malformed local preferences
+    if (localSlotParsed) {
+      candidate = localSlotParsed;
+    } else if (localUserParsed) {
+      // Never bleed another character's hotbars from the account-wide fallback when a slotId is targeted
+      candidate = slotId
+        ? { ...localUserParsed, skillHotbars: undefined, autoHunt: undefined, hotbarsUpdatedAt: 0 }
+        : localUserParsed;
     }
   }
   if (!candidate || typeof candidate !== 'object') return defaults;
   const parsed = candidate as Partial<PlayerPreferences>;
+
+  const cloudHasHotbars = hasExtractableHotbars(parsed);
+  const cloudHotbarsTs = getHotbarsTimestamp(parsed);
+  const localHasHotbars = hasExtractableHotbars(localSlotParsed);
+  const localHotbarsTs = getHotbarsTimestamp(localSlotParsed);
+  const preferLocalHotbars =
+    localHasHotbars &&
+    (!cloudHasHotbars || (localHotbarsTs > 0 && localHotbarsTs > cloudHotbarsTs));
+
+  const resolvedSkillHotbars = preferLocalHotbars
+    ? sanitizeSkillHotbars(localSlotParsed?.skillHotbars)
+    : cloudHasHotbars
+      ? sanitizeSkillHotbars(parsed.skillHotbars)
+      : getDefaultSkillHotbars();
+  const resolvedHotbarsUpdatedAt = preferLocalHotbars
+    ? localHotbarsTs
+    : cloudHasHotbars
+      ? cloudHotbarsTs
+      : 0;
+
   return {
     cameraPreset:
       parsed.cameraPreset === 'close' ||
@@ -508,11 +618,9 @@ export function sanitizePlayerPreferences(raw: unknown, userId = '', slotId = ''
     masterVolume: clampVolume(parsed.masterVolume, defaults.masterVolume),
     bgmVolume: clampVolume(parsed.bgmVolume, defaults.bgmVolume),
     sfxVolume: clampVolume(parsed.sfxVolume, defaults.sfxVolume),
-    skillHotbars:
-      parsed.hotbarsVersion === HOTBAR_LAYOUT_VERSION
-        ? sanitizeSkillHotbars(parsed.skillHotbars)
-        : getDefaultSkillHotbars(),
+    skillHotbars: resolvedSkillHotbars,
     hotbarsVersion: HOTBAR_LAYOUT_VERSION,
+    ...(resolvedHotbarsUpdatedAt > 0 ? { hotbarsUpdatedAt: resolvedHotbarsUpdatedAt } : {}),
     autoHunt: sanitizeAutoHuntPreferences(parsed.autoHunt),
   };
 }
@@ -524,13 +632,13 @@ export function loadPlayerPreferences(userId: string, slotId = ''): PlayerPrefer
 export function savePlayerPreferences(userId: string, prefs: PlayerPreferences, slotId = ''): void {
   if (!userId) return;
   try {
-    const serialized = JSON.stringify(prefs);
     if (slotId) {
-      window.localStorage.setItem(`${PREFS_KEY_PREFIX}${userId}_${slotId}`, serialized);
+      window.localStorage.setItem(`${PREFS_KEY_PREFIX}${userId}_${slotId}`, JSON.stringify(prefs));
     }
-    window.localStorage.setItem(`${PREFS_KEY_PREFIX}${userId}`, serialized);
+    const { skillHotbars: _s, hotbarsVersion: _v, hotbarsUpdatedAt: _t, autoHunt: _a, ...accountPrefs } =
+      prefs;
+    window.localStorage.setItem(`${PREFS_KEY_PREFIX}${userId}`, JSON.stringify(accountPrefs));
   } catch {
     // Ignore storage quota / privacy mode failures
   }
 }
-

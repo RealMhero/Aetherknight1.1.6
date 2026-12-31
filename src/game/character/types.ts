@@ -224,6 +224,19 @@ export interface CircleLightningSlot {
   isWhite: boolean;
 }
 
+export interface BowCurveLightningSlot {
+  mesh: THREE.Mesh;
+  geo: THREE.BufferGeometry;
+  mat: THREE.MeshBasicMaterial;
+  positions: Float32Array;
+  segCount: number;
+  phaseOffset: number;
+  speed: number;
+  radius: number;
+  width: number;
+  isCore: boolean;
+}
+
 export interface BodyElectricSlot {
   mesh: THREE.Mesh;
   geo: THREE.BufferGeometry;
@@ -286,6 +299,7 @@ export interface CharacterBuildResult {
   baseSwordLightningSlots: LightningRibbonSlot[];
   leftBaseSwordLightningSlots: LightningRibbonSlot[];
   baseBowLightningSlots: CircleLightningSlot[];
+  bowCurveLightningSlots: BowCurveLightningSlot[];
   baseOrbLightningSlots: CircleLightningSlot[];
   leftBaseOrbLightningSlots: CircleLightningSlot[];
   seraphOrbLightningSlots: CircleLightningSlot[];
@@ -310,6 +324,7 @@ export interface CharacterBuildResult {
   baseOrbRingMat: THREE.ShaderMaterial;
   orbSeraphRingMat: THREE.ShaderMaterial;
   upgradeOrbTipMistMat: THREE.ShaderMaterial;
+  armorPlus15BodyMat: THREE.ShaderMaterial;
   armorPlus15AuraMat: THREE.ShaderMaterial;
   bowStringMat: THREE.MeshStandardMaterial;
   weaponMaterials: WeaponMaterialPaletteRefs;
@@ -328,6 +343,7 @@ export interface CharacterBuildResult {
   wolfDarkMistPhases: Float32Array;
   wolfDarkMistSpeeds: Float32Array;
   bowMotePositions: Float32Array;
+  bowMoteColors: Float32Array;
   bowMoteSeeds: Float32Array;
   bowMistPositions: Float32Array;
   bowMistSeeds: Float32Array;

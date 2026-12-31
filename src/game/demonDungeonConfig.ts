@@ -220,14 +220,16 @@ export interface DungeonRoomWaveDef {
   };
 }
 
-/** Single-source list of all 6 dungeon GLB files for preloading on enter & full disposal on exit. */
+/** Single-source list of all dungeon GLB files for preloading on enter & full disposal on exit. */
 export const DEMON_DUNGEON_GLB_FILES: readonly string[] = [
   'dun55-v1.glb',
   'dun58-v1.glb',
   'dun61-v1.glb',
   'dun63-v1.glb',
   'bossdun1-v1.glb',
-  'bossdun2-v1.glb',
+  'aurasy-v1.glb',
+  'flysy-v1.glb',
+  'bosssword.glb',
 ];
 
 /**
@@ -237,7 +239,7 @@ export const DEMON_DUNGEON_GLB_FILES: readonly string[] = [
  * - Room 3: Lv.61 | dun61-v1.glb | 3-wave swarm (5 + 5 + 5)
  * - Room 4: Lv.65 | bossdun1-v1.glb | Mini-Boss + small escort (3 adds) + 50% HP phase adds (3)
  * - Room 5: Lv.63 | dun63-v1.glb | 3-wave heavy swarm (6 + 6 + 6) before Final Boss
- * - Room 6: Lv.70 | bossdun2-v1.glb | Final Boss + phase adds at 70% & 35% HP
+ * - Room 6: Lv.70 | aurasy-v1.glb + flysy-v1.glb + bosssword.glb | Final Boss + phase adds at 70% & 35% HP
  */
 export const DEMON_DUNGEON_ROOM_WAVES: readonly DungeonRoomWaveDef[] = [
   {
