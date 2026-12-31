@@ -12,7 +12,7 @@ import type { ArmorSetTier, GearPieceSlot, GearSlotTier, StatKey } from '../game
 import type { SkillSlot } from '../game/skills';
 import type { ChatChannel, ChatMessage, RemotePlayerSummary } from '../shared/multiplayer';
 import type { TradeOfferDraft } from '../shared/trade';
-import { resolveAssetUrl } from '../config/assetManifest';
+import { GAME_LOGO_URL } from '../config/assetManifest';
 import { AssetFailureBanner } from './AssetFailureBanner';
 import { MapLoadingOverlay } from './MapLoadingOverlay';
 import { CharacterInfoModal, type CharacterInfoTab } from './hud/CharacterInfoModal';
@@ -240,6 +240,7 @@ export interface GameHUDProps {
   playerSave?: import('../game/mapData').PlayerSaveData | null;
   characterSlots?: import('../game/mapData').PlayerSaveData[];
   onRedeemCodeSuccess?: (result: import('../firebase/redeemService').RedeemCodeResult) => void;
+  onUiHiddenChange?: (hidden: boolean) => void;
 }
 
 type TopRightMenuItem = {
@@ -395,6 +396,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   playerSave = null,
   characterSlots = [],
   onRedeemCodeSuccess,
+  onUiHiddenChange,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [rewardOpen, setRewardOpen] = useState(false);
@@ -417,6 +419,16 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
     }
   }, [openWorldMapCounter]);
   const [uiHidden, setUiHidden] = useState(false);
+
+  useEffect(() => {
+    onUiHiddenChange?.(uiHidden);
+  }, [uiHidden, onUiHiddenChange]);
+
+  useEffect(() => {
+    return () => {
+      onUiHiddenChange?.(false);
+    };
+  }, [onUiHiddenChange]);
   const [topMenuCollapsed, setTopMenuCollapsed] = useState(false);
   const [characterInitialTab, setCharacterInitialTab] = useState<CharacterInfoTab>('overview');
   const [statAlertDismissed, setStatAlertDismissed] = useState(false);
@@ -2321,8 +2333,9 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
 
         {uiHidden && (
           <img
-            src={resolveAssetUrl('/ui/home-logo.webp')}
+            src={GAME_LOGO_URL}
             alt="Aetherknight"
+            referrerPolicy="no-referrer"
             draggable={false}
             className="pointer-events-none h-auto w-[min(28vw,190px)] select-none object-contain drop-shadow-[0_4px_18px_rgba(0,0,0,0.88)]"
           />

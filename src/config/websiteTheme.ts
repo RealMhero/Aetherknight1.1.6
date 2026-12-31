@@ -5,10 +5,10 @@ import patchShadowAssassinImg from '../assets/images/patch_shadow_assassin_17977
 import {
   ASSASSIN_CLASS_LOGO_URL,
   ELF_CLASS_LOGO_URL,
+  GAME_LOGO_URL,
   KNIGHT_CLASS_LOGO_URL,
   MAGE_CARD_URL,
   MAGE_CLASS_LOGO_URL,
-  resolveAssetUrl,
 } from './assetManifest';
 
 /**
@@ -27,7 +27,7 @@ export const WEBSITE_THEME = {
     mage: MAGE_CARD_URL,
     elf: patchSeraphAwakeningImg,
   },
-  brandCrestUrl: resolveAssetUrl('/ui/home-logo.webp'),
+  brandCrestUrl: GAME_LOGO_URL,
   ornateFrameUrl:
     'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhiuKjTG_3YLfH0NrP78Izm46J0n8_SJQnyGCdbgyKrpJPjPHD2DJ02pqx5WXmxOnex6S6o7f1GyNRJMo7raT_b8KVToSvMEWARYCmvp0pRFbZC9PdBrlDAyItvs4P2dmnFlOVL74N9Hftcjg3guZZzwPKvTQmdIUiuB1HZ7Tlzjp6vn7i6U_DR75pvNG8g/s2688/4458.png',
   patchThumbnails: {

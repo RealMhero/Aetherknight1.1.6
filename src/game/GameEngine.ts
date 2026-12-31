@@ -1299,6 +1299,7 @@ export class FantasyGameEngine {
 
   private onHudUpdate: (snap: HudSnapshot) => void;
   private hudThrottle = 0;
+  private characterNameplatesVisible = true;
   private pharaohFloorIdx = 0;
   private activeZoneBgmKey: BgmKey | null = null;
   private bgmZoneCheckTimer = 0;
@@ -1534,6 +1535,8 @@ export class FantasyGameEngine {
       this.prevCharPos.copy(this.charPos);
       this.character.group.position.copy(this.charPos);
       this.character.group.rotation.y = this.charYaw;
+      this.character.setSelfNameplateVisible(this.characterNameplatesVisible);
+      this.remotePlayers.setNameplatesVisible(this.characterNameplatesVisible);
       this.scene.add(this.character.group);
       this.syncCharacterUpgradeVisuals();
 
@@ -1671,6 +1674,8 @@ export class FantasyGameEngine {
       engine.prevCharPos.copy(engine.charPos);
       engine.character.group.position.copy(engine.charPos);
       engine.character.group.rotation.y = engine.charYaw;
+      engine.character.setSelfNameplateVisible(engine.characterNameplatesVisible);
+      engine.remotePlayers.setNameplatesVisible(engine.characterNameplatesVisible);
       engine.scene.add(engine.character.group);
       engine.syncCharacterUpgradeVisuals();
       if (options.isCancelled?.()) {
@@ -6530,6 +6535,12 @@ export class FantasyGameEngine {
     );
     this.sendImmediatePlayerState();
     this.emitHudSnapshot();
+  }
+
+  public setCharacterNameplatesVisible(visible: boolean): void {
+    this.characterNameplatesVisible = visible;
+    this.character?.setSelfNameplateVisible(visible);
+    this.remotePlayers?.setNameplatesVisible(visible);
   }
 
   public connectOnline(displayName?: string): void {

@@ -119,6 +119,7 @@ export interface RegisterAccountModalProps {
   onSignInGoogle: () => Promise<void>;
   onSignInEmail: (identifier: string, password: string) => Promise<boolean>;
   onRegisterEmail: (email: string, password: string, displayName: string) => Promise<boolean>;
+  onResetPassword?: (email: string) => Promise<{ ok: boolean; message: string }>;
   onStartGame: () => void;
   onSignOut?: () => Promise<void>;
   onRedeemCodeSuccess?: (result: RedeemCodeResult) => void;
@@ -137,12 +138,16 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
   onSignInGoogle,
   onSignInEmail,
   onRegisterEmail,
+  onResetPassword,
   onStartGame,
   onSignOut,
   onRedeemCodeSuccess,
   isMaintenance = false,
 }) => {
   const [mode, setMode] = useState<'register' | 'login'>(initialMode);
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
   const [accountTab, setAccountTab] = useState<'info' | 'redeem'>('info');
   const [username, setUsername] = useState('');
   const [loginIdentifier, setLoginIdentifier] = useState('');
@@ -155,6 +160,7 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
   useEffect(() => {
     if (open) {
       setMode(initialMode);
+      setForgotMode(false);
       setAccountTab('info');
       setLocalError(null);
       setSuccessNotice(null);
@@ -201,6 +207,24 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
       const ok = await onRegisterEmail(email.trim(), password, cleanUser);
       if (ok) {
         setSuccessNotice('สมัครไอดีสำเร็จแล้ว สามารถใช้อีเมลและรหัสผ่านเข้าสู่เกมได้ทันที');
+      }
+    } else if (forgotMode) {
+      if (!onResetPassword) return;
+      const targetEmail = (resetEmail || loginIdentifier).trim();
+      if (!targetEmail || !targetEmail.includes('@')) {
+        setLocalError('กรุณากรอกอีเมลที่ลงทะเบียนไว้');
+        return;
+      }
+      setResetBusy(true);
+      try {
+        const res = await onResetPassword(targetEmail);
+        if (res.ok) {
+          setSuccessNotice(res.message);
+        } else {
+          setLocalError(res.message);
+        }
+      } finally {
+        setResetBusy(false);
       }
     } else {
       const cleanId = loginIdentifier.trim();
@@ -385,6 +409,7 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('register');
+                setForgotMode(false);
                 setLocalError(null);
                 setSuccessNotice(null);
               }}
@@ -401,6 +426,7 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('login');
+                setForgotMode(false);
                 setLocalError(null);
                 setSuccessNotice(null);
               }}
@@ -432,7 +458,27 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
           </div>
 
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
-            {mode === 'register' ? (
+            {mode === 'login' && forgotMode ? (
+              <>
+                <div className="rounded-xl border border-amber-500/25 bg-black/40 p-3 text-xs text-amber-100/85">
+                  กรอกอีเมลสมาชิกที่ลงทะเบียนไว้ ระบบจะส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ไปยังอีเมลของคุณ
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-amber-100/80">
+                    อีเมลที่ลงทะเบียน
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    autoComplete="email"
+                    placeholder="name@example.com"
+                    className="w-full rounded-xl border border-amber-500/25 bg-black/55 px-3.5 py-2.5 text-sm text-white placeholder-amber-100/35 outline-none focus:border-amber-400"
+                  />
+                </div>
+              </>
+            ) : mode === 'register' ? (
               <>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-amber-100/80">อีเมล</label>
@@ -480,19 +526,37 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
               </div>
             )}
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-amber-100/80">รหัสผ่าน</label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                placeholder="อย่างน้อย 6 ตัวอักษร"
-                className="w-full rounded-xl border border-amber-500/25 bg-black/55 px-3.5 py-2.5 text-sm text-white placeholder-amber-100/35 outline-none focus:border-amber-400"
-              />
-            </div>
+            {!(mode === 'login' && forgotMode) && (
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-amber-100/80">รหัสผ่าน</label>
+                  {mode === 'login' && onResetPassword && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetEmail(loginIdentifier.trim());
+                        setForgotMode(true);
+                        setLocalError(null);
+                        setSuccessNotice(null);
+                      }}
+                      className="text-xs font-semibold text-amber-300 underline decoration-amber-400/50 underline-offset-2 transition hover:text-amber-200"
+                    >
+                      ลืมรหัสผ่าน?
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                  placeholder="อย่างน้อย 6 ตัวอักษร"
+                  className="w-full rounded-xl border border-amber-500/25 bg-black/55 px-3.5 py-2.5 text-sm text-white placeholder-amber-100/35 outline-none focus:border-amber-400"
+                />
+              </div>
+            )}
 
             {mode === 'register' && (
               <div>
@@ -526,14 +590,39 @@ export const RegisterAccountModal: React.FC<RegisterAccountModalProps> = ({
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={authBusy}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-400/60 bg-gradient-to-b from-red-600 via-red-700 to-red-900 px-5 py-2.5 text-sm font-bold text-white shadow-[0_0_24px_rgba(220,38,38,0.45)] transition hover:brightness-110 disabled:opacity-60"
-            >
-              {authBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              <span>{mode === 'register' ? 'ยืนยันสมัครไอดี' : 'เข้าสู่ระบบ'}</span>
-            </button>
+            {mode === 'login' && forgotMode ? (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="submit"
+                  disabled={resetBusy}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl border border-amber-400/60 bg-gradient-to-b from-amber-600 to-amber-800 px-5 py-2.5 text-sm font-bold text-white shadow transition hover:brightness-110 disabled:opacity-60"
+                >
+                  {resetBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  <span>ส่งลิงก์รีเซ็ตรหัสผ่าน</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={resetBusy}
+                  onClick={() => {
+                    setForgotMode(false);
+                    setLocalError(null);
+                    setSuccessNotice(null);
+                  }}
+                  className="min-h-[44px] rounded-xl border border-amber-500/30 bg-black/45 px-4 py-2.5 text-xs font-semibold text-amber-100 transition hover:bg-stone-900"
+                >
+                  กลับหน้าเข้าสู่ระบบ
+                </button>
+              </div>
+            ) : (
+              <button
+                type="submit"
+                disabled={authBusy}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-400/60 bg-gradient-to-b from-red-600 via-red-700 to-red-900 px-5 py-2.5 text-sm font-bold text-white shadow-[0_0_24px_rgba(220,38,38,0.45)] transition hover:brightness-110 disabled:opacity-60"
+              >
+                {authBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                <span>{mode === 'register' ? 'ยืนยันสมัครไอดี' : 'เข้าสู่ระบบ'}</span>
+              </button>
+            )}
           </form>
         </div>
       )}

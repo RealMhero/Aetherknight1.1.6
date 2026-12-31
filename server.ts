@@ -1,6 +1,7 @@
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
+import nodemailer from 'nodemailer';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -2684,6 +2685,258 @@ async function startServer(): Promise<void> {
       (c) => Boolean(c.player) && c.ws.readyState === WebSocket.OPEN,
     ).length;
     res.json({ ok: true, onlinePlayers, maps: mapInstances.size, serverTime: Date.now() });
+  });
+
+  const SUPPORT_TARGET_EMAIL = 'tkhipow@gmail.com';
+  const SUPPORT_CATEGORIES: Record<'bug' | 'topup' | 'feature', { th: string; en: string }> = {
+    bug: { th: 'แจ้งเจอบัค', en: 'Report Bug' },
+    topup: { th: 'เติมเงินไม่เข้า', en: 'Top-up Issue' },
+    feature: { th: 'เสนอระบบ', en: 'Feature Suggestion' },
+  };
+  const supportRateLimit = new Map<string, { lastAt: number; dayKey: string; dayCount: number }>();
+  let cachedFirebaseApiKey: string | null = null;
+  const getFirebaseWebApiKey = (): string => {
+    if (cachedFirebaseApiKey !== null) return cachedFirebaseApiKey;
+    const fromEnv = (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '').trim();
+    if (fromEnv) {
+      cachedFirebaseApiKey = fromEnv;
+      return cachedFirebaseApiKey;
+    }
+    try {
+      const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+      if (fs.existsSync(cfgPath)) {
+        const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { apiKey?: unknown };
+        if (typeof raw?.apiKey === 'string' && raw.apiKey.trim()) {
+          cachedFirebaseApiKey = raw.apiKey.trim();
+          return cachedFirebaseApiKey;
+        }
+      }
+    } catch {
+      // Ignore config read failure
+    }
+    cachedFirebaseApiKey = '';
+    return '';
+  };
+
+  const stripHeaderInjection = (val: string, maxLen: number): string =>
+    val.replace(/[\r\n\x00-\x1F\x7F]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+
+  const sanitizeBodyText = (val: string, maxLen: number): string =>
+    val.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim().slice(0, maxLen);
+
+  app.post('/api/support-report', async (req, res) => {
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const tokenMatch = /^Bearer\s+([^\s]+)$/i.exec(authHeader.trim());
+    const idToken = tokenMatch?.[1] || '';
+    if (!idToken || idToken.length > 8192) {
+      res.status(401).json({ ok: false, error: 'กรุณาเข้าสู่ระบบสมาชิกก่อนส่งเรื่องแจ้งปัญหา' });
+      return;
+    }
+
+    const apiKey = getFirebaseWebApiKey();
+    if (!apiKey) {
+      res.status(503).json({ ok: false, error: 'ไม่พบการตั้งค่ายืนยันตัวตนของระบบ' });
+      return;
+    }
+
+    let verifiedUid = '';
+    let verifiedEmail = '';
+    let verifiedName = '';
+    try {
+      const lookupRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+          signal: AbortSignal.timeout(8_000),
+        },
+      );
+      if (!lookupRes.ok) {
+        res.status(401).json({ ok: false, error: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่อีกครั้ง' });
+        return;
+      }
+      const lookupJson = (await lookupRes.json()) as {
+        users?: Array<{ localId?: unknown; email?: unknown; displayName?: unknown }>;
+      };
+      const firstUser = Array.isArray(lookupJson.users) ? lookupJson.users[0] : undefined;
+      verifiedUid = typeof firstUser?.localId === 'string' ? firstUser.localId.trim() : '';
+      verifiedEmail = typeof firstUser?.email === 'string' ? stripHeaderInjection(firstUser.email, 254) : '';
+      verifiedName =
+        typeof firstUser?.displayName === 'string' ? stripHeaderInjection(firstUser.displayName, 64) : '';
+    } catch {
+      res.status(502).json({ ok: false, error: 'ไม่สามารถตรวจสอบสิทธิ์สมาชิกได้ชั่วคราว กรุณาลองใหม่' });
+      return;
+    }
+
+    if (!verifiedUid || !verifiedEmail || !verifiedEmail.includes('@')) {
+      res.status(401).json({
+        ok: false,
+        error: 'บัญชีนี้ยังไม่มีอีเมลที่ลงทะเบียน ไม่สามารถระบุผู้ส่งได้',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const dayKey = new Date(now).toISOString().slice(0, 10);
+    const prevRate = supportRateLimit.get(verifiedUid);
+    if (prevRate && now - prevRate.lastAt < 15_000) {
+      res.status(429).json({ ok: false, error: 'กรุณารอ 15 วินาทีก่อนส่งเรื่องใหม่อีกครั้ง' });
+      return;
+    }
+    const currentDayCount = prevRate && prevRate.dayKey === dayKey ? prevRate.dayCount : 0;
+    if (currentDayCount >= 15) {
+      res.status(429).json({ ok: false, error: 'คุณส่งเรื่องแจ้งปัญหาครบโควตาของวันนี้แล้ว' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null;
+    const rawCategory = typeof body?.category === 'string' ? body.category.trim() : '';
+    if (rawCategory !== 'bug' && rawCategory !== 'topup' && rawCategory !== 'feature') {
+      res.status(400).json({ ok: false, error: 'กรุณาเลือกหัวข้อแจ้งปัญหาที่ถูกต้อง' });
+      return;
+    }
+    const category = rawCategory as 'bug' | 'topup' | 'feature';
+    const rawDescription = typeof body?.description === 'string' ? body.description : '';
+    const description = sanitizeBodyText(rawDescription, 3000);
+    if (description.length < 5) {
+      res.status(400).json({ ok: false, error: 'กรุณากรอกคำอธิบายอย่างน้อย 5 ตัวอักษร' });
+      return;
+    }
+
+    const characterName =
+      typeof body?.characterName === 'string'
+        ? stripHeaderInjection(body.characterName, 48)
+        : '';
+
+    supportRateLimit.set(verifiedUid, {
+      lastAt: now,
+      dayKey,
+      dayCount: currentDayCount + 1,
+    });
+
+    const reportId = `AKR-${now.toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const topicMeta = SUPPORT_CATEGORIES[category];
+    const safeSenderLabel = stripHeaderInjection(characterName || verifiedName || 'AetherKnight Member', 48)
+      .replace(/["<>\\]/g, '') || 'AetherKnight Member';
+    const emailSubject = stripHeaderInjection(
+      `[AetherKnight แจ้งปัญหา][${topicMeta.th}] จาก ${verifiedEmail} (${reportId})`,
+      180,
+    );
+    const createdAtIso = new Date(now).toISOString();
+    const emailText = [
+      `รหัสอ้างอิง: ${reportId}`,
+      `หัวข้อ: ${topicMeta.th} (${topicMeta.en})`,
+      `ผู้ส่ง (อีเมลสมาชิกที่ลงทะเบียน): ${verifiedEmail}`,
+      `ชื่อตัวละคร / บัญชี: ${characterName || verifiedName || '-'}`,
+      `UID สมาชิก: ${verifiedUid}`,
+      `เวลาที่ส่ง (UTC): ${createdAtIso}`,
+      '',
+      '--- รายละเอียดคำอธิบาย ---',
+      description,
+    ].join('\n');
+
+    try {
+      const dataDir = path.resolve(__dirname, 'data');
+      fs.mkdirSync(dataDir, { recursive: true });
+      const logPath = path.join(dataDir, 'support-reports.jsonl');
+      fs.appendFileSync(
+        logPath,
+        `${JSON.stringify({
+          reportId,
+          category,
+          topicTh: topicMeta.th,
+          senderEmail: verifiedEmail,
+          uid: verifiedUid,
+          characterName: characterName || verifiedName || null,
+          description,
+          createdAt: createdAtIso,
+        })}\n`,
+        'utf8',
+      );
+    } catch (fsErr) {
+      console.error('Failed to persist support report locally:', fsErr);
+    }
+
+    let emailed = false;
+    let deliveryChannel: 'resend' | 'smtp' | 'saved_only' = 'saved_only';
+
+    const resendApiKey = (process.env.RESEND_API_KEY || '').trim();
+    const smtpUser = (process.env.SMTP_USER || '').trim();
+    const smtpPass = (process.env.SMTP_PASS || '').trim();
+    const smtpHost =
+      (process.env.SMTP_HOST || '').trim() ||
+      (smtpUser.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+    const smtpPort = Number(process.env.SMTP_PORT || 465);
+    const smtpFrom = (process.env.SMTP_FROM || '').trim();
+
+    if (resendApiKey) {
+      try {
+        const resendFrom = smtpFrom || 'AetherKnight Support <onboarding@resend.dev>';
+        const resendRes = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: resendFrom,
+            to: [SUPPORT_TARGET_EMAIL],
+            reply_to: verifiedEmail,
+            subject: emailSubject,
+            text: emailText,
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (resendRes.ok) {
+          emailed = true;
+          deliveryChannel = 'resend';
+        } else {
+          console.error('Resend support email failed with status:', resendRes.status);
+        }
+      } catch (err) {
+        console.error('Resend support email error:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    if (!emailed && smtpHost && smtpUser && smtpPass) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: smtpHost,
+          port: Number.isFinite(smtpPort) && smtpPort > 0 ? smtpPort : 465,
+          secure: (Number.isFinite(smtpPort) ? smtpPort : 465) === 465,
+          auth: {
+            user: smtpUser,
+            pass: smtpPass,
+          },
+        });
+        const fromAddress = smtpFrom || smtpUser;
+        await transporter.sendMail({
+          from: `"${safeSenderLabel} (${verifiedEmail})" <${fromAddress}>`,
+          sender: verifiedEmail,
+          replyTo: verifiedEmail,
+          to: SUPPORT_TARGET_EMAIL,
+          subject: emailSubject,
+          text: emailText,
+        });
+        emailed = true;
+        deliveryChannel = 'smtp';
+      } catch (err) {
+        console.error('SMTP support email error:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    const mailtoUrl = `mailto:${SUPPORT_TARGET_EMAIL}?subject=${encodeURIComponent(emailSubject)}&body=${encodeURIComponent(emailText)}`;
+
+    res.json({
+      ok: true,
+      reportId,
+      emailed,
+      deliveryChannel,
+      targetEmail: SUPPORT_TARGET_EMAIL,
+      senderEmail: verifiedEmail,
+      mailtoUrl,
+    });
   });
 
   app.get('/api/guilds/check', (req, res) => {

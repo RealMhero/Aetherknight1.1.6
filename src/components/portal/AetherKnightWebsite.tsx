@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bell,
   BookOpen,
+  Bug,
   CheckCircle2,
   ChevronRight,
   Coins,
@@ -14,15 +15,19 @@ import {
   Download,
   Gift,
   Hammer,
+  Lightbulb,
   Loader2,
   Lock,
   LogIn,
   LogOut,
+  Mail,
   Menu,
+  MessageSquareWarning,
   Monitor,
   Package,
   Play,
   ScrollText,
+  Send,
   Server,
   Shield,
   Skull,
@@ -31,6 +36,7 @@ import {
   User as UserIcon,
   UserPlus,
   Users,
+  Wallet,
   Wifi,
   X,
 } from 'lucide-react';
@@ -82,7 +88,14 @@ import {
 } from '../../firebase/aetherknightDashboardApi';
 import type { RedeemCodeResult } from '../../firebase/redeemService';
 
-export type WebsiteNavSection = 'hero' | 'shop' | 'register' | 'rankings' | 'updates' | 'library';
+export type WebsiteNavSection =
+  | 'hero'
+  | 'shop'
+  | 'register'
+  | 'rankings'
+  | 'updates'
+  | 'library'
+  | 'support';
 
 export interface AetherKnightWebsiteProps {
   user: User | null;
@@ -102,6 +115,7 @@ export interface AetherKnightWebsiteProps {
   onSignInGoogle: () => Promise<void>;
   onSignInEmail: (identifier: string, password: string) => Promise<boolean>;
   onRegisterEmail: (email: string, password: string, displayName: string) => Promise<boolean>;
+  onResetPassword?: (email: string) => Promise<{ ok: boolean; message: string }>;
   onSignOut: () => Promise<void>;
   onConfirmTopUp: (params: {
     packageId: TopUpPackageId;
@@ -126,6 +140,7 @@ const ALL_NAV_ITEMS: readonly { id: WebsiteNavSection; en: string; th: string }[
   { id: 'rankings', en: 'DASHBOARD', th: 'แดชบอร์ด & อันดับ' },
   { id: 'updates', en: 'NEWS', th: 'อัปเดต' },
   { id: 'library', en: 'GUIDE', th: 'ห้องสมุด' },
+  { id: 'support', en: 'SUPPORT', th: 'แจ้งปัญหา' },
   { id: 'register', en: 'ACCOUNT', th: 'สมัคร / บัญชี' },
 ];
 
@@ -330,6 +345,7 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
   onSignInGoogle,
   onSignInEmail,
   onRegisterEmail,
+  onResetPassword,
   onSignOut,
   onConfirmTopUp,
   onSeedPortalAsAdmin,
@@ -404,8 +420,11 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
   const [redeemModalOpen, setRedeemModalOpen] = useState(false);
   const [accountSectionTab, setAccountSectionTab] = useState<'overview' | 'redeem'>('overview');
 
-  // Inline registration / login form state
+  // Inline registration / login / forgot password form state
   const [inlineTab, setInlineTab] = useState<'register' | 'login'>('register');
+  const [inlineForgotMode, setInlineForgotMode] = useState(false);
+  const [inlineResetEmail, setInlineResetEmail] = useState('');
+  const [inlineResetBusy, setInlineResetBusy] = useState(false);
   const [inlineUsername, setInlineUsername] = useState('');
   const [inlineLoginIdentifier, setInlineLoginIdentifier] = useState('');
   const [inlineEmail, setInlineEmail] = useState('');
@@ -413,6 +432,19 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
   const [inlineConfirmPassword, setInlineConfirmPassword] = useState('');
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [inlineSuccess, setInlineSuccess] = useState<string | null>(null);
+
+  // Support issue reporting state
+  const [supportCategory, setSupportCategory] = useState<'bug' | 'topup' | 'feature'>('bug');
+  const [supportDescription, setSupportDescription] = useState('');
+  const [supportBusy, setSupportBusy] = useState(false);
+  const [supportError, setSupportError] = useState<string | null>(null);
+  const [supportResult, setSupportResult] = useState<{
+    reportId: string;
+    emailed: boolean;
+    senderEmail: string;
+    targetEmail: string;
+    mailtoUrl: string;
+  } | null>(null);
 
   // Admin portal seeding state
   const [seedingPortal, setSeedingPortal] = useState(false);
@@ -522,7 +554,7 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    if (!user && sectionId !== 'hero' && sectionId !== 'register' && sectionId !== 'library') {
+    if (!user && sectionId !== 'hero' && sectionId !== 'register' && sectionId !== 'library' && sectionId !== 'support') {
       setLoginPromptNotice('กรุณาเข้าสู่ระบบก่อนเข้าชมเนื้อหาในส่วนนี้');
       setActiveNav('register');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -560,9 +592,31 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
 
   const handleInlineSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (authBusy) return;
     setInlineError(null);
     setInlineSuccess(null);
+
+    if (inlineTab === 'login' && inlineForgotMode) {
+      if (!onResetPassword || inlineResetBusy) return;
+      const targetEmail = (inlineResetEmail || inlineLoginIdentifier).trim();
+      if (!targetEmail || !targetEmail.includes('@')) {
+        setInlineError('กรุณากรอกอีเมลที่ลงทะเบียนไว้');
+        return;
+      }
+      setInlineResetBusy(true);
+      try {
+        const res = await onResetPassword(targetEmail);
+        if (res.ok) {
+          setInlineSuccess(res.message);
+        } else {
+          setInlineError(res.message);
+        }
+      } finally {
+        setInlineResetBusy(false);
+      }
+      return;
+    }
+
+    if (authBusy) return;
 
     if (inlineTab === 'register') {
       const cleanName = inlineUsername.trim();
@@ -608,6 +662,93 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
         return;
       }
       await onSignInEmail(cleanId, inlinePassword);
+    }
+  };
+
+  const handleSubmitSupportReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (supportBusy) return;
+    setSupportError(null);
+    setSupportResult(null);
+
+    if (!user) {
+      setSupportError(
+        pickText(
+          lang,
+          'กรุณาเข้าสู่ระบบสมาชิกก่อนส่งเรื่องแจ้งปัญหา เพื่อใช้อีเมลที่ลงทะเบียนเป็นผู้ส่ง',
+          'Please sign in first so your registered email can be used as the sender.',
+        ),
+      );
+      return;
+    }
+
+    const cleanDesc = supportDescription.trim();
+    if (cleanDesc.length < 5) {
+      setSupportError(
+        pickText(
+          lang,
+          'กรุณากรอกคำอธิบายปัญหาอย่างน้อย 5 ตัวอักษร',
+          'Please enter a description of at least 5 characters.',
+        ),
+      );
+      return;
+    }
+
+    setSupportBusy(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/support-report', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          category: supportCategory,
+          description: cleanDesc,
+          characterName: playerSave?.displayName || user.displayName || '',
+        }),
+      });
+      const payload = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        error?: string;
+        reportId?: string;
+        emailed?: boolean;
+        senderEmail?: string;
+        targetEmail?: string;
+        mailtoUrl?: string;
+      } | null;
+
+      if (!res.ok || !payload?.ok) {
+        setSupportError(
+          payload?.error ||
+            pickText(
+              lang,
+              'ไม่สามารถส่งเรื่องแจ้งปัญหาได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง',
+              'Unable to submit report right now. Please try again.',
+            ),
+        );
+        return;
+      }
+
+      setSupportResult({
+        reportId: payload.reportId || 'AKR-SENT',
+        emailed: Boolean(payload.emailed),
+        senderEmail: payload.senderEmail || user.email || '',
+        targetEmail: payload.targetEmail || 'tkhipow@gmail.com',
+        mailtoUrl: payload.mailtoUrl || '',
+      });
+      setSupportDescription('');
+    } catch {
+      setSupportError(
+        pickText(
+          lang,
+          'เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง',
+          'Network error while submitting report. Please try again.',
+        ),
+      );
+    } finally {
+      setSupportBusy(false);
     }
   };
 
@@ -671,7 +812,12 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
           >
             {NAV_ITEMS.map((item, idx) => {
               const active = activeNav === item.id;
-              const locked = !user && item.id !== 'hero' && item.id !== 'register' && item.id !== 'library';
+              const locked =
+                !user &&
+                item.id !== 'hero' &&
+                item.id !== 'register' &&
+                item.id !== 'library' &&
+                item.id !== 'support';
               return (
                 <React.Fragment key={item.id}>
                   <button
@@ -745,7 +891,12 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
           >
             {NAV_ITEMS.map((item) => {
               const active = activeNav === item.id;
-              const locked = !user && item.id !== 'hero' && item.id !== 'register' && item.id !== 'library';
+              const locked =
+                !user &&
+                item.id !== 'hero' &&
+                item.id !== 'register' &&
+                item.id !== 'library' &&
+                item.id !== 'support';
               return (
                 <button
                   key={item.id}
@@ -1524,9 +1675,279 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
       )}
 
       {/* ------------------------------------------------------------------ */}
+      {/* 4.5 Support / Issue Report Section (แจ้งปัญหา)                     */}
+      {/* ------------------------------------------------------------------ */}
+      {activeNav === 'support' && (
+        <section
+          id="portal-support"
+          className="scroll-mt-24 mx-auto w-full max-w-4xl px-4 pb-12 pt-8 sm:px-6 lg:px-8"
+        >
+          <article className="frost-ornate-card relative p-5 sm:p-7">
+            <span className="pointer-events-none absolute left-2 top-2 h-4 w-4 border-l-2 border-t-2 border-[#f2d38a]/85" />
+            <span className="pointer-events-none absolute right-2 top-2 h-4 w-4 border-r-2 border-t-2 border-[#f2d38a]/85" />
+            <span className="pointer-events-none absolute bottom-2 left-2 h-4 w-4 border-b-2 border-l-2 border-[#f2d38a]/85" />
+            <span className="pointer-events-none absolute bottom-2 right-2 h-4 w-4 border-b-2 border-r-2 border-[#f2d38a]/85" />
+
+            <div className="mb-5 border-b border-[#c59b4d]/25 pb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[4px] border border-[#e0b868]/45 bg-[#122640] text-[#f2d38a]">
+                  <MessageSquareWarning className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-extrabold text-[#f7eed7] sm:text-xl">
+                    {pickText(lang, 'แจ้งปัญหา / ติดต่อทีมงาน', 'Report Issue / Contact Support')}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#a7b2c7]">
+                    {pickText(
+                      lang,
+                      'ส่งเรื่องโดยตรงถึงทีมงาน (tkhipow@gmail.com) โดยใช้อีเมลสมาชิกที่ลงทะเบียนเป็นผู้ส่ง',
+                      'Submit your report directly to support (tkhipow@gmail.com) from your registered member email.',
+                    )}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {!user ? (
+              <div className="space-y-4 rounded-[5px] border border-[#c59b4d]/30 bg-[#101c2e]/85 p-5 text-center">
+                <Lock className="mx-auto h-8 w-8 text-[#f2d38a]" aria-hidden="true" />
+                <div>
+                  <h3 className="text-base font-bold text-[#f7eed7]">
+                    {pickText(lang, 'กรุณาเข้าสู่ระบบสมาชิกก่อนแจ้งปัญหา', 'Sign in to Report an Issue')}
+                  </h3>
+                  <p className="mt-1 text-xs text-[#b7c4d8]">
+                    {pickText(
+                      lang,
+                      'ระบบจำเป็นต้องใช้อีเมลสมาชิกที่คุณลงทะเบียนไว้เป็นผู้ส่งเรื่องแจ้งปัญหาถึงทีมงาน',
+                      'Your registered member email is used as the sender when submitting an issue report.',
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenRegisterModal('login')}
+                    className="frost-gold-btn inline-flex min-h-[42px] items-center gap-2 px-5 py-2 text-xs font-extrabold text-[#1c1304]"
+                  >
+                    <LogIn className="h-4 w-4" aria-hidden="true" />
+                    <span>{pickText(lang, 'เข้าสู่ระบบด้วยบัญชีสมาชิก', 'Sign In to Member Account')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('register')}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-[4px] border border-[#c59b4d]/45 bg-[#141b2a] px-4 py-2 text-xs font-bold text-[#f2d38a] transition hover:border-[#e0b868] hover:text-white"
+                  >
+                    <UserPlus className="h-4 w-4" aria-hidden="true" />
+                    <span>{pickText(lang, 'สมัครสมาชิกใหม่', 'Register Account')}</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleSubmitSupportReport(e)} className="space-y-5">
+                {/* Sender Info Bar */}
+                <div className="grid grid-cols-1 gap-3 rounded-[5px] border border-[#c59b4d]/30 bg-[#0d1726]/90 p-3.5 sm:grid-cols-2">
+                  <div>
+                    <p className="text-[11px] font-semibold text-[#9ec5e6]">
+                      {pickText(lang, 'ผู้ส่ง (อีเมลสมาชิกที่ลงทะเบียน)', 'Sender (Registered Email)')}
+                    </p>
+                    <p className="mt-1 flex items-center gap-1.5 truncate text-xs font-bold text-[#f7eed7]">
+                      <Mail className="h-3.5 w-3.5 shrink-0 text-[#f2d38a]" aria-hidden="true" />
+                      <span className="truncate">{user.email || '-'}</span>
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold text-[#9ec5e6]">
+                      {pickText(lang, 'ส่งเรื่องถึงทีมงาน (ปลายทาง)', 'Recipient Support Email')}
+                    </p>
+                    <p className="mt-1 flex items-center gap-1.5 truncate text-xs font-bold text-[#e7cf98]">
+                      <Send className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                      <span>tkhipow@gmail.com</span>
+                    </p>
+                  </div>
+                </div>
+
+                {/* Topic Selection */}
+                <div>
+                  <label className="mb-2 block text-xs font-bold text-[#f2d38a]">
+                    {pickText(lang, 'เลือกหัวข้อแจ้งปัญหา', 'Select Issue Topic')}
+                  </label>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    {(
+                      [
+                        {
+                          id: 'bug' as const,
+                          no: '1.',
+                          th: 'แจ้งเจอบัค',
+                          en: 'Report Bug',
+                          descTh: 'ปัญหาเกมค้าง สกิล ดันเจี้ยน หรือแสดงผลผิดพลาด',
+                          descEn: 'Gameplay bugs, UI glitches, or dungeon issues',
+                          icon: <Bug className="h-4 w-4 text-rose-300" aria-hidden="true" />,
+                        },
+                        {
+                          id: 'topup' as const,
+                          no: '2.',
+                          th: 'เติมเงินไม่เข้า',
+                          en: 'Top-up Issue',
+                          descTh: 'โอนเงินแล้วพ้อยท์/แพ็คเกจยังไม่เข้าบัญชี',
+                          descEn: 'Missing top-up points or package delivery',
+                          icon: <Wallet className="h-4 w-4 text-amber-300" aria-hidden="true" />,
+                        },
+                        {
+                          id: 'feature' as const,
+                          no: '3.',
+                          th: 'เสนอระบบ',
+                          en: 'Feature Suggestion',
+                          descTh: 'แนะนำไอเดีย ระบบใหม่ หรือปรับสมดุลเกม',
+                          descEn: 'Share new system ideas or game improvements',
+                          icon: <Lightbulb className="h-4 w-4 text-sky-300" aria-hidden="true" />,
+                        },
+                      ] as const
+                    ).map((topic) => {
+                      const active = supportCategory === topic.id;
+                      return (
+                        <button
+                          key={topic.id}
+                          type="button"
+                          onClick={() => setSupportCategory(topic.id)}
+                          className={`flex flex-col items-start gap-1.5 rounded-[5px] border p-3.5 text-left transition ${
+                            active
+                              ? 'border-[#f2d38a] bg-[#163050] shadow-[0_0_16px_rgba(242,211,138,0.22)]'
+                              : 'border-[#c59b4d]/25 bg-[#111b2c] hover:border-[#e0b868]/65 hover:bg-[#152338]'
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white">
+                              {topic.icon}
+                              <span>
+                                {topic.no} {pickText(lang, topic.th, topic.en)}
+                              </span>
+                            </span>
+                            <span
+                              className={`h-3 w-3 rounded-full border ${
+                                active
+                                  ? 'border-[#f2d38a] bg-[#f2d38a]'
+                                  : 'border-[#7fa3c7]/50 bg-transparent'
+                              }`}
+                            />
+                          </div>
+                          <span className="text-[11px] leading-snug text-[#b7c4d8]">
+                            {pickText(lang, topic.descTh, topic.descEn)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Description Textarea */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <label htmlFor="support-issue-desc" className="block text-xs font-bold text-[#f2d38a]">
+                      {pickText(lang, 'คำอธิบายรายละเอียด', 'Issue Description')}
+                    </label>
+                    <span className="text-[11px] text-[#9ec5e6]">
+                      {supportDescription.length} / 3000
+                    </span>
+                  </div>
+                  <textarea
+                    id="support-issue-desc"
+                    rows={6}
+                    required
+                    minLength={5}
+                    maxLength={3000}
+                    value={supportDescription}
+                    onChange={(e) => setSupportDescription(e.target.value)}
+                    placeholder={pickText(
+                      lang,
+                      'กรุณาระบุรายละเอียด เช่น ชื่อตัวละคร วัน-เวลาที่พบปัญหา แมพ/ระบบที่เกี่ยวข้อง หรือเลขอ้างอิงการโอน (กรณีเติมเงินไม่เข้า)...',
+                      'Please describe the issue in detail (character name, date/time, map/system, or payment reference)...',
+                    )}
+                    className="w-full rounded-[4px] border border-[#c59b4d]/35 bg-[#101929] px-3.5 py-2.5 text-sm text-white placeholder-[#7a8499] outline-none focus:border-[#e0b868]"
+                  />
+                </div>
+
+                {supportError && (
+                  <div className="flex items-start gap-2 rounded-[4px] border border-red-500/45 bg-red-950/55 px-3.5 py-2.5 text-xs text-red-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+                    <span>{supportError}</span>
+                  </div>
+                )}
+
+                {supportResult && (
+                  <div className="space-y-2 rounded-[4px] border border-emerald-500/45 bg-emerald-950/55 px-4 py-3 text-xs text-emerald-100">
+                    <div className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                      <div className="space-y-1">
+                        <p className="font-bold text-emerald-200">
+                          {supportResult.emailed
+                            ? pickText(
+                                lang,
+                                `ส่งเรื่องแจ้งปัญหาไปยัง ${supportResult.targetEmail} เรียบร้อยแล้ว`,
+                                `Report emailed to ${supportResult.targetEmail} successfully`,
+                              )
+                            : pickText(
+                                lang,
+                                `บันทึกคำร้องแจ้งปัญหา (${supportResult.reportId}) เรียบร้อยแล้ว`,
+                                `Support ticket (${supportResult.reportId}) has been recorded`,
+                              )}
+                        </p>
+                        <p className="text-[11px] text-emerald-100/85">
+                          {pickText(lang, 'รหัสอ้างอิง:', 'Reference ID:')} <strong>{supportResult.reportId}</strong> ·{' '}
+                          {pickText(lang, 'ผู้ส่ง:', 'Sender:')} <strong>{supportResult.senderEmail}</strong>
+                        </p>
+                        {!supportResult.emailed && supportResult.mailtoUrl && (
+                          <div className="pt-1">
+                            <a
+                              href={supportResult.mailtoUrl}
+                              className="inline-flex items-center gap-1.5 rounded border border-emerald-300/50 bg-emerald-900/60 px-3 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-800"
+                            >
+                              <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {pickText(
+                                  lang,
+                                  'ส่งอีเมลถึง tkhipow@gmail.com ผ่านแอปอีเมลของคุณทันที',
+                                  'Send via your email app to tkhipow@gmail.com',
+                                )}
+                              </span>
+                            </a>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-[11px] text-[#9ec5e6]">
+                    {pickText(
+                      lang,
+                      '* ระบบจะแนบชื่อตัวละครและอีเมลสมาชิกที่ลงทะเบียนโดยอัตโนมัติ',
+                      '* Your registered email and character name are included automatically.',
+                    )}
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={supportBusy}
+                    className="frost-gold-btn inline-flex min-h-[44px] items-center justify-center gap-2 px-6 py-2.5 text-sm font-extrabold text-[#1c1304] disabled:opacity-60"
+                  >
+                    {supportBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    <span>{pickText(lang, 'ส่งเรื่องแจ้งปัญหา', 'Submit Report')}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </article>
+        </section>
+      )}
+
+      {/* ------------------------------------------------------------------ */}
       {/* 5. Account Registration / Login Gate & 4 Classes Showcase          */}
       {/* ------------------------------------------------------------------ */}
-      {(activeNav === 'register' || (!user && activeNav !== 'hero' && activeNav !== 'library' && (PACKAGE_SHOP_ENABLED || activeNav !== 'shop'))) && (
+      {(activeNav === 'register' || (!user && activeNav !== 'hero' && activeNav !== 'library' && activeNav !== 'support' && (PACKAGE_SHOP_ENABLED || activeNav !== 'shop'))) && (
       <section
         id="portal-register"
         className="scroll-mt-24 border-t border-[#d4af5f]/25 bg-gradient-to-b from-[#081729] to-[#06111f] py-12"
@@ -1738,6 +2159,7 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
                       type="button"
                       onClick={() => {
                         setInlineTab('register');
+                        setInlineForgotMode(false);
                         setInlineError(null);
                         setInlineSuccess(null);
                       }}
@@ -1753,6 +2175,7 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
                       type="button"
                       onClick={() => {
                         setInlineTab('login');
+                        setInlineForgotMode(false);
                         setInlineError(null);
                         setInlineSuccess(null);
                       }}
@@ -1768,7 +2191,27 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
                 </div>
 
                 <form onSubmit={(e) => void handleInlineSubmit(e)} className="space-y-3">
-                  {inlineTab === 'register' ? (
+                  {inlineTab === 'login' && inlineForgotMode ? (
+                    <>
+                      <div className="rounded-[4px] border border-[#c59b4d]/30 bg-[#101929] p-3 text-xs text-[#d4ccb8]">
+                        กรอกอีเมลสมาชิกที่ลงทะเบียนไว้ ระบบจะส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ไปยังอีเมลของคุณ
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-[#d4ccb8]">
+                          อีเมลที่ลงทะเบียน
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          value={inlineResetEmail}
+                          onChange={(e) => setInlineResetEmail(e.target.value)}
+                          autoComplete="email"
+                          placeholder="name@example.com"
+                          className="w-full rounded-[4px] border border-[#c59b4d]/35 bg-[#141b2a] px-3.5 py-2.5 text-sm text-white placeholder-[#7a8499] outline-none focus:border-[#e0b868]"
+                        />
+                      </div>
+                    </>
+                  ) : inlineTab === 'register' ? (
                     <>
                       <div>
                         <label className="mb-1 block text-xs font-medium text-[#d4ccb8]">อีเมล</label>
@@ -1816,40 +2259,58 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
                     </div>
                   )}
 
-                  <div className={inlineTab === 'register' ? 'grid grid-cols-1 gap-3 sm:grid-cols-2' : ''}>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium text-[#d4ccb8]">
-                        รหัสผ่าน
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        minLength={6}
-                        value={inlinePassword}
-                        onChange={(e) => setInlinePassword(e.target.value)}
-                        autoComplete={inlineTab === 'register' ? 'new-password' : 'current-password'}
-                        placeholder="อย่างน้อย 6 ตัวอักษร"
-                        className="w-full rounded-[4px] border border-[#c59b4d]/35 bg-[#141b2a] px-3.5 py-2.5 text-sm text-white placeholder-[#7a8499] outline-none focus:border-[#e0b868]"
-                      />
-                    </div>
-                    {inlineTab === 'register' && (
+                  {!(inlineTab === 'login' && inlineForgotMode) && (
+                    <div className={inlineTab === 'register' ? 'grid grid-cols-1 gap-3 sm:grid-cols-2' : ''}>
                       <div>
-                        <label className="mb-1 block text-xs font-medium text-[#d4ccb8]">
-                          ยืนยันรหัสผ่าน
-                        </label>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <label className="block text-xs font-medium text-[#d4ccb8]">
+                            รหัสผ่าน
+                          </label>
+                          {inlineTab === 'login' && onResetPassword && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setInlineResetEmail(inlineLoginIdentifier.trim());
+                                setInlineForgotMode(true);
+                                setInlineError(null);
+                                setInlineSuccess(null);
+                              }}
+                              className="text-xs font-semibold text-[#f2d38a] underline decoration-[#f2d38a]/50 underline-offset-2 transition hover:text-[#fff1c2]"
+                            >
+                              ลืมรหัสผ่าน?
+                            </button>
+                          )}
+                        </div>
                         <input
                           type="password"
                           required
                           minLength={6}
-                          value={inlineConfirmPassword}
-                          onChange={(e) => setInlineConfirmPassword(e.target.value)}
-                          autoComplete="new-password"
-                          placeholder="กรอกรหัสผ่านอีกครั้ง"
+                          value={inlinePassword}
+                          onChange={(e) => setInlinePassword(e.target.value)}
+                          autoComplete={inlineTab === 'register' ? 'new-password' : 'current-password'}
+                          placeholder="อย่างน้อย 6 ตัวอักษร"
                           className="w-full rounded-[4px] border border-[#c59b4d]/35 bg-[#141b2a] px-3.5 py-2.5 text-sm text-white placeholder-[#7a8499] outline-none focus:border-[#e0b868]"
                         />
                       </div>
-                    )}
-                  </div>
+                      {inlineTab === 'register' && (
+                        <div>
+                          <label className="mb-1 block text-xs font-medium text-[#d4ccb8]">
+                            ยืนยันรหัสผ่าน
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            minLength={6}
+                            value={inlineConfirmPassword}
+                            onChange={(e) => setInlineConfirmPassword(e.target.value)}
+                            autoComplete="new-password"
+                            placeholder="กรอกรหัสผ่านอีกครั้ง"
+                            className="w-full rounded-[4px] border border-[#c59b4d]/35 bg-[#141b2a] px-3.5 py-2.5 text-sm text-white placeholder-[#7a8499] outline-none focus:border-[#e0b868]"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {(inlineError || authError) && (
                     <div className="flex items-start gap-2 rounded-[4px] border border-red-500/45 bg-red-950/55 px-3 py-2 text-xs text-red-200">
@@ -1865,32 +2326,57 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
                     </div>
                   )}
 
-                  <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
-                    <button
-                      type="submit"
-                      disabled={authBusy}
-                      className="frost-gold-btn inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 px-5 py-2.5 text-sm font-extrabold text-[#1c1304] disabled:opacity-60"
-                    >
-                      {authBusy ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : inlineTab === 'register' ? (
-                        <UserPlus className="h-4 w-4" />
-                      ) : (
-                        <LogIn className="h-4 w-4" />
-                      )}
-                      <span>{inlineTab === 'register' ? 'สมัครไอดีทันที' : 'เข้าสู่ระบบ'}</span>
-                    </button>
+                  {inlineTab === 'login' && inlineForgotMode ? (
+                    <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
+                      <button
+                        type="submit"
+                        disabled={inlineResetBusy}
+                        className="frost-gold-btn inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 px-5 py-2.5 text-sm font-extrabold text-[#1c1304] disabled:opacity-60"
+                      >
+                        {inlineResetBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                        <span>ส่งลิงก์รีเซ็ตรหัสผ่าน</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inlineResetBusy}
+                        onClick={() => {
+                          setInlineForgotMode(false);
+                          setInlineError(null);
+                          setInlineSuccess(null);
+                        }}
+                        className="inline-flex min-h-[44px] items-center justify-center rounded-[4px] border border-[#c59b4d]/45 bg-[#141b2a] px-4 py-2.5 text-xs font-bold text-[#e7cf98] transition hover:border-[#e0b868] hover:text-white"
+                      >
+                        กลับหน้าเข้าสู่ระบบ
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2.5 pt-1 sm:flex-row">
+                      <button
+                        type="submit"
+                        disabled={authBusy}
+                        className="frost-gold-btn inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 px-5 py-2.5 text-sm font-extrabold text-[#1c1304] disabled:opacity-60"
+                      >
+                        {authBusy ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : inlineTab === 'register' ? (
+                          <UserPlus className="h-4 w-4" />
+                        ) : (
+                          <LogIn className="h-4 w-4" />
+                        )}
+                        <span>{inlineTab === 'register' ? 'สมัครไอดีทันที' : 'เข้าสู่ระบบ'}</span>
+                      </button>
 
-                    <button
-                      type="button"
-                      disabled={authBusy}
-                      onClick={() => void onSignInGoogle()}
-                      className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[4px] border border-[#c59b4d]/45 bg-[#141b2a] px-4 py-2.5 text-xs font-bold text-[#e7cf98] transition hover:border-[#e0b868] hover:text-white disabled:opacity-60"
-                    >
-                      <Shield className="h-4 w-4 text-[#e2bd70]" />
-                      <span>เข้าสู่ระบบ Google</span>
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        disabled={authBusy}
+                        onClick={() => void onSignInGoogle()}
+                        className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[4px] border border-[#c59b4d]/45 bg-[#141b2a] px-4 py-2.5 text-xs font-bold text-[#e7cf98] transition hover:border-[#e0b868] hover:text-white disabled:opacity-60"
+                      >
+                        <Shield className="h-4 w-4 text-[#e2bd70]" />
+                        <span>เข้าสู่ระบบ Google</span>
+                      </button>
+                    </div>
+                  )}
                 </form>
               </div>
             )}
@@ -2123,6 +2609,15 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
               <Hammer className="h-3.5 w-3.5" aria-hidden="true" />
               <span>คู่มือการเล่น</span>
             </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('support')}
+              className="inline-flex items-center gap-1.5 transition hover:text-[#f3dfb0]"
+              title="แจ้งปัญหาหรือติดต่อทีมงาน"
+            >
+              <MessageSquareWarning className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>แจ้งปัญหา</span>
+            </button>
             <span className="text-[#c59b4d]/35">|</span>
             <button
               type="button"
@@ -2150,6 +2645,7 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
         onSignInGoogle={onSignInGoogle}
         onSignInEmail={onSignInEmail}
         onRegisterEmail={onRegisterEmail}
+        onResetPassword={onResetPassword}
         onStartGame={handleGuardedStartGame}
         onSignOut={onSignOut}
         onRedeemCodeSuccess={onRedeemCodeSuccess}

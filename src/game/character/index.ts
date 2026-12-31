@@ -195,6 +195,7 @@ export class ArticulatedCharacter {
   private selfIsGm = false;
   private selfGuildName = '';
   private selfNameSprite: THREE.Sprite | null = null;
+  private selfNameplateVisible = true;
   private selfNameBaseW = 1;
   private selfNameBaseH = 0.5;
   private selfNameplateHandle: ReturnType<typeof createBannerNameplateTexture> | null = null;
@@ -611,8 +612,16 @@ export class ArticulatedCharacter {
     sprite.renderOrder = 25;
     this.group.add(sprite);
 
+    sprite.visible = this.selfNameplateVisible;
     this.selfNameplateHandle = handle;
     this.selfNameSprite = sprite;
+  }
+
+  public setSelfNameplateVisible(visible: boolean): void {
+    this.selfNameplateVisible = visible;
+    if (this.selfNameSprite) {
+      this.selfNameSprite.visible = visible && Boolean(this.selfDisplayName);
+    }
   }
 
   public syncNameplateScale(cameraPos: THREE.Vector3): void {
@@ -7024,7 +7033,7 @@ export class ArticulatedCharacter {
     }
 
     if (this.selfNameSprite) {
-      this.selfNameSprite.visible = !isCharacterVanished;
+      this.selfNameSprite.visible = this.selfNameplateVisible && !isCharacterVanished;
       const guildLift = this.selfGuildName ? 0.09 : 0;
       const baseHeadY = this.selfIsGm ? 2.42 : 2.24;
       this.selfNameSprite.position.y = baseHeadY + guildLift + hoverLift;

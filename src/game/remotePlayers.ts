@@ -146,6 +146,7 @@ export class RemotePlayerManager {
   private lastCameraPos = new THREE.Vector3();
   private lastCameraRight = new THREE.Vector3(1, 0, 0);
   private quality: MageVfxQuality = 'high';
+  private nameplatesVisible = true;
   private entries = new Map<string, RemotePlayerEntry>();
 
   private hpBgGeo: THREE.PlaneGeometry;
@@ -192,6 +193,13 @@ export class RemotePlayerManager {
       b.assassinLv35?.setQuality(quality);
       b.assassinLv40?.setQuality(quality);
       b.assassinLv50?.setQuality(quality);
+    }
+  }
+
+  public setNameplatesVisible(visible: boolean): void {
+    this.nameplatesVisible = visible;
+    for (const entry of this.entries.values()) {
+      entry.labelGroup.visible = visible;
     }
   }
 
@@ -643,6 +651,7 @@ export class RemotePlayerManager {
 
         const labelGroup = new THREE.Group();
         labelGroup.position.set(0, p.isTransformed ? 2.45 : 2.24, 0);
+        labelGroup.visible = this.nameplatesVisible;
         char.group.add(labelGroup);
 
         const hpBg = new THREE.Mesh(this.hpBgGeo, this.hpBgMat);

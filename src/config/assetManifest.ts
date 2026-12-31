@@ -5,6 +5,9 @@ export const GITHUB_BRANCH = 'main';
 export const GITHUB_RAW_BASE = `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${GITHUB_BRANCH}`;
 export const JSDELIVR_CDN_BASE = `https://cdn.jsdelivr.net/gh/${GITHUB_OWNER}/${GITHUB_REPO}@${GITHUB_BRANCH}`;
 
+export const GAME_LOGO_URL =
+  'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEiAUyUqchFMu01R-lOAVEyZyUvtyCSyY6gtg_bnqrlvQd0B1Rzy_YeDbgKXnkFJTAk9s2VzEKdqj0dW6dm2k5knZBw-GsBCtIQ8sqtIsmihyphenhyphenyhnqnXwk19DbeRtIC5GuyHwjIK3sSlZ96zMNUqmSZeQ8Ze1FcJppL02wO0soPKLS1NRjKgjepvnMZMVnXmJ/s2688/6966.png';
+
 export const TRANSFORM_SCROLL_ICON_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEg3yJdDTk5ZzPogEnEIddBiGH_hiCNZ37UyoMx6cX7lXddMfPi3erp_-AQB1E8vhv4s41Cs553QJ-QTXd5WnN0T_cqFsLy656-0jrpGq0HCr4xg3W_y8JH1T9HOVEwKyhxrCUyZckmgOI6VsLt_ApCybRuo57rJf0PQwgcIgC9kdejxBwlZyHSs8Y-wh73T/s2304/3806.png';
 
@@ -1015,7 +1018,13 @@ export const AUDIO_MANIFEST: Record<string, AssetManifestEntry> = {
 };
 
 export const ALL_PRELOAD_IMAGE_PATHS: readonly string[] = [
-  ...UI_IMAGE_LOGICAL_PATHS.filter((p) => p !== '/favicon.ico' && p !== '/src/assets/images/aetherknight_logo_1796748595418.jpg'),
+  ...UI_IMAGE_LOGICAL_PATHS.filter(
+    (p) =>
+      p !== '/favicon.ico' &&
+      p !== '/ui/home-logo.webp' &&
+      p !== '/src/assets/images/aetherknight_logo_1796748595418.jpg',
+  ),
+  GAME_LOGO_URL,
   TRANSFORM_SCROLL_ICON_URL,
   DUNGEON_TICKET_ICON_URL,
   DIVINE_ELIXIR_ICON_URL,
@@ -1093,6 +1102,9 @@ export function resolveAssetUrl(
   source: GitHubCdnSource = 'raw',
 ): string {
   if (!logicalPath) return '';
+  if (logicalPath === '/ui/home-logo.webp') {
+    return GAME_LOGO_URL;
+  }
   if (isDirectLocalAsset(logicalPath)) {
     return logicalPath;
   }
@@ -1106,6 +1118,9 @@ export function resolveAssetUrl(
 
 export function getAssetCandidateUrls(logicalPath: string): string[] {
   if (!logicalPath) return [];
+  if (logicalPath === '/ui/home-logo.webp') {
+    return [GAME_LOGO_URL];
+  }
   if (isDirectLocalAsset(logicalPath)) {
     return [logicalPath];
   }

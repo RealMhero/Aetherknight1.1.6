@@ -74,6 +74,7 @@ import {
   formatFirebaseAuthError,
   formatFirestoreSaveError,
   registerWithEmail,
+  sendPasswordReset,
   signInWithEmail,
   signInWithGoogle,
   signOutAccount,
@@ -1683,6 +1684,27 @@ export function App() {
         return false;
       } finally {
         setAuthBusy(false);
+      }
+    },
+    [],
+  );
+
+  const handleResetPassword = useCallback(
+    async (email: string): Promise<{ ok: boolean; message: string }> => {
+      const cleanEmail = email.trim();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return { ok: false, message: 'กรุณากรอกอีเมลที่ถูกต้อง' };
+      }
+      setAuthError(null);
+      try {
+        await sendPasswordReset(cleanEmail);
+        return {
+          ok: true,
+          message:
+            'ส่งลิงก์รีเซ็ตรหัสผ่านไปยังอีเมลของคุณแล้ว กรุณาตรวจสอบกล่องจดหมาย (รวมถึงโฟลเดอร์ Spam/Junk)',
+        };
+      } catch (err) {
+        return { ok: false, message: formatFirebaseAuthError(err) };
       }
     },
     [],
@@ -4657,6 +4679,9 @@ export function App() {
   const handleExitDemonDungeon = useCallback(() => {
     engineRef.current?.exitDemonDungeon();
   }, []);
+  const handleUiHiddenChange = useCallback((hidden: boolean) => {
+    engineRef.current?.setCharacterNameplatesVisible(!hidden);
+  }, []);
 
   const isCurrentUserGm = isSuperGmEmail(user?.email);
 
@@ -4699,6 +4724,7 @@ export function App() {
           onSignInGoogle={handleSignInGoogle}
           onSignInEmail={handleSignInEmail}
           onRegisterEmail={handleRegisterEmail}
+          onResetPassword={handleResetPassword}
           onSignOut={handleSignOut}
           onConfirmTopUp={handleConfirmTopUp}
           onSeedPortalAsAdmin={handleSeedPortalAsAdmin}
@@ -4746,6 +4772,7 @@ export function App() {
           onSignInGoogle={() => void handleSignInGoogle()}
           onSignInEmail={(email, pw) => void handleSignInEmail(email, pw)}
           onRegisterEmail={(email, pw, name) => void handleRegisterEmail(email, pw, name)}
+          onResetPassword={handleResetPassword}
           onSignOut={() => void handleSignOut()}
           onSyncSaveNow={() => void handleSyncSaveNow()}
           onPublishMap={() => void handlePublishMap()}
@@ -4892,6 +4919,7 @@ export function App() {
           onToggleMute={handleToggleMute}
           onSwitchCharacter={() => void handleSwitchCharacter()}
           onSwitchAccount={handleSwitchAccount}
+          onUiHiddenChange={handleUiHiddenChange}
           onRespawn={handleRespawn}
           onDungeonRestart={handleDungeonRestart}
           onDungeonRevive={handleDungeonRevive}

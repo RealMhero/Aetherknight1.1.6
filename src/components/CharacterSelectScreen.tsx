@@ -33,10 +33,10 @@ import { pickText, useLanguage } from '../config/i18n';
 import {
   ASSASSIN_CLASS_LOGO_URL,
   ELF_CLASS_LOGO_URL,
+  GAME_LOGO_URL,
   KNIGHT_CLASS_LOGO_URL,
   MAGE_CARD_URL,
   MAGE_CLASS_LOGO_URL,
-  resolveAssetUrl,
 } from '../config/assetManifest';
 
 const CHAR_SELECT_BG_URL =
@@ -48,7 +48,7 @@ const KNIGHT_CARD_URL =
 const ELF_CARD_URL =
   'https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjRXb3l1p523GKYSdLlFeLX-u0l1RWvFdefmyjM0tquEngKEv5VPtWDMYf-duLeMqz2_lBTM1R9Zi3rmUybUHuanWTsxdMcBg4YFiqGJZbpd1JkszLkNt7T73JX1Ie4YSCNnNEx8q6U74a1O5uPazSX_hl_xVwtAUXs_xTAyhuR7_RT_vVbF1IfrkWYOn2w/s2304/4440.jpg';
 
-const LOGO_URL = resolveAssetUrl('/ui/home-logo.webp');
+const LOGO_URL = GAME_LOGO_URL;
 
 const SLOT_POSITIONS: Record<CharacterSlotId, [number, number, number]> = {
   slot_1: [-3.15, -1.05, 0.25],
@@ -706,37 +706,41 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
       {/* Interactive 3D Three.js Stage */}
       <div ref={hostRef} className="fixed inset-0 z-10" />
 
-      {/* Top Header: Account Card + Game Logo Underneath on Left, Sign Out on Right */}
-      <header className="pointer-events-none relative z-20 flex w-full items-start justify-between px-4 pt-2.5 sm:px-6 sm:pt-3">
-        <div className="flex flex-col items-start gap-1.5">
-          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/35 bg-stone-950/80 px-3 py-1.5 text-xs">
-            <UserCheck className="h-4 w-4 text-emerald-300" aria-hidden="true" />
-            <div className="min-w-0">
-              <div className="truncate font-bold text-amber-100">{user.email || 'สมาชิก Aetherknight'}</div>
-              <div className="text-[10px] text-amber-300/80 tabular-nums">
-                สล็อตตัวละคร {occupiedCount} / 4
-              </div>
-            </div>
-          </div>
-
-          {/* Floating/Glowing Game Logo Placed Cleanly Below Account Card */}
-          <div className="aether-logo-float flex flex-col items-start pl-0.5">
+      {/* Top Header: Enlarged Game Logo + Account Card on Left, Sign Out on Right */}
+      <header className="pointer-events-none relative z-20 flex w-full items-start justify-between gap-3 px-4 pt-2 sm:px-6 sm:pt-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5 sm:gap-4">
+          {/* Enlarged Floating/Glowing Game Logo in Open Top-Left Corner */}
+          <div className="aether-logo-float flex flex-col items-start">
             {!logoFailed ? (
               <img
                 src={LOGO_URL}
                 alt="Aetherknight"
                 referrerPolicy="no-referrer"
                 onError={() => setLogoFailed(true)}
-                className="h-[clamp(34px,5.4dvh,52px)] w-auto object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.85)]"
+                className={
+                  mode === 'slots'
+                    ? 'h-[clamp(58px,10.5dvh,104px)] w-auto max-w-[min(64vw,380px)] object-contain drop-shadow-[0_6px_18px_rgba(0,0,0,0.92)]'
+                    : 'h-[clamp(48px,8.5dvh,80px)] w-auto max-w-[min(56vw,300px)] object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.9)]'
+                }
               />
             ) : (
-              <span className="font-display bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-xl font-black tracking-wider text-transparent">
+              <span className="font-display bg-gradient-to-b from-amber-100 via-amber-300 to-amber-500 bg-clip-text text-2xl font-black tracking-wider text-transparent">
                 AETHERKNIGHT
               </span>
             )}
-            <span className="font-display pl-0.5 text-[9.5px] font-bold tracking-[0.24em] text-sky-200/90 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
+            <span className="font-display -mt-0.5 pl-0.5 text-[9.5px] font-bold tracking-[0.24em] text-sky-200/90 drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)]">
               {mode === 'slots' ? 'CHARACTER SELECTION' : 'CREATE YOUR HERO'}
             </span>
+          </div>
+
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/35 bg-stone-950/80 px-3 py-1.5 text-xs">
+            <UserCheck className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+            <div className="min-w-0">
+              <div className="max-w-[190px] truncate font-bold text-amber-100 sm:max-w-[240px]">{user.email || 'สมาชิก Aetherknight'}</div>
+              <div className="text-[10px] text-amber-300/80 tabular-nums">
+                สล็อตตัวละคร {occupiedCount} / 4
+              </div>
+            </div>
           </div>
         </div>
 

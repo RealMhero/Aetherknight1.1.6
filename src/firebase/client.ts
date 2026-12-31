@@ -10,6 +10,7 @@ import {
   initializeAuth,
   inMemoryPersistence,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -380,6 +381,8 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'ยกเลิกการเข้าสู่ระบบด้วย Google';
     case 'auth/popup-blocked':
       return 'เบราว์เซอร์บล็อกป๊อปอัป กรุณาอนุญาตป๊อปอัปแล้วลองอีกครั้ง';
+    case 'auth/missing-email':
+      return 'กรุณากรอกอีเมลของคุณ';
     case 'auth/invalid-email':
       return 'รูปแบบอีเมลไม่ถูกต้อง';
     case 'auth/user-disabled':
@@ -516,6 +519,18 @@ export async function registerWithEmail(
     clearPendingRegistrationName(cleanEmail);
     throw err;
   }
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  const cleanEmail = email.trim();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('กรุณากรอกอีเมลที่ถูกต้อง');
+  }
+  auth.languageCode =
+    typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('th')
+      ? 'th'
+      : 'en';
+  await sendPasswordResetEmail(auth, cleanEmail);
 }
 
 export async function signOutAccount(): Promise<void> {
