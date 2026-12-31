@@ -9,6 +9,9 @@ export type ServerMessageListener = (msg: ServerToClientMessage) => void;
 export type ConnectionStateListener = (connected: boolean, selfId: string | null) => void;
 export type PingListener = (pingMs: number | null) => void;
 
+export const MULTIPLAYER_WS_URL =
+  'wss://ais-dev-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app/ws';
+
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<ServerMessageListener>();
@@ -42,12 +45,9 @@ export class MultiplayerClient {
       this.reconnectTimer = null;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${proto}//${window.location.host}/ws`;
-
     let ws: WebSocket;
     try {
-      ws = new WebSocket(url);
+      ws = new WebSocket(MULTIPLAYER_WS_URL);
     } catch {
       this.scheduleReconnect();
       return;
