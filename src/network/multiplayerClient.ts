@@ -9,8 +9,7 @@ export type ServerMessageListener = (msg: ServerToClientMessage) => void;
 export type ConnectionStateListener = (connected: boolean, selfId: string | null) => void;
 export type PingListener = (pingMs: number | null) => void;
 
-export const MULTIPLAYER_WS_URL =
-  'wss://ais-pre-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app/ws';
+export const MULTIPLAYER_WS_URL = 'wss://ws.aetherknight.online/ws';
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;

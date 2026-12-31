@@ -2548,6 +2548,7 @@ async function startServer(): Promise<void> {
   const ALLOWED_ORIGINS = new Set<string>([
     'https://aetherknight.online',
     'https://www.aetherknight.online',
+    'https://ws.aetherknight.online',
     'https://ais-pre-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app',
     'https://ais-dev-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app',
     'http://localhost:3000',
