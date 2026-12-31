@@ -29,4 +29,5 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy --assets=./dist --name=aetherknight-online
+          command: deploy --assets=./dist --name=aetherknight-online --compatibility-date=2026-12-31
+
