@@ -10,7 +10,7 @@ export type ConnectionStateListener = (connected: boolean, selfId: string | null
 export type PingListener = (pingMs: number | null) => void;
 
 export const MULTIPLAYER_WS_URL =
-  'wss://ais-dev-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app/ws';
+  'wss://ais-pre-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app/ws';
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;

@@ -2544,6 +2544,73 @@ function stepServerWorld(): void {
 
 async function startServer(): Promise<void> {
   const app = express();
+
+  const ALLOWED_ORIGINS = new Set<string>([
+    'https://aetherknight.online',
+    'https://www.aetherknight.online',
+    'https://ais-pre-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app',
+    'https://ais-dev-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  const envAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (envAppUrl) {
+    try {
+      ALLOWED_ORIGINS.add(new URL(envAppUrl).origin);
+    } catch {
+      // Ignore invalid APP_URL
+    }
+  }
+  const extraOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  for (const orig of extraOrigins) {
+    ALLOWED_ORIGINS.add(orig);
+  }
+
+  const isOriginAllowed = (
+    rawOrigin: string | undefined,
+    reqHost?: string | string[],
+    forwardedHost?: string | string[],
+  ): boolean => {
+    if (!rawOrigin) return false;
+    const normalized = rawOrigin.trim().replace(/\/+$/, '');
+    if (ALLOWED_ORIGINS.has(normalized)) return true;
+    const candidates = [reqHost, forwardedHost]
+      .flatMap((h) => (Array.isArray(h) ? h : h ? [h] : []))
+      .map((h) => h.split(',')[0].trim())
+      .filter(Boolean);
+    for (const host of candidates) {
+      if (normalized === `https://${host}` || normalized === `http://${host}`) {
+        return true;
+      }
+    }
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) {
+      return true;
+    }
+    return false;
+  };
+
+  app.use((req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (origin && isOriginAllowed(origin, req.headers.host, req.headers['x-forwarded-host'])) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-Requested-With, x-api-key',
+      );
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '2mb' }));
 
   const SAVE_API_URL = (
@@ -3119,7 +3186,18 @@ async function startServer(): Promise<void> {
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
   server.requestTimeout = 300_000;
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    verifyClient: (info, done) => {
+      const origin = info.origin || (typeof info.req.headers.origin === 'string' ? info.req.headers.origin : '');
+      if (!origin || isOriginAllowed(origin, info.req.headers.host, info.req.headers['x-forwarded-host'])) {
+        done(true);
+        return;
+      }
+      done(false, 403, 'Origin not allowed');
+    },
+  });
 
   wss.on('connection', (ws) => {
     const connId = `p_${Date.now().toString(36)}_${nextPlayerSeq++}`;

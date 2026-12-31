@@ -1,6 +1,19 @@
 import fs from 'fs';
 import path from 'path';
 
+const isDevSandbox =
+  fs.existsSync('/app/control-plane-api/control-plane-api') ||
+  Boolean(process.env.CONTROL_PLANE_PORT);
+
+if (
+  process.argv.includes('--prune-dev') &&
+  isDevSandbox &&
+  process.env.PRUNE_DEV_DEPS !== '1'
+) {
+  console.log('[prune-build] Dev sandbox build: skipped redundant node_modules scan');
+  process.exit(0);
+}
+
 const nmDir = path.resolve(process.cwd(), 'node_modules');
 let removedCount = 0;
 let removedBytes = 0;
@@ -252,9 +265,6 @@ if (fs.existsSync(nmDir)) {
   // 9. In production / Publish builds (outside the live AI Studio dev sandbox),
   // vite build and build-server.mjs have already completed, so prune all devDependencies
   // leaving only the runtime dependency closure of package.json "dependencies" (~1.8 MB).
-  const isDevSandbox =
-    fs.existsSync('/app/control-plane-api/control-plane-api') ||
-    Boolean(process.env.CONTROL_PLANE_PORT);
   const shouldPruneDevDeps =
     process.env.PRUNE_DEV_DEPS === '1' ||
     (process.argv.includes('--prune-dev') &&

@@ -15380,9 +15380,11 @@ export class FantasyGameEngine {
     gearTier: '' | 'lv10';
     gearUpgradeLevel: number;
     gearDurationDays: number;
-  }): { ok: boolean; message: string } {
+  }): { ok: boolean; message: string; cash: number; gold: number } {
     const check = this.canClaimCodeReward(reward);
-    if (!check.ok) return check;
+    if (!check.ok) {
+      return { ...check, cash: this.inventory.cash ?? 0, gold: this.inventory.gold };
+    }
 
     if (reward.gold > 0) {
       this.inventory.gold = Math.min(MAX_GOLD, Math.max(0, this.inventory.gold + Math.round(reward.gold)));
@@ -15450,7 +15452,9 @@ export class FantasyGameEngine {
     this.emitHudSnapshot();
     return {
       ok: true,
-      message: `รับรางวัล "${reward.titleTh}" เข้ากระเป๋าเรียบร้อยแล้ว!`,
+      message: `รับรางวัล "${reward.titleTh}" เข้ากระเป๋าเรียบร้อยแล้ว! (${reward.rewardSummaryTh})`,
+      cash: this.inventory.cash ?? 0,
+      gold: this.inventory.gold,
     };
   }
 

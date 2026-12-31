@@ -124,7 +124,7 @@ export interface AetherKnightWebsiteProps {
   }) => Promise<TopUpOrderRecord>;
   onSeedPortalAsAdmin: () => Promise<string>;
   characterSlots?: PlayerSaveData[];
-  onRedeemCodeSuccess?: (result: RedeemCodeResult) => void;
+  onRedeemCodeSuccess?: (result: RedeemCodeResult) => Promise<RedeemCodeResult | void> | RedeemCodeResult | void;
   pendingWorkerRewards?: WorkerRewardGrantPayload[];
   onClaimWorkerRewards?: (rewards: WorkerRewardGrantPayload[]) => Promise<{
     deliveredCount: number;

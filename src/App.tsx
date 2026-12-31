@@ -701,6 +701,7 @@ export function App() {
   const [worldMapOpenCounter, setWorldMapOpenCounter] = useState(0);
   const [pendingRewards, setPendingRewards] = useState<PendingRewardRecord[]>([]);
   const [claimingRewardId, setClaimingRewardId] = useState<string | null>(null);
+  const inFlightCodeClaimIdsRef = useRef<Set<string>>(new Set());
   const [pendingWorkerRewards, setPendingWorkerRewards] = useState<WorkerRewardGrantPayload[]>([]);
   const inFlightWorkerClaimIdsRef = useRef<Set<string>>(new Set());
   const deliveredWorkerClaimIdsRef = useRef<Set<string>>(new Set());
@@ -4186,31 +4187,34 @@ export function App() {
     if (res.ok && res.equippedCount > 0) void flushPlayerProgress(false);
     return res;
   }, [flushPlayerProgress]);
-  const handleRedeemCodeSuccess = useCallback((result: RedeemCodeResult) => {
-    const newReward = result.pendingReward;
-    if (newReward) {
-      setPendingRewards((prev) => {
-        const filtered = prev.filter((r) => r.rewardId !== newReward.rewardId);
-        return [newReward, ...filtered];
-      });
-    } else if (user?.uid) {
-      void fetchPendingRewards(user.uid)
-        .then(setPendingRewards)
-        .catch(() => {});
+  const handleRefreshPendingRewards = useCallback(async () => {
+    const activeUser = auth.currentUser ?? user;
+    if (!activeUser) return;
+    try {
+      const rows = await fetchPendingRewards(activeUser.uid);
+      if ((auth.currentUser?.uid ?? user?.uid) === activeUser.uid) {
+        setPendingRewards(rows);
+      }
+    } catch {
+      // Ignore transient offline mailbox fetch failure
     }
-  }, [user?.uid]);
+  }, [user]);
 
   const handleClaimReward = useCallback(
     async (reward: PendingRewardRecord): Promise<{ ok: boolean; message: string }> => {
-      if (!user) {
+      const activeUser = auth.currentUser ?? user;
+      if (!activeUser) {
         return { ok: false, message: 'กรุณาเข้าสู่ระบบก่อนกดรับของรางวัล' };
       }
       if (reward.claimed) {
         return { ok: false, message: 'ของรางวัลรายการนี้ถูกกดรับไปแล้ว' };
       }
+      if (inFlightCodeClaimIdsRef.current.has(reward.rewardId)) {
+        return { ok: false, message: 'กำลังดำเนินการรับของรางวัลนี้อยู่ กรุณารอสักครู่' };
+      }
       const engine = engineRef.current;
-      if (!engine) {
-        return { ok: false, message: 'ระบบเกมยังไม่พร้อม กรุณาลองใหม่อีกครั้ง' };
+      if (!engine || screenRef.current !== 'playing') {
+        return { ok: false, message: 'กรุณาเข้าสู่เกมก่อนกดรับของรางวัลเข้ากระเป๋า' };
       }
       const slotId = engine.getActiveSlotId() ?? selectedSlotIdRef.current ?? 'slot_1';
       const check = engine.canClaimCodeReward(reward);
@@ -4218,10 +4222,11 @@ export function App() {
         return check;
       }
 
+      inFlightCodeClaimIdsRef.current.add(reward.rewardId);
       setClaimingRewardId(reward.rewardId);
       try {
         const claimDocRes = await claimPendingRewardDoc({
-          user,
+          user: activeUser,
           rewardId: reward.rewardId,
           slotId,
         });
@@ -4229,20 +4234,68 @@ export function App() {
           return claimDocRes;
         }
         const grantRes = engine.claimCodeReward(reward);
-        setPendingRewards((prev) =>
-          prev.map((r) =>
-            r.rewardId === reward.rewardId
-              ? { ...r, claimed: true, claimedSlotId: slotId, claimedAtMs: Date.now() }
-              : r,
-          ),
-        );
+        setPendingRewards((prev) => {
+          const exists = prev.some((r) => r.rewardId === reward.rewardId);
+          const updated: PendingRewardRecord = {
+            ...reward,
+            claimed: true,
+            claimedSlotId: slotId,
+            claimedAtMs: Date.now(),
+          };
+          return exists
+            ? prev.map((r) => (r.rewardId === reward.rewardId ? updated : r))
+            : [updated, ...prev];
+        });
+        // Immediately persist inventory, gold, and cash before returning
+        flushImmediateKeepaliveSave('code_reward');
         void flushPlayerProgress(true);
-        return grantRes;
+        if (reward.cash > 0 && Number.isFinite(grantRes.cash)) {
+          void saveAccountCash(
+            activeUser,
+            Math.min(100_000_000, Math.max(0, Math.round(grantRes.cash))),
+          ).catch(() => undefined);
+        }
+        return { ok: grantRes.ok, message: grantRes.message };
       } finally {
+        inFlightCodeClaimIdsRef.current.delete(reward.rewardId);
         setClaimingRewardId(null);
       }
     },
-    [flushPlayerProgress, user],
+    [flushImmediateKeepaliveSave, flushPlayerProgress, user],
+  );
+
+  const handleRedeemCodeSuccess = useCallback(
+    async (result: RedeemCodeResult): Promise<RedeemCodeResult | void> => {
+      const newReward = result.pendingReward;
+      if (newReward) {
+        setPendingRewards((prev) => {
+          const filtered = prev.filter((r) => r.rewardId !== newReward.rewardId);
+          return [newReward, ...filtered];
+        });
+        // If already playing inside the 3D world, deliver items directly into inventory/cash/gold right away
+        if (screenRef.current === 'playing' && engineRef.current && !newReward.claimed) {
+          const grantRes = await handleClaimReward(newReward);
+          if (grantRes.ok) {
+            return {
+              ...result,
+              message: grantRes.message,
+            };
+          }
+          return {
+            ...result,
+            message: `${result.message} (${grantRes.message})`,
+          };
+        }
+        return result;
+      }
+      if (user?.uid) {
+        void fetchPendingRewards(user.uid)
+          .then(setPendingRewards)
+          .catch(() => {});
+      }
+      return result;
+    },
+    [handleClaimReward, user?.uid],
   );
 
   const handleClaimWorkerRewards = useCallback(
@@ -4366,6 +4419,12 @@ export function App() {
     }, 900);
     return () => window.clearTimeout(timer);
   }, [handleClaimWorkerRewards, pendingWorkerRewards, screen, user]);
+
+  // Refresh unclaimed item code rewards whenever entering the 3D world
+  useEffect(() => {
+    if (screen !== 'playing' || !user) return;
+    void handleRefreshPendingRewards();
+  }, [handleRefreshPendingRewards, screen, user]);
   const handleToggleMute = useCallback(() => {
     void soundManager.unlock();
     setMuted((prev) => {
@@ -4962,6 +5021,7 @@ export function App() {
           pendingRewards={pendingRewards}
           claimingRewardId={claimingRewardId}
           onClaimReward={handleClaimReward}
+          onRefreshPendingRewards={handleRefreshPendingRewards}
           onStartQuestAutoWalk={handleStartQuestAutoWalk}
           onStopQuestAutoWalk={handleStopQuestAutoWalk}
           cloudFallbackNotice={cloudFallbackNotice}

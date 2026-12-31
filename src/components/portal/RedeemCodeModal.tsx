@@ -14,7 +14,7 @@ export interface RedeemCodeFormProps {
   user: User;
   playerSave: PlayerSaveData | null;
   characterSlots?: PlayerSaveData[];
-  onRedeemed?: (result: RedeemCodeResult) => void;
+  onRedeemed?: (result: RedeemCodeResult) => Promise<RedeemCodeResult | void> | RedeemCodeResult | void;
   resetToken?: number | string | boolean;
   compact?: boolean;
   idPrefix?: string;
@@ -83,9 +83,9 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
       showTimedPopup(errRes);
       return;
     }
-    const targetSlot =
-      availableSlots.find((s) => s.slotId === selectedSlotId)?.slotId ??
-      availableSlots[0]?.slotId;
+    const selectedSlot =
+      availableSlots.find((s) => s.slotId === selectedSlotId) ?? availableSlots[0];
+    const targetSlot = selectedSlot?.slotId;
     if (!targetSlot) {
       const errRes: RedeemCodeResult = {
         ok: false,
@@ -102,14 +102,19 @@ export const RedeemCodeForm: React.FC<RedeemCodeFormProps> = ({
       const res = await redeemItemCode({
         user,
         slotId: targetSlot,
+        characterName: selectedSlot?.displayName,
         codeRaw: codeInput,
       });
-      setResult(res);
-      showTimedPopup(res);
+      let finalRes = res;
       if (res.ok) {
         setCodeInput('');
-        onRedeemed?.(res);
+        const updated = await onRedeemed?.(res);
+        if (updated) {
+          finalRes = updated;
+        }
       }
+      setResult(finalRes);
+      showTimedPopup(finalRes);
     } finally {
       setSubmitting(false);
     }
@@ -254,7 +259,7 @@ export interface RedeemCodeModalProps {
   playerSave: PlayerSaveData | null;
   characterSlots?: PlayerSaveData[];
   onOpenLogin: () => void;
-  onRedeemed?: (result: RedeemCodeResult) => void;
+  onRedeemed?: (result: RedeemCodeResult) => Promise<RedeemCodeResult | void> | RedeemCodeResult | void;
 }
 
 export const RedeemCodeModal: React.FC<RedeemCodeModalProps> = ({

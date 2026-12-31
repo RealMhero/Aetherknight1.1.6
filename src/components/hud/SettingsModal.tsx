@@ -72,7 +72,7 @@ interface SettingsModalProps {
   redeemUser?: User | null;
   playerSave?: PlayerSaveData | null;
   characterSlots?: PlayerSaveData[];
-  onRedeemCodeSuccess?: (result: RedeemCodeResult) => void;
+  onRedeemCodeSuccess?: (result: RedeemCodeResult) => Promise<RedeemCodeResult | void> | RedeemCodeResult | void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({

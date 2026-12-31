@@ -77,8 +77,10 @@ export default defineConfig(({command}) => {
     ],
     build: {
       sourcemap: false,
+      reportCompressedSize: false,
       chunkSizeWarningLimit: 1200,
       rollupOptions: {
+        maxParallelFileOps: 2,
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return;

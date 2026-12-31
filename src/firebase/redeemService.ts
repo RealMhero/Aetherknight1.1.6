@@ -317,6 +317,7 @@ export async function claimPendingRewardDoc(params: {
     });
     return { ok: true, message: 'ยืนยันการรับของรางวัลสำเร็จ' };
   } catch (err) {
+    console.error('[claimPendingRewardDoc] failed:', rewardId, err);
     const rawMsg = err instanceof Error ? err.message : '';
     if (rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')) {
       return { ok: false, message: 'ไม่สามารถรับของรางวัลได้ (อาจกดรับไปแล้ว)' };
@@ -328,10 +329,16 @@ export async function claimPendingRewardDoc(params: {
 export async function redeemItemCode(params: {
   user: User;
   slotId: CharacterSlotId;
+  characterName?: string;
   codeRaw: string;
 }): Promise<RedeemCodeResult> {
-  const { user, slotId, codeRaw } = params;
+  const { user, codeRaw } = params;
+  const slotId = normalizeSlotId(params.slotId);
   const codeId = normalizeRedeemCodeInput(codeRaw);
+  const resolvedCharName =
+    typeof params.characterName === 'string' && params.characterName.trim().length > 0
+      ? params.characterName.trim().slice(0, 48)
+      : 'Hero';
 
   if (!isValidRedeemCodeId(codeId)) {
     return {
@@ -353,20 +360,15 @@ export async function redeemItemCode(params: {
   const codeRef = doc(db, 'redeemCodes', codeId);
   const redemptionRef = doc(db, 'redeemCodes', codeId, 'redemptions', user.uid);
   const rewardRef = doc(db, 'users', user.uid, 'rewards', codeId);
-  const charRef = doc(db, 'users', user.uid, 'characters', slotId);
 
   try {
     const result = await runTransaction(db, async (tx) => {
-      const [codeSnap, redemptionSnap, rewardSnap, charSnap] = await Promise.all([
+      const [codeSnap, redemptionSnap, rewardSnap] = await Promise.all([
         tx.get(codeRef),
         tx.get(redemptionRef),
         tx.get(rewardRef),
-        tx.get(charRef),
       ]);
 
-      if (!charSnap.exists()) {
-        throw new Error('ไม่พบตัวละครในช่องที่เลือก กรุณาสร้างตัวละครก่อนกรอกโค้ด');
-      }
       if (redemptionSnap.exists() || rewardSnap.exists()) {
         throw new Error('ไอดีของคุณใช้โค้ดนี้ไปแล้ว (จำกัด 1 บัญชี / 1 ครั้ง ต่อโค้ด)');
       }
@@ -385,12 +387,6 @@ export async function redeemItemCode(params: {
       if (curCount >= maxUses) {
         throw new Error('ไอเทมโค้ดนี้ถูกใช้งานครบสิทธิ์แล้ว');
       }
-
-      const charData = charSnap.data() as Record<string, unknown>;
-      const characterName =
-        typeof charData.displayName === 'string' && charData.displayName.trim().length > 0
-          ? charData.displayName.trim().slice(0, 48)
-          : 'Hero';
 
       if (!codeSnap.exists()) {
         tx.set(codeRef, {
@@ -412,7 +408,7 @@ export async function redeemItemCode(params: {
         userId: user.uid,
         codeId,
         slotId,
-        characterName,
+        characterName: resolvedCharName,
         redeemedAt: serverTimestamp(),
       });
 
@@ -460,7 +456,7 @@ export async function redeemItemCode(params: {
       return {
         remainingUses: Math.max(0, maxUses - (curCount + 1)),
         maxUses,
-        characterName,
+        characterName: resolvedCharName,
         pendingReward,
       };
     });
@@ -476,8 +472,17 @@ export async function redeemItemCode(params: {
       message: `ส่งของรางวัลเข้าสู่เมนู รางวัล (Reward) ในเกมเรียบร้อยแล้ว! (${meta.rewardSummaryTh}) กรุณาเข้าเกมและกดรับรางวัล`,
     };
   } catch (err) {
+    console.error('[redeemItemCode] failed:', codeId, err);
     const rawMsg = err instanceof Error ? err.message : '';
-    if (rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')) {
+    const errCode =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code: unknown }).code).toLowerCase()
+        : '';
+    if (
+      errCode.includes('permission-denied') ||
+      rawMsg.includes('permission') ||
+      rawMsg.includes('PERMISSION_DENIED')
+    ) {
       return {
         ok: false,
         codeId,

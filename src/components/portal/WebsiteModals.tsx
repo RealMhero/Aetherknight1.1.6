@@ -122,7 +122,7 @@ export interface RegisterAccountModalProps {
   onResetPassword?: (email: string) => Promise<{ ok: boolean; message: string }>;
   onStartGame: () => void;
   onSignOut?: () => Promise<void>;
-  onRedeemCodeSuccess?: (result: RedeemCodeResult) => void;
+  onRedeemCodeSuccess?: (result: RedeemCodeResult) => Promise<RedeemCodeResult | void> | RedeemCodeResult | void;
   isMaintenance?: boolean;
 }
 

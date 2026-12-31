@@ -209,6 +209,7 @@ export interface GameHUDProps {
   pendingRewards?: PendingRewardRecord[];
   claimingRewardId?: string | null;
   onClaimReward?: (reward: PendingRewardRecord) => Promise<{ ok: boolean; message: string }>;
+  onRefreshPendingRewards?: () => void;
   onToggleAutoHunt?: () => void;
   onSetAutoHuntConfig?: (cfg: {
     radius?: number;
@@ -239,7 +240,9 @@ export interface GameHUDProps {
   redeemUser?: import('firebase/auth').User | null;
   playerSave?: import('../game/mapData').PlayerSaveData | null;
   characterSlots?: import('../game/mapData').PlayerSaveData[];
-  onRedeemCodeSuccess?: (result: import('../firebase/redeemService').RedeemCodeResult) => void;
+  onRedeemCodeSuccess?: (
+    result: import('../firebase/redeemService').RedeemCodeResult,
+  ) => Promise<import('../firebase/redeemService').RedeemCodeResult | void> | import('../firebase/redeemService').RedeemCodeResult | void;
   onUiHiddenChange?: (hidden: boolean) => void;
 }
 
@@ -383,6 +386,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   pendingRewards = [],
   claimingRewardId = null,
   onClaimReward,
+  onRefreshPendingRewards,
   onToggleAutoHunt,
   onSetAutoHuntConfig,
   onToggleCombo,
@@ -707,7 +711,11 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
       setBagOpen(false);
       setCharacterOpen(false);
       setKnightModalTab(null);
-      setRewardOpen((prev) => !prev);
+      setRewardOpen((prev) => {
+        const next = !prev;
+        if (next) onRefreshPendingRewards?.();
+        return next;
+      });
       return;
     }
     setRewardOpen(false);
@@ -729,7 +737,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
     setBagOpen(false);
     setCharacterOpen(false);
     setKnightModalTab((prev) => (prev === id ? null : id));
-  }, []);
+  }, [onRefreshPendingRewards]);
 
   const isDivine = hud.isTransformed || hud.isTransforming;
   const totalConsumables = hud.inventory.hpPotions + hud.inventory.divineElixirs;
