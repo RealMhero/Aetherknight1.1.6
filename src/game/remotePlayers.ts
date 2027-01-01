@@ -10,7 +10,13 @@ import type { CharacterClass } from './mapData';
 import { DEFAULT_EQUIPPED_GEAR, type EquippedGearMap } from './progression';
 import type { ClassSlideVfxSystem } from './slideVfx';
 import { soundManager } from './soundManager';
-import type { GuildRole, NetworkPlayerState, RemotePlayerSummary } from '../shared/multiplayer';
+import type {
+  CombatCastAction,
+  CombatEffectPayload,
+  GuildRole,
+  NetworkPlayerState,
+  RemotePlayerSummary,
+} from '../shared/multiplayer';
 import type { MageVfxQuality } from './mageVfxShared';
 import { ElfLv35ArrowRainVfxPlayer } from './elfLv35ArrowRainVfx';
 import { ElfLv40VfxPlayer } from './elfLv40Vfx';
@@ -77,6 +83,7 @@ export interface RemoteActionPayload {
 
 interface RemotePlayerEntry {
   id: string;
+  uid?: string;
   char: ArticulatedCharacter;
   targetPos: THREE.Vector3;
   targetYaw: number;
@@ -490,9 +497,22 @@ export class RemotePlayerManager {
     entry.char.showChatBubble(text, durationSec, isGm, 0.16 + guildLift + gmLift);
   }
 
+  private findEntry(uidOrId: string): RemotePlayerEntry | undefined {
+    if (!uidOrId) return undefined;
+    const direct = this.entries.get(uidOrId);
+    if (direct) return direct;
+    for (const entry of this.entries.values()) {
+      if (entry.uid && entry.uid === uidOrId) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
   private entryToSummary(e: RemotePlayerEntry): RemotePlayerSummary {
     return {
       id: e.id,
+      ...(e.uid ? { uid: e.uid } : {}),
       name: e.name,
       level: e.level,
       characterClass: e.characterClass,
@@ -641,6 +661,7 @@ export class RemotePlayerManager {
       const safeDead = Boolean(p.isDead);
       const safeSliding = Boolean(p.isSliding);
       const safeMapId = typeof p.mapId === 'string' ? p.mapId : '';
+      const safeUid = typeof p.accountUid === 'string' && p.accountUid ? p.accountUid : undefined;
       activeIds.add(p.id);
 
       let entry = this.entries.get(p.id);
@@ -710,6 +731,7 @@ export class RemotePlayerManager {
 
         entry = {
           id: p.id,
+          ...(safeUid ? { uid: safeUid } : {}),
           char,
           targetPos: new THREE.Vector3(safeX, safeY, safeZ),
           targetYaw: safeYaw,
@@ -747,6 +769,7 @@ export class RemotePlayerManager {
         char.setMiningActive(entry.isMining);
         this.entries.set(p.id, entry);
       } else {
+        if (safeUid) entry.uid = safeUid;
         entry.targetPos.set(safeX, safeY, safeZ);
         entry.targetYaw = safeYaw;
         entry.vx = safeVx;
@@ -969,6 +992,77 @@ export class RemotePlayerManager {
       entry.char.group.rotation.y = entry.aimYaw;
       entry.targetYaw = entry.aimYaw;
       entry.char.forceTriggerSkill(ev.skillSlot as SkillSlot);
+    }
+  }
+
+  public playCombatEffect(ev: CombatEffectPayload): void {
+    const entry =
+      (ev.casterUid ? this.findEntry(ev.casterUid) : undefined) ?? this.entries.get(ev.casterId);
+    if (!entry) return;
+
+    const derivedAction: CombatCastAction = ev.action
+      ? ev.action
+      : ev.skillId.startsWith('basic_attack')
+        ? 'attack'
+        : ev.skillId === 'slide'
+          ? 'slide'
+          : ev.skillId === 'jump'
+            ? 'jump'
+            : ev.skillId === 'plunge'
+              ? 'plunge'
+              : ev.skillId === 'air_volley'
+                ? 'air_volley'
+                : ev.skillId.startsWith('transform')
+                  ? 'transform'
+                  : 'skill';
+
+    this.playAction({
+      playerId: entry.id,
+      action: derivedAction,
+      comboStep: ev.comboStep,
+      skillSlot: ev.skillSlot,
+      skillId: derivedAction === 'skill' ? ev.skillId : undefined,
+      aimYaw: ev.yaw,
+      targetX: ev.targetPos?.x,
+      targetY: ev.targetPos?.y,
+      targetZ: ev.targetPos?.z,
+      isSlideCombo: ev.isSlideCombo,
+      toSeraphic: ev.toSeraphic,
+    });
+
+    const pos = entry.char.group.position;
+    const dxS = pos.x - this.lastCameraPos.x;
+    const dzS = pos.z - this.lastCameraPos.z;
+    const distS = Math.hypot(dxS, dzS);
+    if (distS < 32) {
+      const atten = distS <= 6 ? 1 : Math.max(0.06, 1 - (distS - 6) / 26);
+      const pan =
+        distS > 0.25
+          ? Math.max(
+              -0.9,
+              Math.min(
+                0.9,
+                (dxS * this.lastCameraRight.x + dzS * this.lastCameraRight.z) / Math.max(6, distS),
+              ),
+            )
+          : 0;
+      if (derivedAction === 'slide' && entry.char.characterClass !== 'mage') {
+        soundManager.playSfx('slide_dash_scuff', { volume: 0.48 * atten, pan });
+      } else if (derivedAction === 'attack' || derivedAction === 'air_volley') {
+        if (entry.char.weaponMode === 'bow') {
+          soundManager.playSfx('bow_draw_single', { volume: 0.5 * atten, pan });
+        } else if (entry.char.weaponMode === 'orb') {
+          soundManager.playMageBlinkVanishSfx(pan, atten * 0.45);
+        } else {
+          soundManager.playSfx('dual_sword_slash_fast', { volume: 0.48 * atten, pan });
+        }
+      } else if (derivedAction === 'skill' || derivedAction === 'plunge') {
+        if (entry.char.weaponMode === 'bow') {
+          soundManager.playSfx('bow_draw_single', { volume: 0.56 * atten, pan });
+        } else {
+          soundManager.playSfx('dual_sword_slash_fast', { volume: 0.56 * atten, pan });
+        }
+      }
     }
   }
 

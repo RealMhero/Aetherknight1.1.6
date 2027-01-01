@@ -33,10 +33,12 @@ import { groundHeightAt } from './src/game/terrainHeight.ts';
 import {
   PARTY_DISCONNECT_GRACE_MS,
   PARTY_MAX_MEMBERS,
+  SOCIAL_REQUEST_TIMEOUT_MS,
   VALID_CHAT_CHANNELS,
   type ChatChannel,
   type ChatMessage,
   type ClientToServerMessage,
+  type CombatCastAction,
   type DungeonTimerSyncPayload,
   type GuildRole,
   type GuildState,
@@ -47,8 +49,10 @@ import {
   type PartyMemberInfo,
   type PartyState,
   type PendingInvite,
+  type PvpArenaAnchor,
   type RemotePlayerSummary,
   type ServerToClientMessage,
+  type SocialRequestKind,
 } from './src/shared/multiplayer.ts';
 import {
   censorChatMessage,
@@ -85,7 +89,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+const PORT = Number(process.env.PORT || process.env.WS_PORT || 3000);
 const SIM_DT_MS = 50; // 20Hz authoritative simulation & world sync
 const BOSS_RESPAWN_SEC = 300;
 const DROP_TTL_MS = 90000;
@@ -210,6 +214,8 @@ interface ServerPvpMatch {
   expiresAt: number;
   lastPrepSec: number;
   lastTickSec: number;
+  arenaCenter: PvpArenaAnchor;
+  arenaRadius: number;
 }
 
 function shortestAngleDiff(from: number, to: number): number {
@@ -373,8 +379,11 @@ function createServerMonster(
 }
 
 function toNetworkMonster(m: ServerMonster): NetworkMonsterState {
+  const targetClient = m.targetPlayerId ? clients.get(m.targetPlayerId) : undefined;
   return {
     id: m.id,
+    mobId: m.id,
+    templateId: m.kind,
     kind: m.kind,
     name: m.stats.name,
     level: m.stats.level,
@@ -387,6 +396,7 @@ function toNetworkMonster(m: ServerMonster): NetworkMonsterState {
     maxHp: m.maxHp,
     state: m.state,
     targetPlayerId: m.targetPlayerId,
+    targetUid: targetClient?.accountUid ?? null,
     bossSlamMode: m.bossSlamMode,
   };
 }
@@ -1005,6 +1015,32 @@ function broadcastToAll(msg: ServerToClientMessage): void {
   }
 }
 
+function findClientByUidOrId(uidOrConnId: string | undefined): ClientConn | undefined {
+  if (!uidOrConnId) return undefined;
+  for (const c of clients.values()) {
+    if (c.accountUid && c.accountUid === uidOrConnId && c.player) {
+      return c;
+    }
+  }
+  const byConn = clients.get(uidOrConnId);
+  return byConn?.player ? byConn : undefined;
+}
+
+function resolveClientBySocialRef(uid?: string, connId?: string): ClientConn | undefined {
+  if (uid) {
+    for (const c of clients.values()) {
+      if (c.accountUid && c.accountUid === uid && c.player) {
+        return c;
+      }
+    }
+  }
+  if (connId) {
+    const byConn = clients.get(connId);
+    if (byConn?.player) return byConn;
+  }
+  return undefined;
+}
+
 function buildOnlinePlayersList(): RemotePlayerSummary[] {
   const list: RemotePlayerSummary[] = [];
   for (const c of clients.values()) {
@@ -1015,6 +1051,7 @@ function buildOnlinePlayersList(): RemotePlayerSummary[] {
       : c.player.guildRole;
     list.push({
       id: c.id,
+      ...(c.accountUid ? { uid: c.accountUid } : {}),
       name: c.player.name,
       level: c.player.level,
       characterClass: c.player.characterClass,
@@ -1389,6 +1426,7 @@ function sendPvpSync(
         active: true,
         matchId: match.id,
         opponentId: cb.id,
+        ...(cb.accountUid ? { opponentUid: cb.accountUid } : {}),
         opponentName: cb.player.name,
         opponentLevel: cb.player.level,
         opponentClass: cb.player.characterClass,
@@ -1397,6 +1435,8 @@ function sendPvpSync(
         remainingSec,
         prepRemainingSec,
         startedAt: match.startedAt,
+        arenaCenter: match.arenaCenter,
+        arenaRadius: match.arenaRadius,
       },
       ...(opts?.damageTakenForId === ca.id
         ? { damageTaken: opts.damageTaken, isCrit: opts.isCrit, attackerId: opts.attackerId }
@@ -1410,6 +1450,7 @@ function sendPvpSync(
         active: true,
         matchId: match.id,
         opponentId: ca.id,
+        ...(ca.accountUid ? { opponentUid: ca.accountUid } : {}),
         opponentName: ca.player.name,
         opponentLevel: ca.player.level,
         opponentClass: ca.player.characterClass,
@@ -1418,6 +1459,8 @@ function sendPvpSync(
         remainingSec,
         prepRemainingSec,
         startedAt: match.startedAt,
+        arenaCenter: match.arenaCenter,
+        arenaRadius: match.arenaRadius,
       },
       ...(opts?.damageTakenForId === cb.id
         ? { damageTaken: opts.damageTaken, isCrit: opts.isCrit, attackerId: opts.attackerId }
@@ -1522,6 +1565,7 @@ function buildTradeViewForSide(session: ServerTradeSession, side: 'A' | 'B'): Tr
     status: 'open',
     self: {
       id: selfConn.id,
+      ...(selfConn.accountUid ? { uid: selfConn.accountUid } : {}),
       name: selfConn.player!.name,
       level: selfConn.player!.level,
       characterClass: selfConn.player!.characterClass,
@@ -1530,6 +1574,7 @@ function buildTradeViewForSide(session: ServerTradeSession, side: 'A' | 'B'): Tr
     },
     partner: {
       id: partnerConn.id,
+      ...(partnerConn.accountUid ? { uid: partnerConn.accountUid } : {}),
       name: partnerConn.player!.name,
       level: partnerConn.player!.level,
       characterClass: partnerConn.player!.characterClass,
@@ -1548,12 +1593,551 @@ function syncTradeSession(session: ServerTradeSession): void {
   if (cb && viewB) sendToClient(cb.ws, { type: 'trade_state', trade: viewB });
 }
 
+function sendSocialCancelNotice(
+  inv: PendingInvite,
+  reason: 'declined' | 'cancelled' | 'expired' | 'offline',
+  message?: string,
+): void {
+  const requestId = inv.requestId ?? inv.id;
+  const sender = resolveClientBySocialRef(inv.fromUid, inv.fromId);
+  const target = resolveClientBySocialRef(inv.targetUid, undefined);
+  const payload: ServerToClientMessage = {
+    type: 'social:cancel',
+    requestId,
+    kind: inv.kind,
+    reason,
+    ...(message ? { message } : {}),
+  };
+  if (sender) sendToClient(sender.ws, payload);
+  if (target) sendToClient(target.ws, payload);
+}
+
 function purgePendingTradeInvitesForClient(connId: string): void {
   for (const [invId, inv] of pendingInvites.entries()) {
     if (inv.kind === 'trade' && inv.fromId === connId) {
       pendingInvites.delete(invId);
+      sendSocialCancelNotice(inv, 'cancelled');
     }
   }
+}
+
+function purgeSocialInvitesForClient(conn: ClientConn): void {
+  for (const [invId, inv] of pendingInvites.entries()) {
+    const isFrom =
+      inv.fromId === conn.id || (Boolean(conn.accountUid) && inv.fromUid === conn.accountUid);
+    const isTarget = Boolean(conn.accountUid) && inv.targetUid === conn.accountUid;
+    if (isFrom || isTarget) {
+      pendingInvites.delete(invId);
+      sendSocialCancelNotice(
+        inv,
+        'offline',
+        `${conn.player?.name ?? 'ผู้เล่น'} ออฟไลน์ คำขอ${inv.kind === 'trade' ? 'แลกเปลี่ยน' : inv.kind === 'pvp' ? 'ท้าดวล PVP' : inv.kind === 'guild' ? 'เข้ากิลด์' : 'เข้าปาร์ตี้'}ถูกยกเลิกแล้ว`,
+      );
+    }
+  }
+}
+
+function sweepExpiredSocialRequests(now: number): void {
+  for (const [invId, inv] of pendingInvites.entries()) {
+    const expiresAt = inv.expiresAt ?? inv.createdAt + SOCIAL_REQUEST_TIMEOUT_MS;
+    if (now >= expiresAt) {
+      pendingInvites.delete(invId);
+      sendSocialCancelNotice(inv, 'expired', 'คำขอหมดเวลา 30 วินาทีแล้ว');
+    }
+  }
+}
+
+function handleSocialRequest(
+  conn: ClientConn,
+  kind: SocialRequestKind,
+  targetUidOrId: string,
+  targetIdFallback?: string,
+): void {
+  if (!conn.player) return;
+  const now = Date.now();
+  sweepExpiredSocialRequests(now);
+  const target =
+    resolveClientBySocialRef(targetUidOrId, targetIdFallback ?? targetUidOrId) ??
+    findClientByUidOrId(targetIdFallback ?? targetUidOrId);
+
+  if (kind === 'trade') {
+    const eligible = checkTradeEligibility(conn, target);
+    if (!eligible.ok) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: eligible.reason });
+      return;
+    }
+    const targetUid = eligible.cb.accountUid;
+    for (const existingInv of pendingInvites.values()) {
+      const sameSender =
+        existingInv.fromId === conn.id || (Boolean(conn.accountUid) && existingInv.fromUid === conn.accountUid);
+      if (existingInv.kind === 'trade' && sameSender) {
+        if (now < (existingInv.expiresAt ?? existingInv.createdAt + SOCIAL_REQUEST_TIMEOUT_MS)) {
+          sendToClient(conn.ws, {
+            type: 'social_notice',
+            ok: false,
+            text: 'คุณได้ส่งคำขอแลกเปลี่ยนไปแล้ว กรุณารอการตอบรับ',
+          });
+          return;
+        }
+        pendingInvites.delete(existingInv.id);
+      }
+    }
+    const reqId = `tinv_${now}_${nextSocialSeq++}`;
+    const invite: PendingInvite = {
+      id: reqId,
+      requestId: reqId,
+      kind: 'trade',
+      fromId: conn.id,
+      ...(conn.accountUid ? { fromUid: conn.accountUid } : {}),
+      ...(targetUid ? { targetUid } : {}),
+      fromName: conn.player.name,
+      fromLevel: conn.player.level,
+      createdAt: now,
+      expiresAt: now + SOCIAL_REQUEST_TIMEOUT_MS,
+    };
+    pendingInvites.set(reqId, invite);
+    sendToClient(eligible.cb.ws, { type: 'social:request', invite });
+    sendToClient(conn.ws, {
+      type: 'social_notice',
+      ok: true,
+      text: `ส่งคำขอแลกเปลี่ยนไอเทมไปยัง ${eligible.cb.player!.name} แล้ว`,
+    });
+    return;
+  }
+
+  if (kind === 'party') {
+    if (!target || !target.player || target.id === conn.id || isSameAccountSlot(conn, target)) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' });
+      return;
+    }
+    if (target.partyId && parties.has(target.partyId)) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} อยู่ในปาร์ตี้อื่นแล้ว` });
+      return;
+    }
+    const senderParty = conn.partyId ? parties.get(conn.partyId) : undefined;
+    if (senderParty && senderParty.members.length >= PARTY_MAX_MEMBERS) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `ปาร์ตี้เต็มแล้ว (สูงสุด ${PARTY_MAX_MEMBERS} คน)` });
+      return;
+    }
+    const reqId = `pinv_${now}_${nextSocialSeq++}`;
+    const invite: PendingInvite = {
+      id: reqId,
+      requestId: reqId,
+      kind: 'party',
+      fromId: conn.id,
+      ...(conn.accountUid ? { fromUid: conn.accountUid } : {}),
+      ...(target.accountUid ? { targetUid: target.accountUid } : {}),
+      fromName: conn.player.name,
+      fromLevel: conn.player.level,
+      createdAt: now,
+      expiresAt: now + SOCIAL_REQUEST_TIMEOUT_MS,
+    };
+    pendingInvites.set(reqId, invite);
+    sendToClient(target.ws, { type: 'social:request', invite });
+    sendToClient(conn.ws, { type: 'social_notice', ok: true, text: `ส่งคำเชิญปาร์ตี้ไปยัง ${target.player.name} แล้ว` });
+    return;
+  }
+
+  if (kind === 'pvp') {
+    if (conn.pvpMatchId) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'คุณกำลังอยู่ในการประลอง PVP อยู่แล้ว' });
+      return;
+    }
+    if (!target || !target.player || target.id === conn.id || isSameAccountSlot(conn, target)) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบคู่ต่อสู้เป้าหมายออนไลน์' });
+      return;
+    }
+    if (target.pvpMatchId) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} กำลังอยู่ในการต่อสู้ PVP อื่น` });
+      return;
+    }
+    if (target.player.mapId !== conn.player.mapId) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ผู้เล่นเป้าหมายต้องอยู่ในแผนที่เดียวกันเพื่อท้า PVP' });
+      return;
+    }
+    const reqId = `pvp_${now}_${nextSocialSeq++}`;
+    const invite: PendingInvite = {
+      id: reqId,
+      requestId: reqId,
+      kind: 'pvp',
+      fromId: conn.id,
+      ...(conn.accountUid ? { fromUid: conn.accountUid } : {}),
+      ...(target.accountUid ? { targetUid: target.accountUid } : {}),
+      fromName: conn.player.name,
+      fromLevel: conn.player.level,
+      createdAt: now,
+      expiresAt: now + SOCIAL_REQUEST_TIMEOUT_MS,
+    };
+    pendingInvites.set(reqId, invite);
+    sendToClient(target.ws, { type: 'social:request', invite });
+    sendToClient(conn.ws, { type: 'social_notice', ok: true, text: `ส่งคำท้าประลอง PVP ไปยัง ${target.player.name} แล้ว!` });
+    return;
+  }
+
+  if (kind === 'guild') {
+    const guild = conn.guildId ? guilds.get(conn.guildId) : undefined;
+    const actor = guild?.members.find((m) => m.id === conn.id);
+    const canInvite = Boolean(
+      guild && (guild.leaderId === conn.id || actor?.role === 'leader' || actor?.role === 'vice_leader'),
+    );
+    if (!guild || !canInvite) {
+      sendToClient(conn.ws, {
+        type: 'social_notice',
+        ok: false,
+        text: 'เฉพาะหัวหน้ากิลหรือรองหัวหน้ากิลเท่านั้นที่เชิญสมาชิกเข้ากิลได้',
+      });
+      return;
+    }
+    if (guild.members.length >= MAX_GUILD_MEMBERS) {
+      sendToClient(conn.ws, {
+        type: 'social_notice',
+        ok: false,
+        text: `กิลด์มีสมาชิกครบ ${MAX_GUILD_MEMBERS} คนแล้ว ไม่สามารถรับสมาชิกเพิ่มได้`,
+      });
+      return;
+    }
+    if (!target || !target.player || target.id === conn.id || isSameAccountSlot(conn, target)) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' });
+      return;
+    }
+    if ((target.guildId && guilds.has(target.guildId)) || Boolean(target.player.guildName)) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} มีกิลด์สังกัดอยู่แล้ว` });
+      return;
+    }
+    if (target.accountUid) {
+      const prevPending = guild.pendingInviteUids ?? [];
+      if (!prevPending.includes(target.accountUid)) {
+        guild.pendingInviteUids = [...prevPending, target.accountUid].slice(-MAX_GUILD_MEMBERS);
+        syncGuildToMembers(guild.id);
+      }
+    }
+    const reqId = `ginv_${now}_${nextSocialSeq++}`;
+    const invite: PendingInvite = {
+      id: reqId,
+      requestId: reqId,
+      kind: 'guild',
+      fromId: conn.id,
+      ...(conn.accountUid ? { fromUid: conn.accountUid } : {}),
+      ...(target.accountUid ? { targetUid: target.accountUid } : {}),
+      fromName: conn.player.name,
+      fromLevel: conn.player.level,
+      guildId: guild.id,
+      guildName: guild.name,
+      createdAt: now,
+      expiresAt: now + SOCIAL_REQUEST_TIMEOUT_MS,
+    };
+    pendingInvites.set(reqId, invite);
+    sendToClient(target.ws, { type: 'social:request', invite });
+    sendToClient(conn.ws, { type: 'social_notice', ok: true, text: `ส่งคำเชิญเข้ากิล "${guild.name}" ไปยัง ${target.player.name} แล้ว` });
+  }
+}
+
+function handleSocialRespond(
+  conn: ClientConn,
+  requestId: string,
+  accept: boolean,
+  fallbackFromId?: string,
+  fallbackGuildId?: string,
+): void {
+  if (!conn.player) return;
+  const inv = pendingInvites.get(requestId);
+  if (!inv) {
+    sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'คำขอนี้หมดเวลาหรือถูกยกเลิกไปแล้ว' });
+    return;
+  }
+  if (inv.targetUid && conn.accountUid && inv.targetUid !== conn.accountUid) {
+    return;
+  }
+  const now = Date.now();
+  if (now >= (inv.expiresAt ?? inv.createdAt + SOCIAL_REQUEST_TIMEOUT_MS)) {
+    pendingInvites.delete(requestId);
+    sendSocialCancelNotice(inv, 'expired', 'คำขอหมดเวลา 30 วินาทีแล้ว');
+    sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'คำขอหมดเวลา 30 วินาทีแล้ว' });
+    return;
+  }
+  pendingInvites.delete(requestId);
+  const requester = resolveClientBySocialRef(inv.fromUid, fallbackFromId ?? inv.fromId);
+
+  if (inv.kind === 'trade') {
+    if (!accept) {
+      sendSocialCancelNotice(inv, 'declined', `${conn.player.name} ปฏิเสธคำขอแลกเปลี่ยน`);
+      if (requester) {
+        sendToClient(requester.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำขอแลกเปลี่ยน` });
+      }
+      return;
+    }
+    const eligible = checkTradeEligibility(requester, conn);
+    if (!eligible.ok) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: eligible.reason });
+      if (requester) {
+        sendToClient(requester.ws, { type: 'social_notice', ok: false, text: eligible.reason });
+      }
+      return;
+    }
+    const sessionId = `tsess_${now}_${nextTradeSeq++}`;
+    const session: ServerTradeSession = {
+      id: sessionId,
+      partyA: eligible.ca.id,
+      partyB: eligible.cb.id,
+      offerA: createEmptyTradeOfferPayload(),
+      offerB: createEmptyTradeOfferPayload(),
+      confirmedA: false,
+      confirmedB: false,
+      version: 1,
+      executing: false,
+      createdAt: now,
+    };
+    activeTrades.set(sessionId, session);
+    eligible.ca.tradeId = sessionId;
+    eligible.cb.tradeId = sessionId;
+    if (requester) {
+      sendToClient(requester.ws, {
+        type: 'social:respond',
+        requestId,
+        kind: 'trade',
+        accept: true,
+        responderId: conn.id,
+        responderUid: conn.accountUid,
+      });
+    }
+    syncTradeSession(session);
+    return;
+  }
+
+  if (inv.kind === 'party') {
+    if (!accept) {
+      sendSocialCancelNotice(inv, 'declined', `${conn.player.name} ปฏิเสธคำเชิญเข้าปาร์ตี้`);
+      if (requester) {
+        sendToClient(requester.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำเชิญเข้าปาร์ตี้` });
+      }
+      return;
+    }
+    if (!requester || !requester.player) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'หัวหน้าปาร์ตี้ออฟไลน์แล้ว' });
+      return;
+    }
+    if (conn.partyId) removePlayerFromParty(conn, 'leave');
+    let party = requester.partyId ? parties.get(requester.partyId) : undefined;
+    if (party && party.members.length >= PARTY_MAX_MEMBERS && !party.members.some((m) => m.id === conn.id)) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `ปาร์ตี้เต็มแล้ว (สูงสุด ${PARTY_MAX_MEMBERS} คน)` });
+      sendToClient(requester.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ไม่สามารถเข้าร่วมได้ เพราะปาร์ตี้เต็ม ${PARTY_MAX_MEMBERS} คนแล้ว` });
+      return;
+    }
+    if (!party) {
+      const partyId = `party_${now}_${nextSocialSeq++}`;
+      hydrateSoloDungeonRunsForClient(requester, now);
+      hydrateSoloDungeonRunsForClient(conn, now);
+      const carriedRuns: Record<string, ServerDungeonRun> = {};
+      const mergeActiveRun = (runs?: Record<string, ServerDungeonRun>) => {
+        if (!runs) return;
+        for (const [mId, run] of Object.entries(runs)) {
+          if (now >= run.endsAt) continue;
+          const cur = carriedRuns[mId];
+          if (!cur || run.endsAt < cur.endsAt) {
+            carriedRuns[mId] = { ...run };
+          }
+        }
+      };
+      mergeActiveRun(requester.soloDungeonRuns);
+      mergeActiveRun(conn.soloDungeonRuns);
+      party = {
+        id: partyId,
+        leaderId: requester.id,
+        members: [buildPartyMemberSnapshot(requester)],
+        memberIds: [requester.id],
+        lootFairQueue: [],
+        dungeonRuns: carriedRuns,
+      };
+      parties.set(partyId, party);
+      requester.partyId = partyId;
+      if (requester.player) requester.player.partyId = partyId;
+    }
+    if (!party.members.some((m) => m.id === conn.id)) {
+      party.members.push(buildPartyMemberSnapshot(conn));
+    }
+    conn.partyId = party.id;
+    conn.player.partyId = party.id;
+    refreshPartyMemberIds(party);
+    syncPartyToMembers(party.id);
+    if (isDungeonMap(conn.player.mapId)) {
+      const runInfo = ensureDungeonTimerForClient(conn, conn.player.mapId, now, { resetSoloOnMapEnter: false });
+      sendWorldInit(conn, conn.player.mapId);
+      if (runInfo.timer) {
+        sendToClient(conn.ws, {
+          type: 'dungeon_timer_sync',
+          timer: runInfo.timer,
+          joinedMidRun: runInfo.joinedMidRun,
+        });
+      }
+      if (requester.player.mapId === conn.player.mapId) {
+        sendWorldInit(requester, requester.player.mapId);
+      }
+    }
+    sendToClient(requester.ws, {
+      type: 'social:respond',
+      requestId,
+      kind: 'party',
+      accept: true,
+      responderId: conn.id,
+      responderUid: conn.accountUid,
+    });
+    emitSystemChat(`[ปาร์ตี้] ${conn.player.name} เข้าร่วมปาร์ตี้กับ ${requester.player.name} แล้ว! (${party.members.length}/${PARTY_MAX_MEMBERS})`);
+    return;
+  }
+
+  if (inv.kind === 'pvp') {
+    if (!accept) {
+      sendSocialCancelNotice(inv, 'declined', `${conn.player.name} ปฏิเสธคำท้า PVP`);
+      if (requester) {
+        sendToClient(requester.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำท้า PVP` });
+      }
+      return;
+    }
+    if (!requester || !requester.player || requester.pvpMatchId || conn.pvpMatchId) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่สามารถเริ่ม PVP ได้ในขณะนี้' });
+      return;
+    }
+    if (requester.player.mapId !== conn.player.mapId) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ทั้งสองฝ่ายต้องอยู่ในแผนที่เดียวกันเพื่อเริ่ม PVP' });
+      return;
+    }
+    if (requester.tradeId) {
+      cancelActiveTradeForClient(requester, 'pvp', 'มีการเริ่มประลอง PVP ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+    }
+    if (conn.tradeId) {
+      cancelActiveTradeForClient(conn, 'pvp', 'มีการเริ่มประลอง PVP ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+    }
+    const inst = mapInstances.get(conn.player.mapId);
+    const maxR = Math.max(16, (inst?.mapData.playableRadius ?? 60) - 24);
+    const rawMidX = (requester.player.x + conn.player.x) * 0.5;
+    const rawMidZ = (requester.player.z + conn.player.z) * 0.5;
+    const midDist = Math.hypot(rawMidX, rawMidZ);
+    const centerX = midDist > maxR && midDist > 0.001 ? (rawMidX / midDist) * maxR : rawMidX;
+    const centerZ = midDist > maxR && midDist > 0.001 ? (rawMidZ / midDist) * maxR : rawMidZ;
+    const centerY = groundHeightAt(centerX, centerZ, inst?.mapData.biome ?? 'heaven_forest');
+    const matchId = `pvpm_${now}_${nextSocialSeq++}`;
+    const match: ServerPvpMatch = {
+      id: matchId,
+      playerA: requester.id,
+      playerB: conn.id,
+      hpA: Math.max(1, requester.player.maxHp),
+      maxHpA: Math.max(1, requester.player.maxHp),
+      hpB: Math.max(1, conn.player.maxHp),
+      maxHpB: Math.max(1, conn.player.maxHp),
+      startedAt: now,
+      combatStartsAt: now + 3_000,
+      expiresAt: now + 183_000,
+      lastPrepSec: 3,
+      lastTickSec: 180,
+      arenaCenter: {
+        x: Math.round(centerX * 100) / 100,
+        y: Math.round(centerY * 100) / 100,
+        z: Math.round(centerZ * 100) / 100,
+      },
+      arenaRadius: 22,
+    };
+    pvpMatches.set(matchId, match);
+    requester.pvpMatchId = matchId;
+    conn.pvpMatchId = matchId;
+    requester.player.inPvp = true;
+    conn.player.inPvp = true;
+    sendToClient(requester.ws, {
+      type: 'social:respond',
+      requestId,
+      kind: 'pvp',
+      accept: true,
+      responderId: conn.id,
+      responderUid: conn.accountUid,
+    });
+    sendPvpSync(match);
+    emitSystemChat(
+      `⚔️ [PVP] ${conn.player.name} (Lv.${conn.player.level}) ตอบรับคำท้าจาก ${requester.player.name} (Lv.${requester.player.level}) แล้ว! นับถอยหลังเตรียมตัว 3 วินาที...`,
+      conn.player.mapId,
+    );
+    return;
+  }
+
+  if (inv.kind === 'guild') {
+    const guild = guilds.get(inv.guildId ?? fallbackGuildId ?? '');
+    if (!accept) {
+      if (guild && conn.accountUid && guild.pendingInviteUids?.includes(conn.accountUid)) {
+        guild.pendingInviteUids = guild.pendingInviteUids.filter((u) => u !== conn.accountUid);
+        syncGuildToMembers(guild.id);
+      }
+      sendSocialCancelNotice(inv, 'declined', `${conn.player.name} ปฏิเสธคำเชิญเข้ากิล`);
+      if (requester) {
+        sendToClient(requester.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำเชิญเข้ากิล` });
+      }
+      return;
+    }
+    if (!guild) {
+      sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'กิลด์นี้ถูกยุบไปแล้ว' });
+      return;
+    }
+    if (
+      !guild.members.some(
+        (m) =>
+          m.id === conn.id ||
+          (conn.accountUid && m.uid === conn.accountUid && (!conn.slotId || !m.slotId || m.slotId === conn.slotId)),
+      )
+    ) {
+      if (guild.members.length >= MAX_GUILD_MEMBERS) {
+        sendToClient(conn.ws, {
+          type: 'social_notice',
+          ok: false,
+          text: `กิลด์ "${guild.name}" มีสมาชิกเต็ม ${MAX_GUILD_MEMBERS} คนแล้ว`,
+        });
+        if (requester) {
+          sendToClient(requester.ws, {
+            type: 'social_notice',
+            ok: false,
+            text: `กิลด์ "${guild.name}" เต็ม ${MAX_GUILD_MEMBERS} คนแล้ว`,
+          });
+        }
+        return;
+      }
+      guild.members.push({
+        id: conn.id,
+        ...(conn.accountUid ? { uid: conn.accountUid } : {}),
+        ...(conn.slotId ? { slotId: conn.slotId } : {}),
+        name: conn.player.name,
+        level: conn.player.level,
+        characterClass: conn.player.characterClass,
+        role: 'member',
+        online: true,
+        contributedPoints: 0,
+      });
+    }
+    if (conn.accountUid && guild.pendingInviteUids?.includes(conn.accountUid)) {
+      guild.pendingInviteUids = guild.pendingInviteUids.filter((u) => u !== conn.accountUid);
+    }
+    conn.guildId = guild.id;
+    conn.player.guildId = guild.id;
+    conn.player.guildName = guild.name;
+    conn.player.guildRole = 'member';
+    syncGuildToMembers(guild.id);
+    if (requester) {
+      sendToClient(requester.ws, {
+        type: 'social:respond',
+        requestId,
+        kind: 'guild',
+        accept: true,
+        responderId: conn.id,
+        responderUid: conn.accountUid,
+      });
+    }
+    emitSystemChat(`[กิลด์] ${conn.player.name} เข้าร่วมกิลด์ "${guild.name}" แล้ว!`);
+  }
+}
+
+function handleSocialCancel(conn: ClientConn, requestId: string): void {
+  const inv = pendingInvites.get(requestId);
+  if (!inv) return;
+  const isSender = inv.fromId === conn.id || (Boolean(conn.accountUid) && inv.fromUid === conn.accountUid);
+  const isTarget = Boolean(conn.accountUid) && inv.targetUid === conn.accountUid;
+  if (!isSender && !isTarget) return;
+  pendingInvites.delete(requestId);
+  sendSocialCancelNotice(inv, isSender ? 'cancelled' : 'declined', `${conn.player?.name ?? 'ผู้เล่น'} ยกเลิกคำขอแล้ว`);
 }
 
 function cancelActiveTradeForClient(
@@ -2078,9 +2662,10 @@ function stepServerWorld(): void {
   const onlineTotal = Array.from(clients.values()).filter((c) => Boolean(c.player)).length;
   const onlinePlayers = buildOnlinePlayersList();
 
-  // Auto-kick party members who have been offline longer than 3 minutes & prune expired solo dungeon runs
+  // Auto-kick party members who have been offline longer than 3 minutes, prune solo dungeon runs & expire 30s social requests
   sweepExpiredOfflinePartyMembers(now);
   sweepExpiredSoloDungeonRuns(now);
+  sweepExpiredSocialRequests(now);
 
   // Step active PVP duels (3-minute countdown + timeout resolution)
   for (const match of Array.from(pvpMatches.values())) {
@@ -2562,6 +3147,8 @@ async function startServer(): Promise<void> {
     'https://ais-dev-4qpyw6u7up77pwp3nirykb-526050767281.asia-northeast1.run.app',
     'http://localhost:3000',
     'http://127.0.0.1:3000',
+    'http://localhost:3001',
+    'http://127.0.0.1:3001',
   ]);
   const envAppUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (envAppUrl) {
@@ -4428,84 +5015,29 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      if (msg.type === 'social:request') {
+        const ref = typeof msg.targetUid === 'string' && msg.targetUid ? msg.targetUid : msg.targetId ?? '';
+        handleSocialRequest(conn, msg.kind, ref, msg.targetId);
+        return;
+      }
+
+      if (msg.type === 'social:respond') {
+        handleSocialRespond(conn, msg.requestId, Boolean(msg.accept), msg.fromId, msg.guildId);
+        return;
+      }
+
+      if (msg.type === 'social:cancel') {
+        handleSocialCancel(conn, msg.requestId);
+        return;
+      }
+
       if (msg.type === 'trade_request') {
-        const target = clients.get(msg.targetId);
-        const eligible = checkTradeEligibility(conn, target);
-        if (!eligible.ok) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: eligible.reason });
-          return;
-        }
-        for (const existingInv of pendingInvites.values()) {
-          if (existingInv.kind === 'trade' && existingInv.fromId === conn.id) {
-            if (Date.now() - existingInv.createdAt < 30_000) {
-              sendToClient(conn.ws, {
-                type: 'social_notice',
-                ok: false,
-                text: 'คุณได้ส่งคำขอแลกเปลี่ยนไปแล้ว กรุณารอการตอบรับ',
-              });
-              return;
-            }
-            pendingInvites.delete(existingInv.id);
-          }
-        }
-        const invite: PendingInvite = {
-          id: `tinv_${Date.now()}_${nextSocialSeq++}`,
-          kind: 'trade',
-          fromId: conn.id,
-          fromName: conn.player.name,
-          fromLevel: conn.player.level,
-          createdAt: Date.now(),
-        };
-        pendingInvites.set(invite.id, invite);
-        sendToClient(eligible.cb.ws, { type: 'trade_request_received', invite });
-        sendToClient(conn.ws, {
-          type: 'social_notice',
-          ok: true,
-          text: `ส่งคำขอแลกเปลี่ยนไอเทมไปยัง ${eligible.cb.player!.name} แล้ว`,
-        });
+        handleSocialRequest(conn, 'trade', msg.targetId, msg.targetId);
         return;
       }
 
       if (msg.type === 'trade_request_response') {
-        const inv = pendingInvites.get(msg.inviteId);
-        if (!inv || inv.kind !== 'trade' || inv.fromId !== msg.fromId) return;
-        pendingInvites.delete(msg.inviteId);
-        const requester = clients.get(msg.fromId);
-        if (!msg.accept) {
-          if (requester) {
-            sendToClient(requester.ws, {
-              type: 'social_notice',
-              ok: false,
-              text: `${conn.player.name} ปฏิเสธคำขอแลกเปลี่ยน`,
-            });
-          }
-          return;
-        }
-        const eligible = checkTradeEligibility(requester, conn);
-        if (!eligible.ok) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: eligible.reason });
-          if (requester) {
-            sendToClient(requester.ws, { type: 'social_notice', ok: false, text: eligible.reason });
-          }
-          return;
-        }
-        const sessionId = `tsess_${Date.now()}_${nextTradeSeq++}`;
-        const session: ServerTradeSession = {
-          id: sessionId,
-          partyA: eligible.ca.id,
-          partyB: eligible.cb.id,
-          offerA: createEmptyTradeOfferPayload(),
-          offerB: createEmptyTradeOfferPayload(),
-          confirmedA: false,
-          confirmedB: false,
-          version: 1,
-          executing: false,
-          createdAt: Date.now(),
-        };
-        activeTrades.set(sessionId, session);
-        eligible.ca.tradeId = sessionId;
-        eligible.cb.tradeId = sessionId;
-        syncTradeSession(session);
+        handleSocialRespond(conn, msg.inviteId, Boolean(msg.accept), msg.fromId);
         return;
       }
 
@@ -4579,110 +5111,12 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'party_invite') {
-        const target = clients.get(msg.targetId);
-        if (!target || !target.player || target.id === conn.id) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' });
-          return;
-        }
-        if (target.partyId && parties.has(target.partyId)) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} อยู่ในปาร์ตี้อื่นแล้ว` });
-          return;
-        }
-        const senderParty = conn.partyId ? parties.get(conn.partyId) : undefined;
-        if (senderParty && senderParty.members.length >= PARTY_MAX_MEMBERS) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `ปาร์ตี้เต็มแล้ว (สูงสุด ${PARTY_MAX_MEMBERS} คน)` });
-          return;
-        }
-        const invite: PendingInvite = {
-          id: `pinv_${Date.now()}_${nextSocialSeq++}`,
-          kind: 'party',
-          fromId: conn.id,
-          fromName: conn.player.name,
-          fromLevel: conn.player.level,
-          createdAt: Date.now(),
-        };
-        pendingInvites.set(invite.id, invite);
-        sendToClient(target.ws, { type: 'party_invite_received', invite });
-        sendToClient(conn.ws, { type: 'social_notice', ok: true, text: `ส่งคำเชิญปาร์ตี้ไปยัง ${target.player.name} แล้ว` });
+        handleSocialRequest(conn, 'party', msg.targetId, msg.targetId);
         return;
       }
 
       if (msg.type === 'party_invite_response') {
-        const inv = pendingInvites.get(msg.inviteId);
-        if (!inv || inv.kind !== 'party') return;
-        pendingInvites.delete(msg.inviteId);
-        const inviter = clients.get(msg.fromId);
-        if (!msg.accept) {
-          if (inviter) {
-            sendToClient(inviter.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำเชิญเข้าปาร์ตี้` });
-          }
-          return;
-        }
-        if (!inviter || !inviter.player) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'หัวหน้าปาร์ตี้ออฟไลน์แล้ว' });
-          return;
-        }
-        if (conn.partyId) removePlayerFromParty(conn, 'leave');
-        let party = inviter.partyId ? parties.get(inviter.partyId) : undefined;
-        if (party && party.members.length >= PARTY_MAX_MEMBERS && !party.members.some((m) => m.id === conn.id)) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `ปาร์ตี้เต็มแล้ว (สูงสุด ${PARTY_MAX_MEMBERS} คน)` });
-          sendToClient(inviter.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ไม่สามารถเข้าร่วมได้ เพราะปาร์ตี้เต็ม ${PARTY_MAX_MEMBERS} คนแล้ว` });
-          return;
-        }
-        if (!party) {
-          const partyId = `party_${Date.now()}_${nextSocialSeq++}`;
-          const now = Date.now();
-          hydrateSoloDungeonRunsForClient(inviter, now);
-          hydrateSoloDungeonRunsForClient(conn, now);
-          const carriedRuns: Record<string, ServerDungeonRun> = {};
-          const mergeActiveRun = (runs?: Record<string, ServerDungeonRun>) => {
-            if (!runs) return;
-            for (const [mId, run] of Object.entries(runs)) {
-              if (now >= run.endsAt) continue;
-              const cur = carriedRuns[mId];
-              if (!cur || run.endsAt < cur.endsAt) {
-                carriedRuns[mId] = { ...run };
-              }
-            }
-          };
-          mergeActiveRun(inviter.soloDungeonRuns);
-          mergeActiveRun(conn.soloDungeonRuns);
-          party = {
-            id: partyId,
-            leaderId: inviter.id,
-            members: [buildPartyMemberSnapshot(inviter)],
-            memberIds: [inviter.id],
-            lootFairQueue: [],
-            dungeonRuns: carriedRuns,
-          };
-          parties.set(partyId, party);
-          inviter.partyId = partyId;
-          if (inviter.player) inviter.player.partyId = partyId;
-        }
-        if (!party.members.some((m) => m.id === conn.id)) {
-          party.members.push(buildPartyMemberSnapshot(conn));
-        }
-        conn.partyId = party.id;
-        conn.player.partyId = party.id;
-        refreshPartyMemberIds(party);
-        syncPartyToMembers(party.id);
-        if (isDungeonMap(conn.player.mapId)) {
-          const runInfo = ensureDungeonTimerForClient(conn, conn.player.mapId, Date.now(), {
-            resetSoloOnMapEnter: false,
-          });
-          sendWorldInit(conn, conn.player.mapId);
-          if (runInfo.timer) {
-            sendToClient(conn.ws, {
-              type: 'dungeon_timer_sync',
-              timer: runInfo.timer,
-              joinedMidRun: runInfo.joinedMidRun,
-            });
-          }
-          if (inviter.player.mapId === conn.player.mapId) {
-            sendWorldInit(inviter, inviter.player.mapId);
-          }
-        }
-        emitSystemChat(`[ปาร์ตี้] ${conn.player.name} เข้าร่วมปาร์ตี้กับ ${inviter.player.name} แล้ว! (${party.members.length}/${PARTY_MAX_MEMBERS})`);
+        handleSocialRespond(conn, msg.inviteId, Boolean(msg.accept), msg.fromId);
         return;
       }
 
@@ -4944,123 +5378,12 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'guild_invite') {
-        const guild = conn.guildId ? guilds.get(conn.guildId) : undefined;
-        const actor = guild?.members.find((m) => m.id === conn.id);
-        const canInvite = Boolean(
-          guild &&
-            (guild.leaderId === conn.id || actor?.role === 'leader' || actor?.role === 'vice_leader'),
-        );
-        if (!guild || !canInvite) {
-          sendToClient(conn.ws, {
-            type: 'social_notice',
-            ok: false,
-            text: 'เฉพาะหัวหน้ากิลหรือรองหัวหน้ากิลเท่านั้นที่เชิญสมาชิกเข้ากิลได้',
-          });
-          return;
-        }
-        if (guild.members.length >= MAX_GUILD_MEMBERS) {
-          sendToClient(conn.ws, {
-            type: 'social_notice',
-            ok: false,
-            text: `กิลด์มีสมาชิกครบ ${MAX_GUILD_MEMBERS} คนแล้ว ไม่สามารถรับสมาชิกเพิ่มได้`,
-          });
-          return;
-        }
-        const target = clients.get(msg.targetId);
-        if (!target || !target.player || target.id === conn.id) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบผู้เล่นเป้าหมายออนไลน์' });
-          return;
-        }
-        if ((target.guildId && guilds.has(target.guildId)) || Boolean(target.player.guildName)) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} มีกิลด์สังกัดอยู่แล้ว` });
-          return;
-        }
-        if (target.accountUid) {
-          const prevPending = guild.pendingInviteUids ?? [];
-          if (!prevPending.includes(target.accountUid)) {
-            guild.pendingInviteUids = [...prevPending, target.accountUid].slice(-MAX_GUILD_MEMBERS);
-            syncGuildToMembers(guild.id);
-          }
-        }
-        const invite: PendingInvite = {
-          id: `ginv_${Date.now()}_${nextSocialSeq++}`,
-          kind: 'guild',
-          fromId: conn.id,
-          fromName: conn.player.name,
-          fromLevel: conn.player.level,
-          guildId: guild.id,
-          guildName: guild.name,
-          createdAt: Date.now(),
-        };
-        pendingInvites.set(invite.id, invite);
-        sendToClient(target.ws, { type: 'guild_invite_received', invite });
-        sendToClient(conn.ws, { type: 'social_notice', ok: true, text: `ส่งคำเชิญเข้ากิล "${guild.name}" ไปยัง ${target.player.name} แล้ว` });
+        handleSocialRequest(conn, 'guild', msg.targetId, msg.targetId);
         return;
       }
 
       if (msg.type === 'guild_invite_response') {
-        const inv = pendingInvites.get(msg.inviteId);
-        if (!inv || inv.kind !== 'guild') return;
-        pendingInvites.delete(msg.inviteId);
-        const inviter = clients.get(msg.fromId);
-        const guild = guilds.get(msg.guildId);
-        if (!msg.accept) {
-          if (guild && conn.accountUid && guild.pendingInviteUids?.includes(conn.accountUid)) {
-            guild.pendingInviteUids = guild.pendingInviteUids.filter((u) => u !== conn.accountUid);
-            syncGuildToMembers(guild.id);
-          }
-          if (inviter) {
-            sendToClient(inviter.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำเชิญเข้ากิล` });
-          }
-          return;
-        }
-        if (!guild) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'กิลด์นี้ถูกยุบไปแล้ว' });
-          return;
-        }
-        if (
-          !guild.members.some(
-            (m) =>
-              m.id === conn.id ||
-              (conn.accountUid && m.uid === conn.accountUid && (!conn.slotId || !m.slotId || m.slotId === conn.slotId)),
-          )
-        ) {
-          if (guild.members.length >= MAX_GUILD_MEMBERS) {
-            sendToClient(conn.ws, {
-              type: 'social_notice',
-              ok: false,
-              text: `กิลด์ "${guild.name}" มีสมาชิกเต็ม ${MAX_GUILD_MEMBERS} คนแล้ว`,
-            });
-            if (inviter) {
-              sendToClient(inviter.ws, {
-                type: 'social_notice',
-                ok: false,
-                text: `กิลด์ "${guild.name}" เต็ม ${MAX_GUILD_MEMBERS} คนแล้ว`,
-              });
-            }
-            return;
-          }
-          guild.members.push({
-            id: conn.id,
-            ...(conn.accountUid ? { uid: conn.accountUid } : {}),
-            ...(conn.slotId ? { slotId: conn.slotId } : {}),
-            name: conn.player.name,
-            level: conn.player.level,
-            characterClass: conn.player.characterClass,
-            role: 'member',
-            online: true,
-            contributedPoints: 0,
-          });
-        }
-        if (conn.accountUid && guild.pendingInviteUids?.includes(conn.accountUid)) {
-          guild.pendingInviteUids = guild.pendingInviteUids.filter((u) => u !== conn.accountUid);
-        }
-        conn.guildId = guild.id;
-        conn.player.guildId = guild.id;
-        conn.player.guildName = guild.name;
-        conn.player.guildRole = 'member';
-        syncGuildToMembers(guild.id);
-        emitSystemChat(`[กิลด์] ${conn.player.name} เข้าร่วมกิลด์ "${guild.name}" แล้ว!`);
+        handleSocialRespond(conn, msg.inviteId, Boolean(msg.accept), msg.fromId, msg.guildId);
         return;
       }
 
@@ -5258,84 +5581,12 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'pvp_challenge') {
-        if (conn.pvpMatchId) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'คุณกำลังอยู่ในการประลอง PVP อยู่แล้ว' });
-          return;
-        }
-        const target = clients.get(msg.targetId);
-        if (!target || !target.player || target.id === conn.id) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่พบคู่ต่อสู้เป้าหมายออนไลน์' });
-          return;
-        }
-        if (target.pvpMatchId) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: `${target.player.name} กำลังอยู่ในการต่อสู้ PVP อื่น` });
-          return;
-        }
-        if (target.player.mapId !== conn.player.mapId) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ผู้เล่นเป้าหมายต้องอยู่ในแผนที่เดียวกันเพื่อท้า PVP' });
-          return;
-        }
-        const invite: PendingInvite = {
-          id: `pvp_${Date.now()}_${nextSocialSeq++}`,
-          kind: 'pvp',
-          fromId: conn.id,
-          fromName: conn.player.name,
-          fromLevel: conn.player.level,
-          createdAt: Date.now(),
-        };
-        pendingInvites.set(invite.id, invite);
-        sendToClient(target.ws, { type: 'pvp_challenge_received', invite });
-        sendToClient(conn.ws, { type: 'social_notice', ok: true, text: `ส่งคำท้าประลอง PVP ไปยัง ${target.player.name} แล้ว!` });
+        handleSocialRequest(conn, 'pvp', msg.targetId, msg.targetId);
         return;
       }
 
       if (msg.type === 'pvp_challenge_response') {
-        const inv = pendingInvites.get(msg.inviteId);
-        if (!inv || inv.kind !== 'pvp') return;
-        pendingInvites.delete(msg.inviteId);
-        const challenger = clients.get(msg.fromId);
-        if (!msg.accept) {
-          if (challenger) {
-            sendToClient(challenger.ws, { type: 'social_notice', ok: false, text: `${conn.player.name} ปฏิเสธคำท้า PVP` });
-          }
-          return;
-        }
-        if (!challenger || !challenger.player || challenger.pvpMatchId || conn.pvpMatchId) {
-          sendToClient(conn.ws, { type: 'social_notice', ok: false, text: 'ไม่สามารถเริ่ม PVP ได้ในขณะนี้' });
-          return;
-        }
-        if (challenger.tradeId) {
-          cancelActiveTradeForClient(challenger, 'pvp', 'มีการเริ่มประลอง PVP ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
-        }
-        if (conn.tradeId) {
-          cancelActiveTradeForClient(conn, 'pvp', 'มีการเริ่มประลอง PVP ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
-        }
-        const now = Date.now();
-        const matchId = `pvpm_${now}_${nextSocialSeq++}`;
-        const match: ServerPvpMatch = {
-          id: matchId,
-          playerA: challenger.id,
-          playerB: conn.id,
-          hpA: Math.max(1, challenger.player.maxHp),
-          maxHpA: Math.max(1, challenger.player.maxHp),
-          hpB: Math.max(1, conn.player.maxHp),
-          maxHpB: Math.max(1, conn.player.maxHp),
-          startedAt: now,
-          combatStartsAt: now + 3_000,
-          expiresAt: now + 183_000,
-          lastPrepSec: 3,
-          lastTickSec: 180,
-        };
-        pvpMatches.set(matchId, match);
-        challenger.pvpMatchId = matchId;
-        conn.pvpMatchId = matchId;
-        challenger.player.inPvp = true;
-        conn.player.inPvp = true;
-        sendPvpSync(match);
-        emitSystemChat(
-          `⚔️ [PVP] ${conn.player.name} (Lv.${conn.player.level}) ตอบรับคำท้าจาก ${challenger.player.name} (Lv.${challenger.player.level}) แล้ว! นับถอยหลังเตรียมตัว 3 วินาที...`,
-          conn.player.mapId,
-        );
+        handleSocialRespond(conn, msg.inviteId, Boolean(msg.accept), msg.fromId);
         return;
       }
 
@@ -5366,6 +5617,61 @@ async function startServer(): Promise<void> {
         if (!match || conn.pvpMatchId !== match.id) return;
         const winnerId = match.playerA === conn.id ? match.playerB : match.playerA;
         endPvpMatch(match.id, winnerId, 'forfeit');
+        return;
+      }
+
+      if (msg.type === 'combat:cast') {
+        const rawSkillId = typeof msg.skillId === 'string' ? msg.skillId.trim().slice(0, 48) : '';
+        if (!rawSkillId) return;
+        const level = Math.max(
+          1,
+          Math.min(100, Math.round(clampFinite(msg.level, conn.player.level, 1, 100))),
+        );
+        const yaw = clampFinite(msg.yaw, conn.player.yaw, -Math.PI * 4, Math.PI * 4);
+        const seed = Math.floor(clampFinite(msg.seed, 1, 0, 0x7fffffff));
+        const castAt = clampFinite(msg.castAt, Date.now(), 0, Date.now() + 60_000);
+        const tp = msg.targetPos && typeof msg.targetPos === 'object' ? msg.targetPos : undefined;
+        const targetPos = {
+          x: clampFinite(tp?.x, conn.player.x, -400, 400),
+          y: clampFinite(tp?.y, conn.player.y, -40, 200),
+          z: clampFinite(tp?.z, conn.player.z, -400, 400),
+        };
+        const rawAction = typeof msg.action === 'string' ? msg.action.slice(0, 24) : '';
+        const action: CombatCastAction | undefined =
+          rawAction === 'attack' ||
+          rawAction === 'slide' ||
+          rawAction === 'jump' ||
+          rawAction === 'plunge' ||
+          rawAction === 'air_volley' ||
+          rawAction === 'transform' ||
+          rawAction === 'skill'
+            ? rawAction
+            : undefined;
+        broadcastToInstance(
+          conn.player.mapId,
+          getClientInstanceKey(conn, conn.player.mapId),
+          {
+            type: 'combat:effect',
+            casterUid: conn.accountUid || conn.id,
+            casterId: conn.id,
+            skillId: rawSkillId,
+            level,
+            targetPos,
+            yaw,
+            seed,
+            castAt,
+            ...(action ? { action } : {}),
+            ...(typeof msg.comboStep === 'number' && Number.isFinite(msg.comboStep)
+              ? { comboStep: msg.comboStep }
+              : {}),
+            ...(typeof msg.skillSlot === 'number' && Number.isFinite(msg.skillSlot)
+              ? { skillSlot: msg.skillSlot }
+              : {}),
+            ...(typeof msg.isSlideCombo === 'boolean' ? { isSlideCombo: msg.isSlideCombo } : {}),
+            ...(typeof msg.toSeraphic === 'boolean' ? { toSeraphic: msg.toSeraphic } : {}),
+          },
+          conn.id,
+        );
         return;
       }
 
@@ -5704,9 +6010,8 @@ async function startServer(): Promise<void> {
       const prevPlayer = conn.player;
       if (conn.tradeId) {
         cancelActiveTradeForClient(conn, 'disconnected', 'คู่ค้าออกจากเกม ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
-      } else {
-        purgePendingTradeInvitesForClient(conn.id);
       }
+      purgeSocialInvitesForClient(conn);
       if (conn.pvpMatchId) {
         const match = pvpMatches.get(conn.pvpMatchId);
         if (match) {
@@ -5743,9 +6048,8 @@ async function startServer(): Promise<void> {
         const prevPlayer = c.player;
         if (c.tradeId) {
           cancelActiveTradeForClient(c, 'disconnected', 'คู่ค้าขาดการเชื่อมต่อ ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
-        } else {
-          purgePendingTradeInvitesForClient(c.id);
         }
+        purgeSocialInvitesForClient(c);
         if (c.pvpMatchId) {
           const match = pvpMatches.get(c.pvpMatchId);
           if (match) {
@@ -5794,9 +6098,8 @@ async function startServer(): Promise<void> {
     const prevPlayer = target.player;
     if (target.tradeId) {
       cancelActiveTradeForClient(target, 'disconnected', 'คู่ค้าถูกตัดการเชื่อมต่อ ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
-    } else {
-      purgePendingTradeInvitesForClient(targetId);
     }
+    purgeSocialInvitesForClient(target);
     if (target.pvpMatchId) {
       const match = pvpMatches.get(target.pvpMatchId);
       if (match) {

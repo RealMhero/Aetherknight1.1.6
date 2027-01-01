@@ -334,20 +334,24 @@ import { markCutsceneSeen } from './storyCutscenes';
 import { MultiplayerClient } from '../network/multiplayerClient';
 import { RemotePlayerManager } from './remotePlayers';
 import { WorldDropManager } from './worldDrops';
-import type {
-  ChatChannel,
-  ChatMessage,
-  DirectChatMessage,
-  FriendEntry,
-  GuildRole,
-  GuildState,
-  NetworkMonsterState,
-  NetworkPlayerState,
-  PartyState,
-  PendingInvite,
-  PvpState,
-  RemotePlayerSummary,
-  ServerToClientMessage,
+import {
+  SOCIAL_REQUEST_TIMEOUT_MS,
+  type ChatChannel,
+  type ChatMessage,
+  type CombatCastAction,
+  type CombatCastPayload,
+  type DirectChatMessage,
+  type FriendEntry,
+  type GuildRole,
+  type GuildState,
+  type NetworkMonsterState,
+  type NetworkPlayerState,
+  type PartyState,
+  type PendingInvite,
+  type PvpState,
+  type RemotePlayerSummary,
+  type ServerToClientMessage,
+  type SocialRequestKind,
 } from '../shared/multiplayer';
 import {
   MAX_GUILD_MEMBERS,
@@ -1038,6 +1042,12 @@ export class FantasyGameEngine {
   private activeTrade: TradeSessionView | null = null;
   private appliedTradeIds = new Set<string>();
   private onTradeCompleted?: (receipt: TradeCompletePayload) => void;
+  private combatCastSeq = 1;
+  private onPvpEnded?: (ev: {
+    matchId: string;
+    winnerId: string | null;
+    reason: 'ko' | 'timeout' | 'forfeit' | 'disconnect';
+  }) => void;
 
   // Input state
   private joystickVec = { x: 0, y: 0 };
@@ -3209,6 +3219,39 @@ export class FantasyGameEngine {
     this.joystickVec.y = THREE.MathUtils.clamp(y, -1, 1);
   }
 
+  private sendCombatCast(params: {
+    action: CombatCastAction;
+    skillId: string;
+    yaw?: number;
+    targetPos?: { x: number; y: number; z: number } | THREE.Vector3 | null;
+    comboStep?: number;
+    skillSlot?: number;
+    isSlideCombo?: boolean;
+    toSeraphic?: boolean;
+  }): void {
+    if (!this.wsConnected) return;
+    const yaw = Number.isFinite(params.yaw) ? (params.yaw as number) : this.charYaw;
+    const tp = params.targetPos ?? this.charPos;
+    const payload: CombatCastPayload = {
+      skillId: params.skillId,
+      level: this.playerLevel,
+      targetPos: {
+        x: Math.round(tp.x * 100) / 100,
+        y: Math.round(tp.y * 100) / 100,
+        z: Math.round(tp.z * 100) / 100,
+      },
+      yaw: Math.round(yaw * 1000) / 1000,
+      seed: this.combatCastSeq++,
+      castAt: Date.now(),
+      action: params.action,
+      ...(params.comboStep !== undefined ? { comboStep: params.comboStep } : {}),
+      ...(params.skillSlot !== undefined ? { skillSlot: params.skillSlot } : {}),
+      ...(params.isSlideCombo !== undefined ? { isSlideCombo: params.isSlideCombo } : {}),
+      ...(params.toSeraphic !== undefined ? { toSeraphic: params.toSeraphic } : {}),
+    };
+    this.mpClient.send({ type: 'combat:cast', ...payload });
+  }
+
   private launchJumpNow(speedMultiplier = 1.0): void {
     this.jumpCrouchTimer = 0;
     this.character.clearJumpCrouch();
@@ -3216,9 +3259,12 @@ export class FantasyGameEngine {
     this.verticalVel = this.jumpSpeed * speedMultiplier;
     this.character.setAirborneState(false, this.verticalVel, false);
     this.sound.playJump();
-    if (this.wsConnected) {
-      this.mpClient.send({ type: 'player_action', action: 'jump' });
-    }
+    this.sendCombatCast({
+      action: 'jump',
+      skillId: 'jump',
+      yaw: this.charYaw,
+      targetPos: this.charPos,
+    });
 
     const dustDir = _moveVec.set(-Math.sin(this.charYaw), 0.35, -Math.cos(this.charYaw)).normalize();
     _scratchOrigin.set(this.charPos.x, this.charPos.y + 0.1, this.charPos.z);
@@ -3325,9 +3371,12 @@ export class FantasyGameEngine {
         this.world.spawnPunchSparks(_scratchOrigin, backDir, 18, sparkColor);
       }
 
-      if (this.wsConnected) {
-        this.mpClient.send({ type: 'player_action', action: 'slide' });
-      }
+      this.sendCombatCast({
+        action: 'slide',
+        skillId: 'slide',
+        yaw: this.charYaw,
+        targetPos: this.charPos,
+      });
       this.emitHudSnapshot();
     }
   }
@@ -3414,7 +3463,13 @@ export class FantasyGameEngine {
       }
     }
     if (this.wsConnected) {
-      this.mpClient.send({ type: 'player_action', action: 'transform', toSeraphic: res.toSeraphic });
+      this.sendCombatCast({
+        action: 'transform',
+        skillId: res.toSeraphic ? 'transform_seraph' : 'transform_revert',
+        yaw: this.charYaw,
+        targetPos: this.charPos,
+        toSeraphic: res.toSeraphic,
+      });
       this.sendImmediatePlayerState();
     }
     _scratchOrigin.set(this.charPos.x, this.charPos.y + 0.9, this.charPos.z);
@@ -3552,17 +3607,13 @@ export class FantasyGameEngine {
         res.kit === 'seraph_dagger' ? `assassin_wolf_${res.slot}` : `assassin_dagger_${res.slot}`;
       this.startShadowBlinkSequence(legacySkillId, targetYaw, resolvedTargetCenter);
     }
-    if (this.wsConnected) {
-      this.mpClient.send({
-        type: 'player_action',
-        action: 'skill',
-        skillSlot: slot,
-        aimYaw: Math.round(targetYaw * 1000) / 1000,
-        targetX: Math.round(resolvedTargetCenter.x * 100) / 100,
-        targetY: Math.round(resolvedTargetCenter.y * 100) / 100,
-        targetZ: Math.round(resolvedTargetCenter.z * 100) / 100,
-      });
-    }
+    this.sendCombatCast({
+      action: 'skill',
+      skillId: `${res.kit}_${slot}`,
+      skillSlot: slot,
+      yaw: targetYaw,
+      targetPos: resolvedTargetCenter,
+    });
     this.syncSoundHpRatio();
     const isBigSlotSkill =
       slot >= 3 ||
@@ -3809,12 +3860,12 @@ export class FantasyGameEngine {
           cooldownReductionPct: 0,
         });
         if (animRes.started && this.wsConnected) {
-          this.mpClient.send({
-            type: 'player_action',
+          this.sendCombatCast({
             action: 'skill',
-            skillSlot: animRes.slot,
             skillId: skill.id,
-            aimYaw: Math.round(this.charYaw * 1000) / 1000,
+            skillSlot: animRes.slot,
+            yaw: this.charYaw,
+            targetPos: this.charPos,
           });
         }
       }
@@ -3897,18 +3948,13 @@ export class FantasyGameEngine {
       this.startShadowBlinkSequence(skill.id, targetYaw, resolvedTargetCenter);
     }
 
-    if (this.wsConnected) {
-      this.mpClient.send({
-        type: 'player_action',
-        action: 'skill',
-        skillSlot: res.slot,
-        skillId: skill.id,
-        aimYaw: Math.round(targetYaw * 1000) / 1000,
-        targetX: Math.round(resolvedTargetCenter.x * 100) / 100,
-        targetY: Math.round(resolvedTargetCenter.y * 100) / 100,
-        targetZ: Math.round(resolvedTargetCenter.z * 100) / 100,
-      });
-    }
+    this.sendCombatCast({
+      action: 'skill',
+      skillId: skill.id,
+      skillSlot: res.slot,
+      yaw: targetYaw,
+      targetPos: resolvedTargetCenter,
+    });
 
     this.syncSoundHpRatio();
     const isBigNamedSkill = skill.form === 'seraph' || skill.level >= 30;
@@ -7018,9 +7064,22 @@ export class FantasyGameEngine {
     }
   }
 
+  private resolveTargetUid(targetId: string): string | undefined {
+    const inOnline = this.onlinePlayersList.find((p) => p.id === targetId || p.uid === targetId);
+    if (inOnline?.uid) return inOnline.uid;
+    const summary = this.remotePlayers?.getPlayerSummary(targetId);
+    return summary?.uid;
+  }
+
   public inviteToParty(targetId: string, targetName: string): void {
     if (!targetId || targetId === this.selfNetId) return;
-    this.mpClient.send({ type: 'party_invite', targetId });
+    const targetUid = this.resolveTargetUid(targetId);
+    this.mpClient.send({
+      type: 'social:request',
+      kind: 'party',
+      targetId,
+      ...(targetUid ? { targetUid } : {}),
+    });
     this.showSocialToast(true, `ส่งคำเชิญปาร์ตี้ไปยัง ${targetName} แล้ว`);
   }
 
@@ -7145,7 +7204,13 @@ export class FantasyGameEngine {
       return;
     }
     if (!targetId || targetId === this.selfNetId) return;
-    this.mpClient.send({ type: 'guild_invite', targetId });
+    const targetUid = this.resolveTargetUid(targetId);
+    this.mpClient.send({
+      type: 'social:request',
+      kind: 'guild',
+      targetId,
+      ...(targetUid ? { targetUid } : {}),
+    });
     this.showSocialToast(true, `ส่งคำเชิญเข้ากิลด์ไปยัง ${targetName} แล้ว`);
   }
 
@@ -7345,39 +7410,66 @@ export class FantasyGameEngine {
       this.showSocialToast(false, 'คุณกำลังอยู่ในระหว่างการประลอง PVP อยู่แล้ว');
       return;
     }
-    this.mpClient.send({ type: 'pvp_challenge', targetId });
+    const targetUid = this.resolveTargetUid(targetId);
+    this.mpClient.send({
+      type: 'social:request',
+      kind: 'pvp',
+      targetId,
+      ...(targetUid ? { targetUid } : {}),
+    });
     this.showSocialToast(true, `ส่งคำท้าดวล PVP ไปยัง ${targetName} แล้ว! รออีกฝ่ายยืนยัน`);
   }
 
   public respondPendingInvite(inviteId: string, accept: boolean): void {
-    const inv = this.pendingInvites.find((i) => i.id === inviteId);
-    this.pendingInvites = this.pendingInvites.filter((i) => i.id !== inviteId);
+    const inv = this.pendingInvites.find((i) => i.id === inviteId || i.requestId === inviteId);
+    this.pendingInvites = this.pendingInvites.filter((i) => i.id !== inviteId && i.requestId !== inviteId);
     if (!inv) {
       this.emitHudSnapshot();
       return;
     }
-    if (inv.kind === 'party') {
-      this.mpClient.send({ type: 'party_invite_response', inviteId, fromId: inv.fromId, accept });
-    } else if (inv.kind === 'guild') {
-      this.mpClient.send({
-        type: 'guild_invite_response',
-        inviteId,
-        fromId: inv.fromId,
-        guildId: inv.guildId ?? '',
-        accept,
-      });
-    } else if (inv.kind === 'pvp') {
-      this.mpClient.send({ type: 'pvp_challenge_response', inviteId, fromId: inv.fromId, accept });
-    } else if (inv.kind === 'trade') {
-      if (accept && (this.isPlayerDead || this.pvpState.active || this.activeTrade)) {
-        this.mpClient.send({ type: 'trade_request_response', inviteId, fromId: inv.fromId, accept: false });
-        this.showSocialToast(false, 'ไม่สามารถเปิดหน้าต่างเทรดได้ในขณะนี้');
-      } else {
-        if (accept) {
-          this.sendInventorySyncToServer();
-        }
-        this.mpClient.send({ type: 'trade_request_response', inviteId, fromId: inv.fromId, accept });
+    const requestId = inv.requestId ?? inv.id;
+    const expired = Boolean(inv.expiresAt && Date.now() >= inv.expiresAt);
+    if (expired) {
+      if (accept) {
+        this.showSocialToast(false, 'คำขอหมดเวลา 30 วินาทีแล้ว');
       }
+      this.mpClient.send({ type: 'social:cancel', requestId });
+      this.emitHudSnapshot();
+      return;
+    }
+    if (inv.kind === 'trade' && accept) {
+      if (this.isPlayerDead || this.pvpState.active || this.activeTrade) {
+        this.mpClient.send({
+          type: 'social:respond',
+          requestId,
+          kind: inv.kind,
+          fromId: inv.fromId,
+          ...(inv.fromUid ? { fromUid: inv.fromUid } : {}),
+          accept: false,
+        });
+        this.showSocialToast(false, 'ไม่สามารถเปิดหน้าต่างเทรดได้ในขณะนี้');
+        this.emitHudSnapshot();
+        return;
+      }
+      this.sendInventorySyncToServer();
+    }
+    this.mpClient.send({
+      type: 'social:respond',
+      requestId,
+      kind: inv.kind,
+      fromId: inv.fromId,
+      ...(inv.fromUid ? { fromUid: inv.fromUid } : {}),
+      ...(inv.guildId ? { guildId: inv.guildId } : {}),
+      accept,
+    });
+    this.emitHudSnapshot();
+  }
+
+  public cancelSocialRequest(requestId: string): void {
+    if (!requestId) return;
+    this.pendingInvites = this.pendingInvites.filter((i) => i.id !== requestId && i.requestId !== requestId);
+    if (this.wsConnected) {
+      this.mpClient.send({ type: 'social:cancel', requestId });
     }
     this.emitHudSnapshot();
   }
@@ -7391,6 +7483,16 @@ export class FantasyGameEngine {
 
   public setOnTradeCompleted(cb?: (receipt: TradeCompletePayload) => void): void {
     this.onTradeCompleted = cb;
+  }
+
+  public setOnPvpEnded(
+    cb?: (ev: {
+      matchId: string;
+      winnerId: string | null;
+      reason: 'ko' | 'timeout' | 'forfeit' | 'disconnect';
+    }) => void,
+  ): void {
+    this.onPvpEnded = cb;
   }
 
   private buildInventorySyncPayload(): InventorySyncPayload {
@@ -7437,7 +7539,13 @@ export class FantasyGameEngine {
       return;
     }
     this.sendInventorySyncToServer();
-    this.mpClient.send({ type: 'trade_request', targetId });
+    const targetUid = this.resolveTargetUid(targetId);
+    this.mpClient.send({
+      type: 'social:request',
+      kind: 'trade',
+      targetId,
+      ...(targetUid ? { targetUid } : {}),
+    });
     this.showSocialToast(true, `ส่งคำขอเทรดไอเทมไปยัง ${targetName} แล้ว! รออีกฝ่ายตอบรับ`);
   }
 
@@ -7684,10 +7792,7 @@ export class FantasyGameEngine {
         return;
       }
       if (Array.isArray(msg.monsters) && msg.monsters.length > 0) {
-        this.netMonstersMap.clear();
-        for (const m of msg.monsters) {
-          this.netMonstersMap.set(m.id, m);
-        }
+        this.reconcileNetworkMonsters(msg.monsters, true);
       }
       if (Number.isFinite(msg.bossNextSpawnSec) && msg.bossNextSpawnSec >= 0) {
         this.bossSpawnTimer = msg.bossNextSpawnSec;
@@ -7725,8 +7830,8 @@ export class FantasyGameEngine {
       if (this.partyState && nextOnlineList.length > 0) {
         let partyChanged = false;
         const nextMembers = this.partyState.members.map((m) => {
-          if (m.id === this.selfNetId) return m;
-          const live = nextOnlineList.find((p) => p.id === m.id);
+          if (m.id === this.selfNetId || (this.activeUserId && m.uid === this.activeUserId)) return m;
+          const live = nextOnlineList.find((p) => (p.uid && m.uid ? p.uid === m.uid : p.id === m.id));
           if (!live) return m;
           const liveHp = Math.round(live.hp);
           const liveMaxHp = Math.round(live.maxHp);
@@ -7756,9 +7861,18 @@ export class FantasyGameEngine {
       if (Number.isFinite(msg.bossNextSpawnSec) && msg.bossNextSpawnSec >= 0) {
         this.bossSpawnTimer = msg.bossNextSpawnSec;
       }
-      if (Array.isArray(msg.monsters)) {
-        for (const m of msg.monsters) {
-          this.netMonstersMap.set(m.id, m);
+      if (Array.isArray(msg.monsters) && msg.monsters.length > 0) {
+        let needsReconcile = this.mapData.biome !== 'demon_dungeon' && msg.monsters.length !== this.monsterByNetId.size;
+        for (let i = 0; i < msg.monsters.length; i++) {
+          const m = msg.monsters[i];
+          const mobId = m.mobId ?? m.id;
+          this.netMonstersMap.set(mobId, m);
+          if (!needsReconcile && this.mapData.biome !== 'demon_dungeon' && !this.monsterByNetId.has(mobId)) {
+            needsReconcile = true;
+          }
+        }
+        if (needsReconcile) {
+          this.reconcileNetworkMonsters(msg.monsters, true);
         }
       }
       if (msg.dungeonTimer) {
@@ -8058,6 +8172,49 @@ export class FantasyGameEngine {
       this.sendImmediatePlayerState();
       this.showSocialToast(true, msg.summaryText);
       this.emitHudSnapshot();
+      this.onPvpEnded?.({ matchId: msg.matchId, winnerId: msg.winnerId, reason: msg.reason });
+      return;
+    }
+
+    if (msg.type === 'social:request') {
+      const reqKey = msg.invite.requestId ?? msg.invite.id;
+      const inviteWithExpiry: PendingInvite = {
+        ...msg.invite,
+        requestId: reqKey,
+        expiresAt: msg.invite.expiresAt ?? msg.invite.createdAt + SOCIAL_REQUEST_TIMEOUT_MS,
+      };
+      this.pendingInvites = [
+        ...this.pendingInvites.filter((i) => i.id !== reqKey && i.requestId !== reqKey),
+        inviteWithExpiry,
+      ];
+      const toastLabel =
+        msg.invite.kind === 'pvp'
+          ? `⚔️ ${msg.invite.fromName} ท้าดวล PVP กับคุณ!`
+          : msg.invite.kind === 'trade'
+            ? `🤝 ${msg.invite.fromName} ขอแลกเปลี่ยนไอเทม (เทรด) กับคุณ`
+            : msg.invite.kind === 'guild'
+              ? `${msg.invite.fromName} เชิญคุณเข้ากิลด์ "${msg.invite.guildName ?? ''}"`
+              : `${msg.invite.fromName} เชิญคุณเข้าร่วมปาร์ตี้`;
+      this.showSocialToast(true, toastLabel);
+      this.emitHudSnapshot();
+      return;
+    }
+
+    if (msg.type === 'social:respond') {
+      return;
+    }
+
+    if (msg.type === 'social:cancel') {
+      const before = this.pendingInvites.length;
+      this.pendingInvites = this.pendingInvites.filter(
+        (i) => i.id !== msg.requestId && i.requestId !== msg.requestId,
+      );
+      if (msg.message) {
+        this.showSocialToast(false, msg.message);
+      }
+      if (before !== this.pendingInvites.length) {
+        this.emitHudSnapshot();
+      }
       return;
     }
 
@@ -8145,6 +8302,11 @@ export class FantasyGameEngine {
       return;
     }
 
+    if (msg.type === 'combat:effect') {
+      this.remotePlayers?.playCombatEffect(msg);
+      return;
+    }
+
     if (msg.type === 'player_event') {
       this.remotePlayers?.playAction(msg);
       return;
@@ -8152,8 +8314,9 @@ export class FantasyGameEngine {
 
     if (msg.type === 'monster_respawn') {
       if (msg.mapId !== this.mapData.mapId) return;
-      this.netMonstersMap.set(msg.monster.id, msg.monster);
-      const mob = this.monsterByNetId.get(msg.monster.id);
+      const mobId = msg.monster.mobId ?? msg.monster.id;
+      this.netMonstersMap.set(mobId, msg.monster);
+      const mob = this.monsterByNetId.get(mobId);
       if (mob) {
         mob.forceRespawn(msg.monster.x, msg.monster.z, msg.monster.y);
         if (mob.isBoss) {
@@ -8844,6 +9007,75 @@ export class FantasyGameEngine {
     const impactKey = sourceKind === 'skill' ? 'impact_snap_hit' : 'slash_thud_short_1';
     if (!playSfx(impactKey, { pan })) {
       this.sound.playMonsterHit(pan, 1, sourceKind === 'skill');
+    }
+  }
+
+  private reconcileNetworkMonsters(monsters: NetworkMonsterState[], replaceAll: boolean): void {
+    if (replaceAll) {
+      this.netMonstersMap.clear();
+    }
+    if (this.mapData.biome === 'demon_dungeon') return;
+
+    const serverIds = new Set<string>();
+    for (let i = 0; i < monsters.length; i++) {
+      const raw = monsters[i];
+      if (!raw) continue;
+      const mobId = raw.mobId ?? raw.id;
+      const tplKind = raw.templateId ?? raw.kind;
+      const normalized: NetworkMonsterState = {
+        ...raw,
+        id: mobId,
+        mobId,
+        templateId: tplKind,
+        kind: tplKind,
+        targetUid: raw.targetUid ?? null,
+      };
+      serverIds.add(mobId);
+      this.netMonstersMap.set(mobId, normalized);
+
+      let mob = this.monsterByNetId.get(mobId);
+      if (!mob || mob.kind !== tplKind) {
+        if (mob) {
+          this.scene.remove(mob.group);
+          mob.dispose();
+          this.monsters = this.monsters.filter((m) => m !== mob);
+          this.monsterByNetId.delete(mobId);
+        }
+        mob = new DemonMonster(normalized.x, normalized.z, this.textures, tplKind, normalized.y);
+        mob.networkId = mobId;
+        mob.hp = Math.max(0, Math.min(mob.maxHp, normalized.hp));
+        mob.yaw = normalized.yaw;
+        mob.group.rotation.y = normalized.yaw;
+        mob.setPlayerLevelForNameplate(this.playerLevel);
+        mob.setQuestIconVisible(this.isMonsterTargetedByAnyQuest(mob));
+        if (normalized.state === 'dead') {
+          mob.markDeadFromNetwork();
+        }
+        this.monsters.push(mob);
+        this.monsterByNetId.set(mobId, mob);
+        this.scene.add(mob.group);
+      }
+      if (normalized.isBoss || mobId === 'boss_main') {
+        this.bossMonster = mob;
+      }
+    }
+
+    if (replaceAll && serverIds.size > 0) {
+      let removedAny = false;
+      for (const mob of [...this.monsters]) {
+        if (!mob.networkId || !serverIds.has(mob.networkId)) {
+          if (this.lockedTarget === mob) this.setLockedTarget(null);
+          if (this.bowLockedTarget === mob) this.bowLockedTarget = null;
+          if (this.bossMonster === mob) this.bossMonster = null;
+          if (mob.networkId) this.monsterByNetId.delete(mob.networkId);
+          this.scene.remove(mob.group);
+          mob.dispose();
+          removedAny = true;
+        }
+      }
+      if (removedAny) {
+        this.monsters = this.monsters.filter((m) => Boolean(m.networkId && serverIds.has(m.networkId)));
+      }
     }
   }
 
@@ -13282,13 +13514,12 @@ export class FantasyGameEngine {
           1,
           this.getPlayerHpRatio(),
         );
-        if (this.wsConnected) {
-          this.mpClient.send({
-            type: 'player_action',
-            action: 'air_volley',
-            aimYaw: Math.round(this.bowAimYaw * 1000) / 1000,
-          });
-        }
+        this.sendCombatCast({
+          action: 'air_volley',
+          skillId: 'air_volley',
+          yaw: this.bowAimYaw,
+          targetPos: this.charPos,
+        });
       }
       return;
     }
@@ -13308,9 +13539,12 @@ export class FantasyGameEngine {
       } else if (!playSfx('dual_sword_crit_slash')) {
         this.sound.playSwordSlash(2);
       }
-      if (this.wsConnected) {
-        this.mpClient.send({ type: 'player_action', action: 'plunge' });
-      }
+      this.sendCombatCast({
+        action: 'plunge',
+        skillId: 'plunge',
+        yaw: this.charYaw,
+        targetPos: this.charPos,
+      });
     }
   }
 
@@ -13647,20 +13881,14 @@ export class FantasyGameEngine {
             ? resolvedRangedTarget.position
             : chestWithinAim
               ? chestWithinAim.position
-              : null;
-        this.mpClient.send({
-          type: 'player_action',
+              : this.charPos;
+        this.sendCombatCast({
           action: 'attack',
+          skillId: `basic_attack_${this.character.weaponMode}`,
           comboStep: this.character.currentCombo,
-          aimYaw: Math.round(this.bowAimYaw * 1000) / 1000,
+          yaw: this.bowAimYaw,
           isSlideCombo: wasSliding,
-          ...(netTargetPos
-            ? {
-                targetX: Math.round(netTargetPos.x * 100) / 100,
-                targetY: Math.round(netTargetPos.y * 100) / 100,
-                targetZ: Math.round(netTargetPos.z * 100) / 100,
-              }
-            : {}),
+          targetPos: netTargetPos,
         });
       }
       if (this.character.weaponMode === 'bow') {
@@ -13702,12 +13930,13 @@ export class FantasyGameEngine {
         }
       }
       if (this.wsConnected) {
-        this.mpClient.send({
-          type: 'player_action',
+        this.sendCombatCast({
           action: 'attack',
+          skillId: `basic_attack_${this.character.weaponMode}`,
           comboStep: this.character.currentCombo,
-          aimYaw: Math.round(this.charYaw * 1000) / 1000,
+          yaw: this.charYaw,
           isSlideCombo: wasSliding,
+          targetPos: pvpT ? pvpT.position : this.lockedTarget ? this.lockedTarget.position : this.charPos,
         });
       }
       if (this.activeNormalAttackAudioCancel) {
@@ -16860,6 +17089,18 @@ export class FantasyGameEngine {
       }
     }
 
+    if (this.pvpState.active && this.pvpState.arenaCenter && this.pvpState.arenaRadius) {
+      const arenaDx = this.charPos.x - this.pvpState.arenaCenter.x;
+      const arenaDz = this.charPos.z - this.pvpState.arenaCenter.z;
+      const arenaDist = Math.hypot(arenaDx, arenaDz);
+      const maxArenaR = Math.max(8, this.pvpState.arenaRadius - 0.5);
+      if (arenaDist > maxArenaR && arenaDist > 0.001) {
+        const scale = maxArenaR / arenaDist;
+        this.charPos.x = this.pvpState.arenaCenter.x + arenaDx * scale;
+        this.charPos.z = this.pvpState.arenaCenter.z + arenaDz * scale;
+      }
+    }
+
     // Check skill-triggered aerial launches (Normal Bow 3 somersault, Seraph Sword 3 dual plunge)
     const skillJumpVel = this.character.consumeSkillJumpVel();
     if (skillJumpVel !== null) {
@@ -17791,6 +18032,17 @@ export class FantasyGameEngine {
       },
     });
 
+    if (this.pendingInvites.length > 0) {
+      const nowEpochMs = Date.now();
+      const remaining = this.pendingInvites.filter(
+        (inv) => !inv.expiresAt || nowEpochMs < inv.expiresAt,
+      );
+      if (remaining.length !== this.pendingInvites.length) {
+        this.pendingInvites = remaining;
+        this.hudThrottle = 1;
+      }
+    }
+
     // 4b. Boss Periodic Spawn Cycle (Skipped inside Demon Dungeon — zero respawn!)
     if (this.mapData.biome !== 'demon_dungeon') {
       this.bossSpawnTimer -= dt;
@@ -18404,7 +18656,13 @@ export class FantasyGameEngine {
             this.sound.playTransform(false, 0, 1, this.characterClass);
           }
           if (this.wsConnected) {
-            this.mpClient.send({ type: 'player_action', action: 'transform', toSeraphic: false });
+            this.sendCombatCast({
+              action: 'transform',
+              skillId: 'transform_revert',
+              yaw: this.charYaw,
+              targetPos: this.charPos,
+              toSeraphic: false,
+            });
             this.sendImmediatePlayerState();
           }
           this.pushSystemChatMessage(

@@ -50,13 +50,17 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
     const [collapsed, setCollapsed] = useState(false);
     const [nowMs, setNowMs] = useState(() => Date.now());
     const hasOfflineMember = Boolean(party?.members.some((m) => !m.online && m.disconnectKickAt));
+    const hasExpiringInvite = pendingInvites.some((inv) => Boolean(inv.expiresAt));
+    const needsTicker = hasOfflineMember || hasExpiringInvite;
 
     useEffect(() => {
-      if (!hasOfflineMember) return;
+      if (!needsTicker) return;
       setNowMs(Date.now());
       const id = window.setInterval(() => setNowMs(Date.now()), 1000);
       return () => window.clearInterval(id);
-    }, [hasOfflineMember]);
+    }, [needsTicker]);
+
+    const activeInvites = pendingInvites.filter((inv) => !inv.expiresAt || inv.expiresAt > nowMs);
 
     const formatOfflineCountdown = (kickAt?: number): string => {
       if (!kickAt) return 'ออฟไลน์';
@@ -91,12 +95,12 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
         )}
 
         {/* Pending Party / Guild / PVP Invite Cards */}
-        {pendingInvites.length > 0 && (
+        {activeInvites.length > 0 && (
           <div
             className="pointer-events-auto fixed left-1/2 top-[clamp(112px,20dvh,158px)] z-[62] flex w-[min(92vw,340px)] -translate-x-1/2 flex-col gap-2"
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {pendingInvites.map((inv) => {
+            {activeInvites.map((inv) => {
               const title =
                 inv.kind === 'pvp'
                   ? 'คำท้าดวล PVP'
@@ -129,6 +133,11 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
                       <Users className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
                     )}
                     <span>{title}</span>
+                    {inv.expiresAt ? (
+                      <span className="ml-auto text-[10px] font-bold tabular-nums text-amber-300/85">
+                        ({Math.max(0, Math.ceil((inv.expiresAt - nowMs) / 1000))}s)
+                      </span>
+                    ) : null}
                   </div>
                   <p className="mt-1 text-[11px] leading-snug text-amber-100/90">
                     <strong className="text-amber-300">
@@ -225,7 +234,9 @@ export const PartyPanel: React.FC<PartyPanelProps> = React.memo(
               <div className="flex flex-col gap-1">
                 {party.members.map((m) => {
                   const isSelf = (selfId ? m.id === selfId : false) || m.name === selfName;
-                  const live = isSelf ? undefined : onlinePlayers.find((p) => p.id === m.id);
+                  const live = isSelf
+                    ? undefined
+                    : onlinePlayers.find((p) => (m.uid && p.uid ? p.uid === m.uid : p.id === m.id));
                   const hp = live ? live.hp : m.hp;
                   const maxHp = Math.max(1, live ? live.maxHp : m.maxHp);
                   const level = live ? live.level : m.level;

@@ -97,8 +97,13 @@ export interface PartyState {
   members: PartyMemberInfo[];
 }
 
+export type SocialRequestKind = 'party' | 'guild' | 'pvp' | 'trade';
+
+export const SOCIAL_REQUEST_TIMEOUT_MS = 30_000;
+
 export interface RemotePlayerSummary {
   id: string;
+  uid?: string;
   name: string;
   level: number;
   characterClass?: CharacterClass;
@@ -137,19 +142,30 @@ export interface DirectChatMessage {
 
 export interface PendingInvite {
   id: string;
-  kind: 'party' | 'guild' | 'pvp' | 'trade';
+  requestId?: string;
+  kind: SocialRequestKind;
   fromId: string;
+  fromUid?: string;
+  targetUid?: string;
   fromName: string;
   fromLevel: number;
   guildId?: string;
   guildName?: string;
   createdAt: number;
+  expiresAt?: number;
+}
+
+export interface PvpArenaAnchor {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface PvpState {
   active: boolean;
   matchId: string | null;
   opponentId: string | null;
+  opponentUid?: string | null;
   opponentName: string;
   opponentLevel: number;
   opponentClass?: CharacterClass;
@@ -158,6 +174,8 @@ export interface PvpState {
   remainingSec: number;
   prepRemainingSec?: number;
   startedAt: number;
+  arenaCenter?: PvpArenaAnchor;
+  arenaRadius?: number;
   isSimulated?: boolean;
   winnerId?: string | null;
   healLocked?: boolean;
@@ -206,7 +224,9 @@ export type NetworkMonsterAIState = 'patrol' | 'chase' | 'windup' | 'attack' | '
 
 export interface NetworkMonsterState {
   id: string;
+  mobId: string;
   kind: MonsterKind;
+  templateId: MonsterKind;
   name: string;
   level: number;
   isBoss: boolean;
@@ -218,7 +238,42 @@ export interface NetworkMonsterState {
   maxHp: number;
   state: NetworkMonsterAIState;
   targetPlayerId: string | null;
+  targetUid: string | null;
   bossSlamMode: boolean;
+}
+
+export type CombatCastAction =
+  | 'attack'
+  | 'skill'
+  | 'slide'
+  | 'jump'
+  | 'plunge'
+  | 'air_volley'
+  | 'transform';
+
+export interface CombatCastTargetPos {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface CombatCastPayload {
+  skillId: string;
+  level: number;
+  targetPos: CombatCastTargetPos;
+  yaw: number;
+  seed: number;
+  castAt: number;
+  action?: CombatCastAction;
+  comboStep?: number;
+  skillSlot?: number;
+  isSlideCombo?: boolean;
+  toSeraphic?: boolean;
+}
+
+export interface CombatEffectPayload extends CombatCastPayload {
+  casterUid?: string;
+  casterId: string;
 }
 
 export type WorldDropKind =
@@ -311,6 +366,10 @@ export type ClientToServerMessage =
   | { type: 'trade_update_offer'; tradeSessionId: string; offer: TradeOfferDraft }
   | { type: 'trade_confirm'; tradeSessionId: string; version: number; confirm: boolean }
   | { type: 'trade_cancel'; tradeSessionId: string }
+  | { type: 'social:request'; kind: SocialRequestKind; targetUid?: string; targetId?: string; guildId?: string }
+  | { type: 'social:respond'; requestId: string; fromUid?: string; fromId?: string; kind?: SocialRequestKind; guildId?: string; accept: boolean }
+  | { type: 'social:cancel'; requestId: string; kind?: SocialRequestKind }
+  | ({ type: 'combat:cast' } & CombatCastPayload)
   | { type: 'upgrade_announce'; itemName?: string; isWeapon?: boolean; level: number }
   | { type: 'ping'; t: number };
 
@@ -446,6 +505,10 @@ export type ServerToClientMessage =
   | { type: 'trade_state'; trade: TradeSessionView }
   | { type: 'trade_complete'; result: TradeCompletePayload }
   | { type: 'trade_closed'; tradeSessionId: string; reason: 'cancelled' | 'disconnected' | 'aborted' | 'pvp' | 'map_changed' | 'dead'; message: string }
+  | { type: 'social:request'; invite: PendingInvite }
+  | { type: 'social:respond'; requestId: string; kind: SocialRequestKind; accept: boolean; responderUid?: string; responderId: string; reason?: string }
+  | { type: 'social:cancel'; requestId: string; kind?: SocialRequestKind; reason: 'cancelled' | 'declined' | 'expired' | 'timeout' | 'busy' | 'offline'; message?: string }
+  | ({ type: 'combat:effect' } & CombatEffectPayload)
   | { type: 'social_notice'; ok: boolean; text: string }
   | { type: 'force_save'; reason?: string }
   | { type: 'pong'; t: number; serverTime: number };

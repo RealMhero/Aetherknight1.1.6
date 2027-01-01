@@ -4749,9 +4749,52 @@ export function App() {
 
   useEffect(() => {
     if (!engineReady || !engineRef.current) return;
+    let cancelled = false;
+    const resyncActiveCharacterFromSqlite = async (): Promise<void> => {
+      const savedOk = await flushPlayerProgress(true);
+      const activeUser = auth.currentUser;
+      if (cancelled || !savedOk || !activeUser) return;
+      try {
+        let idToken = await activeUser.getIdToken();
+        const applyResyncedSlots = (
+          meta: Parameters<typeof buildCharacterSlotsFromXverResponse>[1],
+        ) => {
+          if (cancelled || auth.currentUser?.uid !== activeUser.uid) return;
+          const res = buildCharacterSlotsFromXverResponse(activeUser, meta);
+          characterSlotsRef.current = res.slots;
+          setCharacterSlots(res.slots);
+          const curSel = selectedSlotIdRef.current;
+          if (curSel && res.slots[curSel]) {
+            const refreshedSave = res.slots[curSel] ?? null;
+            playerSaveRef.current = refreshedSave;
+            setPlayerSave(refreshedSave);
+          }
+          setSaveStatus('saved');
+          setLastSavedAt(Date.now());
+          setSaveErrorMessage(null);
+        };
+        try {
+          await syncCharacterSlots(GAME_SERVER_URL, idToken, (_arr, meta) =>
+            applyResyncedSlots(meta),
+          );
+        } catch (firstErr) {
+          if (firstErr instanceof XverCharacterApiError && firstErr.status === 401) {
+            idToken = await activeUser.getIdToken(true);
+            await syncCharacterSlots(GAME_SERVER_URL, idToken, (_arr, meta) =>
+              applyResyncedSlots(meta),
+            );
+          } else {
+            throw firstErr;
+          }
+        }
+      } catch (err) {
+        console.warn('[post-action SQLite resync] warning:', err);
+      }
+    };
+
     engineRef.current.setOnTradeCompleted((receipt) => {
       lastTradeIdRef.current = receipt.tradeId;
-      void flushPlayerProgress(true);
+      void resyncActiveCharacterFromSqlite();
       const activeUser = auth.currentUser;
       if (activeUser) {
         const selfName =
@@ -4759,8 +4802,13 @@ export function App() {
         void saveTradeReceipt(activeUser, selfName, receipt);
       }
     });
+    engineRef.current.setOnPvpEnded(() => {
+      void resyncActiveCharacterFromSqlite();
+    });
     return () => {
+      cancelled = true;
       engineRef.current?.setOnTradeCompleted(undefined);
+      engineRef.current?.setOnPvpEnded(undefined);
     };
   }, [engineReady, flushPlayerProgress]);
 

@@ -114,6 +114,7 @@ export interface InventorySyncPayload {
 
 export interface TradePartyView {
   id: string;
+  uid?: string;
   name: string;
   level: number;
   characterClass?: 'knight' | 'elf' | 'mage' | 'assassin';

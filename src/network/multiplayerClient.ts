@@ -5,7 +5,11 @@ import type {
   ChatChannel,
   ChatMessage,
   ClientToServerMessage,
+  CombatCastAction,
+  CombatEffectPayload,
   GuildRole,
+  NetworkMonsterAIState,
+  NetworkMonsterState,
   NetworkPlayerState,
   RemotePlayerSummary,
   ServerToClientMessage,
@@ -230,6 +234,7 @@ function playersToSummaries(
     if (!p.id || (selfId && p.id === selfId)) continue;
     summaries.push({
       id: p.id,
+      ...(p.accountUid ? { uid: p.accountUid } : {}),
       name: p.name,
       level: p.level,
       characterClass: p.characterClass,
@@ -243,6 +248,106 @@ function playersToSummaries(
     });
   }
   return summaries;
+}
+
+const VALID_MONSTER_STATES: ReadonlySet<NetworkMonsterAIState> = new Set([
+  'patrol',
+  'chase',
+  'windup',
+  'attack',
+  'hitstun',
+  'dead',
+]);
+
+function normalizeNetworkMonster(raw: unknown): NetworkMonsterState | null {
+  if (!isRecord(raw)) return null;
+  const mobId = readNonEmptyString(raw.mobId) || readNonEmptyString(raw.id);
+  if (!mobId) return null;
+  const templateId = (readNonEmptyString(raw.templateId) ||
+    readNonEmptyString(raw.kind) ||
+    'lv1_slime') as NetworkMonsterState['templateId'];
+  const rawState = readNonEmptyString(raw.state);
+  const state: NetworkMonsterAIState = VALID_MONSTER_STATES.has(rawState as NetworkMonsterAIState)
+    ? (rawState as NetworkMonsterAIState)
+    : 'patrol';
+  const maxHp = Math.max(1, Math.round(toSafeFiniteNumber(raw.maxHp, 100)));
+  const hp = Math.max(0, Math.min(maxHp, Math.round(toSafeFiniteNumber(raw.hp, maxHp))));
+  const targetPlayerId = readNonEmptyString(raw.targetPlayerId) || null;
+  const targetUid = readNonEmptyString(raw.targetUid) || null;
+  return {
+    id: mobId,
+    mobId,
+    kind: templateId,
+    templateId,
+    name: readNonEmptyString(raw.name) || 'Monster',
+    level: Math.max(1, Math.round(toSafeFiniteNumber(raw.level, 1))),
+    isBoss: Boolean(raw.isBoss),
+    x: toSafeFiniteNumber(raw.x, 0),
+    y: toSafeFiniteNumber(raw.y, 0),
+    z: toSafeFiniteNumber(raw.z, 0),
+    yaw: toSafeFiniteNumber(raw.yaw, 0),
+    hp,
+    maxHp,
+    state,
+    targetPlayerId,
+    targetUid,
+    bossSlamMode: Boolean(raw.bossSlamMode),
+  };
+}
+
+function normalizeMonstersArray(raw: unknown): NetworkMonsterState[] {
+  if (!Array.isArray(raw)) return [];
+  const list: NetworkMonsterState[] = [];
+  for (const item of raw) {
+    const mob = normalizeNetworkMonster(item);
+    if (mob) list.push(mob);
+  }
+  return list;
+}
+
+const VALID_COMBAT_ACTIONS: ReadonlySet<CombatCastAction> = new Set([
+  'attack',
+  'skill',
+  'slide',
+  'jump',
+  'plunge',
+  'air_volley',
+  'transform',
+]);
+
+function normalizeCombatEffect(raw: Record<string, unknown>): ({ type: 'combat:effect' } & CombatEffectPayload) | null {
+  const casterId = readNonEmptyString(raw.casterId) || readNonEmptyString(raw.playerId);
+  const casterUid = readNonEmptyString(raw.casterUid) || undefined;
+  if (!casterId && !casterUid) return null;
+  const tp = isRecord(raw.targetPos) ? raw.targetPos : raw;
+  const rawAction = readNonEmptyString(raw.action);
+  const action = VALID_COMBAT_ACTIONS.has(rawAction as CombatCastAction)
+    ? (rawAction as CombatCastAction)
+    : undefined;
+  return {
+    type: 'combat:effect',
+    ...(casterUid ? { casterUid } : {}),
+    casterId: casterId || casterUid || '',
+    skillId: readNonEmptyString(raw.skillId) || 'basic_attack',
+    level: Math.max(1, Math.round(toSafeFiniteNumber(raw.level, 1))),
+    targetPos: {
+      x: toSafeFiniteNumber(tp.x ?? raw.targetX, 0),
+      y: toSafeFiniteNumber(tp.y ?? raw.targetY, 0),
+      z: toSafeFiniteNumber(tp.z ?? raw.targetZ, 0),
+    },
+    yaw: toSafeFiniteNumber(raw.yaw ?? raw.aimYaw, 0),
+    seed: Math.max(0, Math.floor(toSafeFiniteNumber(raw.seed, 0))),
+    castAt: toSafeFiniteNumber(raw.castAt, Date.now()),
+    ...(action ? { action } : {}),
+    ...(parseOptionalFiniteNumber(raw.comboStep) !== null
+      ? { comboStep: Math.round(toSafeFiniteNumber(raw.comboStep, 1)) }
+      : {}),
+    ...(parseOptionalFiniteNumber(raw.skillSlot) !== null
+      ? { skillSlot: Math.round(toSafeFiniteNumber(raw.skillSlot, 1)) }
+      : {}),
+    ...(typeof raw.isSlideCombo === 'boolean' ? { isSlideCombo: raw.isSlideCombo } : {}),
+    ...(typeof raw.toSeraphic === 'boolean' ? { toSeraphic: raw.toSeraphic } : {}),
+  };
 }
 
 const VALID_CHAT_CHANNELS: ReadonlySet<ChatChannel> = new Set([
@@ -452,7 +557,7 @@ export class MultiplayerClient {
           onlineTotal,
           players,
           onlinePlayers,
-          monsters: Array.isArray(raw.monsters) ? raw.monsters : [],
+          monsters: normalizeMonstersArray(raw.monsters),
           drops: Array.isArray(raw.drops) ? raw.drops : [],
           chatHistory: Array.isArray(raw.chatHistory) ? raw.chatHistory : [],
           bossNextSpawnSec: bossSec !== null && bossSec >= 0 ? bossSec : -1,
@@ -496,9 +601,21 @@ export class MultiplayerClient {
           onlineTotal,
           players,
           onlinePlayers,
-          monsters: Array.isArray(raw.monsters) ? raw.monsters : [],
+          monsters: normalizeMonstersArray(raw.monsters),
           bossNextSpawnSec: bossSec !== null && bossSec >= 0 ? bossSec : -1,
         };
+      } else if (raw.type === 'monster_respawn') {
+        const monster = normalizeNetworkMonster(raw.monster);
+        if (!monster) return;
+        normalized = {
+          type: 'monster_respawn',
+          mapId: readNonEmptyString(raw.mapId),
+          monster,
+        };
+      } else if (raw.type === 'combat:effect') {
+        const eff = normalizeCombatEffect(raw);
+        if (!eff) return;
+        normalized = eff;
       } else if (raw.type === 'player_left') {
         const playerId = readNonEmptyString(raw.playerId) || readNonEmptyString(raw.id);
         if (!playerId) return;
