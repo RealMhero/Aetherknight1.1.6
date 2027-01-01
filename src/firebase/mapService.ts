@@ -4017,9 +4017,7 @@ export async function createCharacterSlot(
                   }
                 }
               }
-              const nameDocClean =
-                hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
-                isFirestoreTimestampLike(ownerData.createdAt);
+              const nameDocClean = hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS);
               if (nameDocClean) {
                 lastOp = OperationType.UPDATE;
                 lastPath = namePath;
@@ -4028,6 +4026,7 @@ export async function createCharacterSlot(
                   slotId,
                   displayName: nameCheck.cleanName,
                   normalizedName,
+                  ...(isFirestoreTimestampLike(ownerData.createdAt) ? {} : { createdAt: serverTimestamp() }),
                   updatedAt: serverTimestamp(),
                 });
                 nameHandled = true;
@@ -4585,7 +4584,7 @@ export async function lockCharacterSlotName(
               slotId,
               displayName: nameCheck.cleanName,
               normalizedName,
-              ...(ownerData.createdAt === undefined ? { createdAt: serverTimestamp() } : {}),
+              ...(isFirestoreTimestampLike(ownerData.createdAt) ? {} : { createdAt: serverTimestamp() }),
               updatedAt: serverTimestamp(),
             });
             nameHandled = true;
@@ -4605,7 +4604,7 @@ export async function lockCharacterSlotName(
             const existingUserData = userSnap.data() as Record<string, unknown>;
             tx.update(userRef, {
               ...buildUserLegacyCleanupFields(existingUserData),
-              ...(!existingUserData.uid ? { uid } : {}),
+              ...(existingUserData.uid !== uid ? { uid } : {}),
               email: accountEmail,
               displayName: accountDisplayName,
               activeSlotId: slotId,
@@ -4713,7 +4712,7 @@ export async function lockCharacterSlotName(
           slotId,
           displayName: nameCheck.cleanName,
           normalizedName,
-          ...(ownerData.createdAt === undefined ? { createdAt: serverTimestamp() } : {}),
+          ...(isFirestoreTimestampLike(ownerData.createdAt) ? {} : { createdAt: serverTimestamp() }),
           updatedAt: serverTimestamp(),
         });
       } else {

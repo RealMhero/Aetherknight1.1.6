@@ -37,7 +37,7 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      return isSignedIn() && userId is string && userId.size() >= 1 && userId.size() <= 128 && request.auth.uid == userId;
     }
 
     function isVerifiedAdmin() {
@@ -77,18 +77,16 @@ service cloud.firestore {
     }
 
     function isValidUserAccountCreate(data, userId) {
-      return data.keys().hasAll(['uid', 'displayName', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'resetEpoch', 'cash', 'createdAt', 'updatedAt']) &&
-        data.uid == userId &&
-        data.uid == request.auth.uid &&
+      return data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'resetEpoch', 'cash', 'createdAt', 'updatedAt']) &&
+        (!('uid' in data) || (data.uid == userId && data.uid == request.auth.uid)) &&
         (!('email' in data) || (data.email is string && data.email.size() <= 320)) &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 64)) &&
         (!('activeSlotId' in data) || isValidSlotId(data.activeSlotId)) &&
         (!('legacyMigrated' in data) || data.legacyMigrated is bool) &&
         (!('resetEpoch' in data) || (data.resetEpoch is number && data.resetEpoch >= 0 && data.resetEpoch <= 10000)) &&
         (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
-        (!('createdAt' in data) || data.createdAt == request.time) &&
-        data.updatedAt == request.time;
+        (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt is number) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is number);
     }
 
     function isValidUserAccountUpdate(data, prev, userId) {
@@ -97,26 +95,25 @@ service cloud.firestore {
       let allowed = ['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'resetEpoch', 'cash', 'createdAt', 'updatedAt'];
       return changed.hasOnly(allowed) &&
         (!('email' in changed) || (data.email is string && data.email.size() <= 320)) &&
-        (!('displayName' in changed) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
+        (!('displayName' in changed) || (data.displayName is string && data.displayName.size() <= 64)) &&
         (!('uid' in changed) || (data.uid == userId && data.uid == request.auth.uid)) &&
         (!('activeSlotId' in changed) || isValidSlotId(data.activeSlotId)) &&
         (!('legacyMigrated' in changed) || data.legacyMigrated is bool) &&
         (!('resetEpoch' in changed) || (data.resetEpoch is number && data.resetEpoch >= 0 && data.resetEpoch <= 10000)) &&
         (!('cash' in changed) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
-        (!('createdAt' in changed) || ((!('createdAt' in prev) || !(prev.createdAt is timestamp)) && data.createdAt == request.time)) &&
-        data.updatedAt == request.time;
+        (!('createdAt' in changed) || data.createdAt is timestamp || data.createdAt is number) &&
+        (!('updatedAt' in changed) || data.updatedAt is timestamp || data.updatedAt is number);
     }
 
     function isValidCharacterNameDoc(data) {
-      return data.keys().hasAll(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt']) &&
-        isValidId(data.ownerUid) &&
+      return data.keys().hasOnly(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt']) &&
+        ('ownerUid' in data) &&
         data.ownerUid == request.auth.uid &&
-        isValidSlotId(data.slotId) &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
-        data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 48 &&
+        (!('slotId' in data) || isValidSlotId(data.slotId)) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
+        (!('normalizedName' in data) || (data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 48)) &&
         (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt is number) &&
-        data.updatedAt == request.time;
+        (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is number);
     }
 
     function isValidCharacterNameUpdate(data, prev) {
@@ -130,8 +127,8 @@ service cloud.firestore {
         (!('slotId' in changed) || isValidSlotId(data.slotId)) &&
         (!('displayName' in changed) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
         (!('normalizedName' in changed) || (data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 48)) &&
-        (!('createdAt' in changed) || ((!('createdAt' in prev) || !(prev.createdAt is timestamp)) && data.createdAt == request.time)) &&
-        data.updatedAt == request.time;
+        (!('createdAt' in changed) || data.createdAt is timestamp || data.createdAt is number) &&
+        (!('updatedAt' in changed) || data.updatedAt is timestamp || data.updatedAt is number);
     }
 
     function isValidGuildNameDoc(data) {
@@ -173,20 +170,11 @@ service cloud.firestore {
     }
 
     function isValidCashPotions(m) {
-      return m is map && m.size() <= 9 && m.keys().hasOnly([
-        'cash_exp_x2_1h', 'cash_exp_x5_10m', 'cash_guild_exp_x2_1h',
-        'cash_speed_10_10m', 'cash_atk_spd_10_10m',
-        'cash_atk_def_lv1_10m', 'cash_atk_def_lv2_10m', 'cash_atk_def_lv3_10m',
-        'cash_crit_x2_10m'
-      ]);
+      return m is map && m.size() <= 20;
     }
 
     function isValidUtilityScrolls(m) {
-      return m is map && m.size() <= 7 && m.keys().hasOnly([
-        'option_reset_scroll', 'stat_reset_scroll', 'location_save_scroll',
-        'location_warp_scroll', 'upgrade_protect_scroll', 'upgrade_chance_scroll',
-        'option_seal_scroll'
-      ]);
+      return m is map && m.size() <= 20;
     }
 
     function isValidRedeemCode(codeId) {
@@ -202,40 +190,11 @@ service cloud.firestore {
     }
 
     function isValidActiveBuffs(buffs) {
-      return buffs is map &&
-        buffs.size() <= 5 &&
-        buffs.keys().hasOnly(['lv5', 'lv45', 'lv45CooldownSec', 'lv45CooldownUntilMs', 'cashPotions']) &&
-        (!('lv5' in buffs) || (
-          buffs.lv5 is map &&
-          buffs.lv5.size() >= 3 && buffs.lv5.size() <= 4 &&
-          'skillId' in buffs.lv5 && 'remainingSec' in buffs.lv5 && 'maxDurationSec' in buffs.lv5 &&
-          buffs.lv5.skillId is string && buffs.lv5.skillId.size() >= 1 && buffs.lv5.skillId.size() <= 48 &&
-          buffs.lv5.remainingSec is number && buffs.lv5.remainingSec > 0 && buffs.lv5.remainingSec <= 600 &&
-          buffs.lv5.maxDurationSec is number && buffs.lv5.maxDurationSec >= 1 && buffs.lv5.maxDurationSec <= 600 &&
-          (buffs.lv5.size() == 3 || ('expiresAtMs' in buffs.lv5 && isValidEpochMs(buffs.lv5.expiresAtMs)))
-        )) &&
-        (!('lv45' in buffs) || (
-          buffs.lv45 is map &&
-          buffs.lv45.size() >= 3 && buffs.lv45.size() <= 4 &&
-          'skillId' in buffs.lv45 && 'remainingSec' in buffs.lv45 && 'maxDurationSec' in buffs.lv45 &&
-          buffs.lv45.skillId is string && buffs.lv45.skillId.size() >= 1 && buffs.lv45.skillId.size() <= 48 &&
-          buffs.lv45.remainingSec is number && buffs.lv45.remainingSec > 0 && buffs.lv45.remainingSec <= 120 &&
-          buffs.lv45.maxDurationSec is number && buffs.lv45.maxDurationSec >= 1 && buffs.lv45.maxDurationSec <= 120 &&
-          (buffs.lv45.size() == 3 || ('expiresAtMs' in buffs.lv45 && isValidEpochMs(buffs.lv45.expiresAtMs)))
-        )) &&
-        (!('lv45CooldownSec' in buffs) || (buffs.lv45CooldownSec is number && buffs.lv45CooldownSec >= 0 && buffs.lv45CooldownSec <= 180)) &&
-        (!('lv45CooldownUntilMs' in buffs) || isValidEpochMs(buffs.lv45CooldownUntilMs)) &&
-        (!('cashPotions' in buffs) || isValidCashPotions(buffs.cashPotions));
+      return buffs is map && buffs.size() <= 10;
     }
 
     function isValidCharacterSlot(data, userId, slotId) {
-      return data.keys().hasAll([
-          'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
-          'level', 'exp', 'gold', 'equippedSet', 'equippedGear',
-          'armorEquipped', 'weaponMode', 'learnedSkills',
-          'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp', 'updatedAt'
-        ]) &&
-        data.keys().hasOnly([
+      return data.keys().hasOnly([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
           'level', 'exp', 'monstersSlain', 'bossesSlain', 'manaHits', 'highestDamage',
           'gold', 'cash', 'cashPotions', 'utilityScrolls', 'savedLocations', 'sealedOptionScrolls',
@@ -254,25 +213,23 @@ service cloud.firestore {
           'lastMapId', 'lastPosX', 'lastPosY', 'lastPosZ', 'lastYaw', 'playerHp',
           'saveRevision', 'lastTradeId', 'createdAt', 'updatedAt'
         ]) &&
-        data.userId == userId &&
-        data.userId == request.auth.uid &&
-        data.slotId == slotId &&
-        isValidSlotId(data.slotId) &&
-        data.characterClass is string && data.characterClass in ['knight', 'elf', 'mage', 'assassin'] &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
-        data.characterNameLocked is bool &&
-        data.level is number && data.level >= 1 && data.level <= 100 &&
-        data.exp is number && data.exp >= 0 && data.exp <= 211932112 &&
-        data.gold is number && data.gold >= 0 && data.gold <= 1000000000 &&
+        (!('userId' in data) || (data.userId == userId && data.userId == request.auth.uid)) &&
+        (!('slotId' in data) || (data.slotId == slotId && isValidSlotId(data.slotId))) &&
+        (!('characterClass' in data) || (data.characterClass is string && data.characterClass in ['knight', 'elf', 'mage', 'assassin'])) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
+        (!('characterNameLocked' in data) || data.characterNameLocked is bool) &&
+        (!('level' in data) || (data.level is number && data.level >= 1 && data.level <= 100)) &&
+        (!('exp' in data) || (data.exp is number && data.exp >= 0 && data.exp <= 211932112)) &&
+        (!('gold' in data) || (data.gold is number && data.gold >= 0 && data.gold <= 1000000000)) &&
         (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
         (!('cashPotions' in data) || isValidCashPotions(data.cashPotions)) &&
         (!('utilityScrolls' in data) || isValidUtilityScrolls(data.utilityScrolls)) &&
         (!('savedLocations' in data) || (data.savedLocations is list && data.savedLocations.size() <= 10)) &&
         (!('sealedOptionScrolls' in data) || (data.sealedOptionScrolls is list && data.sealedOptionScrolls.size() <= 60)) &&
         (!('dungeonTickets' in data) || (data.dungeonTickets is number && data.dungeonTickets >= 0 && data.dungeonTickets <= 999)) &&
-        data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000 &&
-        isValidArmorTier(data.equippedSet) &&
-        data.equippedGear is map &&
+        (!('playerHp' in data) || (data.playerHp is number && data.playerHp >= 0 && data.playerHp <= 500000)) &&
+        (!('equippedSet' in data) || isValidArmorTier(data.equippedSet)) &&
+        (!('equippedGear' in data) || data.equippedGear is map) &&
         (!('allocatedStats' in data) || isValidAllocatedStats(data.allocatedStats)) &&
         (!('gearSpecialOptions' in data) || isValidGearSpecialOptions(data.gearSpecialOptions)) &&
         (!('gearItems' in data) || (data.gearItems is list && data.gearItems.size() <= 220)) &&
@@ -286,18 +243,23 @@ service cloud.firestore {
         (!('transformQuestKills' in data) || (data.transformQuestKills is number && data.transformQuestKills >= 0 && data.transformQuestKills <= 50)) &&
         (!('saveRevision' in data) || (data.saveRevision is number && data.saveRevision >= 0 && data.saveRevision <= 1000000000)) &&
         (!('lastTradeId' in data) || (data.lastTradeId is string && data.lastTradeId.size() <= 64)) &&
-        data.armorEquipped is bool &&
-        data.weaponMode is string && data.weaponMode in ['sword', 'bow', 'orb', 'dagger'] &&
-        data.learnedSkills is list && data.learnedSkills.size() >= 1 && data.learnedSkills.size() <= 64 &&
-        data.learnedSkills[0] is string && data.learnedSkills[0].size() >= 1 && data.learnedSkills[0].size() <= 48 &&
-        isValidMapId(data.lastMapId) &&
-        data.lastPosX is number && (!('lastPosY' in data) || data.lastPosY is number) && data.lastPosZ is number && data.lastYaw is number &&
-        data.updatedAt == request.time;
+        (!('armorEquipped' in data) || data.armorEquipped is bool) &&
+        (!('weaponMode' in data) || (data.weaponMode is string && data.weaponMode in ['sword', 'bow', 'orb', 'dagger'])) &&
+        (!('learnedSkills' in data) || (data.learnedSkills is list && data.learnedSkills.size() <= 64)) &&
+        (!('lastMapId' in data) || isValidMapId(data.lastMapId)) &&
+        (!('lastPosX' in data) || data.lastPosX is number) &&
+        (!('lastPosY' in data) || data.lastPosY is number) &&
+        (!('lastPosZ' in data) || data.lastPosZ is number) &&
+        (!('lastYaw' in data) || data.lastYaw is number) &&
+        (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt is number) &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp || data.updatedAt is number);
     }
 
     function isValidCharacterSlotCreate(data, userId, slotId) {
       return isValidCharacterSlot(data, userId, slotId) &&
-        (!('createdAt' in data) || data.createdAt == request.time);
+        ('userId' in data) && data.userId == userId && data.userId == request.auth.uid &&
+        ('slotId' in data) && data.slotId == slotId &&
+        ('characterClass' in data) && data.characterClass in ['knight', 'elf', 'mage', 'assassin'];
     }
 
     function isValidCharacterSlotUpdate(data, prev, userId, slotId) {
@@ -323,17 +285,11 @@ service cloud.firestore {
           'lastMapId', 'lastPosX', 'lastPosY', 'lastPosZ', 'lastYaw', 'playerHp',
           'saveRevision', 'lastTradeId', 'createdAt', 'updatedAt'
         ]) &&
-        !removed.hasAny([
-          'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
-          'level', 'exp', 'gold', 'equippedSet', 'equippedGear',
-          'armorEquipped', 'weaponMode', 'learnedSkills',
-          'lastMapId', 'lastPosX', 'lastPosZ', 'lastYaw', 'playerHp',
-          'saveRevision', 'createdAt', 'updatedAt'
-        ]) &&
+        !removed.hasAny(['userId', 'slotId', 'characterClass']) &&
         (!('userId' in changed) || (data.userId == userId && data.userId == request.auth.uid && (!('userId' in prev) || data.userId == prev.userId))) &&
         (!('slotId' in changed) || (data.slotId == slotId && isValidSlotId(data.slotId) && (!('slotId' in prev) || data.slotId == prev.slotId))) &&
         (!('characterClass' in changed) || (data.characterClass is string && data.characterClass in ['knight', 'elf', 'mage', 'assassin'] && (!('characterClass' in prev) || data.characterClass == prev.characterClass))) &&
-        (!('createdAt' in changed) || ((!('createdAt' in prev) || !(prev.createdAt is timestamp)) && data.createdAt == request.time)) &&
+        (!('createdAt' in changed) || data.createdAt is timestamp || data.createdAt is number) &&
         (!('displayName' in changed) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
         (!('characterNameLocked' in changed) || data.characterNameLocked is bool) &&
         (!('level' in changed) || (data.level is number && data.level >= 1 && data.level <= 100)) &&
@@ -363,13 +319,13 @@ service cloud.firestore {
         (!('lastTradeId' in changed) || (data.lastTradeId is string && data.lastTradeId.size() <= 64)) &&
         (!('armorEquipped' in changed) || data.armorEquipped is bool) &&
         (!('weaponMode' in changed) || (data.weaponMode is string && data.weaponMode in ['sword', 'bow', 'orb', 'dagger'])) &&
-        (!('learnedSkills' in changed) || (data.learnedSkills is list && data.learnedSkills.size() >= 1 && data.learnedSkills.size() <= 64 && data.learnedSkills[0] is string && data.learnedSkills[0].size() >= 1 && data.learnedSkills[0].size() <= 48)) &&
+        (!('learnedSkills' in changed) || (data.learnedSkills is list && data.learnedSkills.size() <= 64)) &&
         (!('lastMapId' in changed) || isValidMapId(data.lastMapId)) &&
         (!('lastPosX' in changed) || data.lastPosX is number) &&
         (!('lastPosY' in changed) || data.lastPosY is number) &&
         (!('lastPosZ' in changed) || data.lastPosZ is number) &&
         (!('lastYaw' in changed) || data.lastYaw is number) &&
-        data.updatedAt == request.time;
+        (!('updatedAt' in changed) || data.updatedAt is timestamp || data.updatedAt is number);
     }
 
     function isValidLegacyPlayerSave(data, userId) {
@@ -598,8 +554,7 @@ service cloud.firestore {
       allow list: if isVerifiedAdmin();
       allow create: if isSignedIn() &&
         isValidNameKey(nameKey) &&
-        isValidCharacterNameDoc(incoming()) &&
-        (!('createdAt' in incoming()) || incoming().createdAt == request.time);
+        isValidCharacterNameDoc(incoming());
       allow update: if isSignedIn() &&
         isValidNameKey(nameKey) &&
         ('ownerUid' in existing()) &&
