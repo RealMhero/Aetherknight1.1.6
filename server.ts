@@ -2617,7 +2617,7 @@ async function startServer(): Promise<void> {
   const SAVE_API_URL = (
     process.env.SAVE_API_URL ||
     process.env.VITE_SAVE_API_URL ||
-    ''
+    'https://aetherknight-save.sova2519.workers.dev'
   )
     .trim()
     .replace(/\/+$/, '');

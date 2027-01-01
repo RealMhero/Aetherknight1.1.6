@@ -1396,7 +1396,14 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
               className="inline-flex shrink-0 items-center gap-[calc(4*var(--hud-u))] rounded border border-emerald-400/45 bg-stone-950/85 px-[calc(6*var(--hud-u))] py-[calc(1*var(--hud-u))] text-[calc(8.5*var(--hud-u))] font-extrabold text-emerald-200 tabular-nums hover:border-emerald-300 hover:bg-emerald-950/75"
             >
               <span className="h-[calc(5.5*var(--hud-u))] w-[calc(5.5*var(--hud-u))] rounded-full bg-emerald-400" />
-              <span>ออนไลน์ {hud.onlinePlayers.length > 0 ? hud.onlinePlayers.length + 1 : hud.onlineCount}</span>
+              <span>
+                ออนไลน์{' '}
+                {hud.onlinePlayers.length > 0
+                  ? hud.onlinePlayers.length + 1
+                  : Number.isFinite(Number(hud.onlineCount))
+                    ? Math.max(0, Math.round(Number(hud.onlineCount)))
+                    : 0}
+              </span>
             </button>
           </div>
           {hud.templeFloor && (

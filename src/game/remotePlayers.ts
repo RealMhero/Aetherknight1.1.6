@@ -7,6 +7,7 @@ import type { SkillSlot, SkillVFXManager } from './skills';
 import type { ProceduralTexturePack } from './textures';
 import type { FantasyWorld } from './world';
 import type { CharacterClass } from './mapData';
+import { DEFAULT_EQUIPPED_GEAR, type EquippedGearMap } from './progression';
 import type { ClassSlideVfxSystem } from './slideVfx';
 import { soundManager } from './soundManager';
 import type { GuildRole, NetworkPlayerState, RemotePlayerSummary } from '../shared/multiplayer';
@@ -468,10 +469,10 @@ export class RemotePlayerManager {
   }
 
   private buildGearSig(p: NetworkPlayerState): string {
-    const g = p.equippedGear;
+    const g: EquippedGearMap = p.equippedGear ?? DEFAULT_EQUIPPED_GEAR;
     const p15 = p.armorPlus15Pieces;
     const p15Sig = p15 ? `${p15.chest ? 1 : 0}${p15.arms ? 1 : 0}${p15.legs ? 1 : 0}` : '000';
-    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0}:${p15Sig}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}_${g.dagger}`;
+    return `${p.characterClass ?? 'knight'}:${p.armorEquipped ? 1 : 0}:${p.weaponMode ?? 'sword'}:${p.isTransformed ? 1 : 0}:${p.weaponUpgradeTier ?? 0}:${p.armorButterflyTier ?? 0}:${p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0}:${p15Sig}:${g.helm}_${g.armor}_${g.arms}_${g.boots}_${g.ring}_${g.neck}_${g.sword}_${g.bow}_${g.orb}_${g.dagger}`;
   }
 
   public getPlayerPosition(playerId: string, out: THREE.Vector3): boolean {
@@ -618,14 +619,35 @@ export class RemotePlayerManager {
 
     for (let i = 0; i < players.length; i++) {
       const p = players[i];
-      if (!p.id || (selfId && p.id === selfId)) continue;
+      if (!p || !p.id || (selfId && p.id === selfId)) continue;
+      const safeX = Number.isFinite(p.x) ? p.x : 0;
+      const safeY = Number.isFinite(p.y) ? p.y : 0;
+      const safeZ = Number.isFinite(p.z) ? p.z : 0;
+      const safeYaw = Number.isFinite(p.yaw) ? p.yaw : 0;
+      const safeVx = Number.isFinite(p.vx) ? p.vx : 0;
+      const safeVy = Number.isFinite(p.vy) ? (p.vy as number) : 0;
+      const safeVz = Number.isFinite(p.vz) ? p.vz : 0;
+      const safeMaxHp = Number.isFinite(p.maxHp) && p.maxHp > 0 ? Math.max(1, p.maxHp) : 100;
+      const safeHp = Number.isFinite(p.hp) ? Math.max(0, Math.min(safeMaxHp, p.hp)) : safeMaxHp;
+      const safeLevel = Number.isFinite(p.level) && p.level >= 1 ? Math.round(p.level) : 1;
+      const safeName = typeof p.name === 'string' && p.name.trim() ? p.name : 'Knight';
+      const safeGear: EquippedGearMap = p.equippedGear ?? DEFAULT_EQUIPPED_GEAR;
+      const safeWeaponMode =
+        p.weaponMode === 'bow' || p.weaponMode === 'orb' || p.weaponMode === 'dagger'
+          ? p.weaponMode
+          : 'sword';
+      const safeArmorEquipped = typeof p.armorEquipped === 'boolean' ? p.armorEquipped : true;
+      const safeTransformed = Boolean(p.isTransformed);
+      const safeDead = Boolean(p.isDead);
+      const safeSliding = Boolean(p.isSliding);
+      const safeMapId = typeof p.mapId === 'string' ? p.mapId : '';
       activeIds.add(p.id);
 
       let entry = this.entries.get(p.id);
       if (!entry) {
         const char = new ArticulatedCharacter(this.textures);
-        char.group.position.set(p.x, p.y, p.z);
-        char.group.rotation.y = p.yaw;
+        char.group.position.set(safeX, safeY, safeZ);
+        char.group.rotation.y = safeYaw;
         const cls: CharacterClass =
           p.characterClass === 'mage'
             ? 'mage'
@@ -635,22 +657,22 @@ export class RemotePlayerManager {
                 ? 'assassin'
                 : 'knight';
         char.setCharacterClass(cls);
-        char.applyEquippedGear(p.equippedGear, p.armorEquipped);
-        char.setWeaponMode(p.weaponMode);
-        char.syncTransformState(p.isTransformed);
+        char.applyEquippedGear(safeGear, safeArmorEquipped);
+        char.setWeaponMode(safeWeaponMode);
+        char.syncTransformState(safeTransformed);
         char.setUpgradeVisualTiers(
           p.weaponUpgradeTier ?? 0,
           p.armorButterflyTier ?? 0,
           p.armorUpgradeLevel ?? p.armorButterflyTier ?? 0,
           p.armorPlus15Pieces,
         );
-        if (p.isDead) {
+        if (safeDead) {
           char.triggerDeath();
         }
         this.scene.add(char.group);
 
         const labelGroup = new THREE.Group();
-        labelGroup.position.set(0, p.isTransformed ? 2.45 : 2.24, 0);
+        labelGroup.position.set(0, safeTransformed ? 2.45 : 2.24, 0);
         labelGroup.visible = this.nameplatesVisible;
         char.group.add(labelGroup);
 
@@ -662,7 +684,7 @@ export class RemotePlayerManager {
         labelGroup.add(hpBg, hpFillMesh);
 
         const isGm = Boolean(p.isGm);
-        const nameBanner = createRemoteNameplateBanner(p.name, p.level, isGm, p.guildName);
+        const nameBanner = createRemoteNameplateBanner(safeName, safeLevel, isGm, p.guildName);
         const nameSpriteMat = new THREE.SpriteMaterial({
           map: nameBanner.texture,
           transparent: true,
@@ -673,11 +695,11 @@ export class RemotePlayerManager {
         const nameSprite = new THREE.Sprite(nameSpriteMat);
         nameSprite.renderOrder = 24;
         if (isGm) {
-          const baseH = p.level >= 50 ? 0.80 : 0.68;
-          const basePxH = p.level >= 50 ? 132 : 118;
+          const baseH = safeLevel >= 50 ? 0.80 : 0.68;
+          const basePxH = safeLevel >= 50 ? 132 : 118;
           const nameH = nameBanner.worldHeight * 128 * (baseH / basePxH);
           const nameRatio = nameBanner.worldWidth / Math.max(0.01, nameBanner.worldHeight);
-          nameSprite.position.set(0, (p.level >= 50 ? 0.44 : 0.38) + (p.guildName?.trim() ? 0.12 : 0), 0);
+          nameSprite.position.set(0, (safeLevel >= 50 ? 0.44 : 0.38) + (p.guildName?.trim() ? 0.12 : 0), 0);
           nameSprite.scale.set(nameH * nameRatio, nameH, 1);
         } else {
           const scaleFactor = 0.90;
@@ -689,29 +711,29 @@ export class RemotePlayerManager {
         entry = {
           id: p.id,
           char,
-          targetPos: new THREE.Vector3(p.x, p.y, p.z),
-          targetYaw: p.yaw,
-          aimYaw: p.yaw,
-          targetCenter: new THREE.Vector3(p.x, p.y, p.z),
+          targetPos: new THREE.Vector3(safeX, safeY, safeZ),
+          targetYaw: safeYaw,
+          aimYaw: safeYaw,
+          targetCenter: new THREE.Vector3(safeX, safeY, safeZ),
           hasTargetCenter: false,
-          vx: p.vx,
-          vy: p.vy ?? 0,
-          vz: p.vz,
-          hp: p.hp,
-          maxHp: Math.max(1, p.maxHp),
-          name: p.name,
-          level: p.level,
+          vx: safeVx,
+          vy: safeVy,
+          vz: safeVz,
+          hp: safeHp,
+          maxHp: safeMaxHp,
+          name: safeName,
+          level: safeLevel,
           isGm,
           characterClass: cls,
-          mapId: p.mapId,
+          mapId: safeMapId,
           guildId: p.guildId,
           guildName: p.guildName,
           guildRole: p.guildRole,
           partyId: p.partyId,
           inPvp: p.inPvp,
-          isDead: p.isDead,
-          isSliding: p.isSliding,
-          isMining: Boolean(p.isMining && !p.isDead),
+          isDead: safeDead,
+          isSliding: safeSliding,
+          isMining: Boolean(p.isMining && !safeDead),
           wasAirborne: false,
           slideSparkTimer: 0,
           gearSig: this.buildGearSig(p),
@@ -725,14 +747,14 @@ export class RemotePlayerManager {
         char.setMiningActive(entry.isMining);
         this.entries.set(p.id, entry);
       } else {
-        entry.targetPos.set(p.x, p.y, p.z);
-        entry.targetYaw = p.yaw;
-        entry.vx = p.vx;
-        entry.vy = p.vy ?? 0;
-        entry.vz = p.vz;
-        entry.hp = p.hp;
-        entry.maxHp = Math.max(1, p.maxHp);
-        entry.mapId = p.mapId;
+        entry.targetPos.set(safeX, safeY, safeZ);
+        entry.targetYaw = safeYaw;
+        entry.vx = safeVx;
+        entry.vy = safeVy;
+        entry.vz = safeVz;
+        entry.hp = safeHp;
+        entry.maxHp = safeMaxHp;
+        entry.mapId = safeMapId;
         entry.characterClass =
           p.characterClass === 'mage'
             ? 'mage'
@@ -756,12 +778,12 @@ export class RemotePlayerManager {
           if (entry.char.characterClass !== nextClass) {
             entry.char.setCharacterClass(nextClass);
           }
-          entry.char.applyEquippedGear(p.equippedGear, p.armorEquipped);
-          if (entry.char.weaponMode !== p.weaponMode) {
-            entry.char.setWeaponMode(p.weaponMode);
+          entry.char.applyEquippedGear(safeGear, safeArmorEquipped);
+          if (entry.char.weaponMode !== safeWeaponMode) {
+            entry.char.setWeaponMode(safeWeaponMode);
           }
-          if (entry.char.transformed !== p.isTransformed && !entry.char.isTransforming()) {
-            entry.char.syncTransformState(p.isTransformed);
+          if (entry.char.transformed !== safeTransformed && !entry.char.isTransforming()) {
+            entry.char.syncTransformState(safeTransformed);
           }
           entry.char.setUpgradeVisualTiers(
             p.weaponUpgradeTier ?? 0,
@@ -773,23 +795,23 @@ export class RemotePlayerManager {
 
         const nextIsGm = Boolean(p.isGm);
         if (
-          p.name !== entry.name ||
-          p.level !== entry.level ||
+          safeName !== entry.name ||
+          safeLevel !== entry.level ||
           nextIsGm !== entry.isGm ||
           (p.guildName?.trim() ?? '') !== (prevGuildName?.trim() ?? '')
         ) {
-          entry.name = p.name;
-          entry.level = p.level;
+          entry.name = safeName;
+          entry.level = safeLevel;
           entry.isGm = nextIsGm;
-          const nextBanner = createRemoteNameplateBanner(p.name, p.level, nextIsGm, p.guildName);
+          const nextBanner = createRemoteNameplateBanner(safeName, safeLevel, nextIsGm, p.guildName);
           entry.nameSpriteMat.map = nextBanner.texture;
           entry.nameSpriteMat.needsUpdate = true;
           if (nextIsGm) {
-            const baseH = p.level >= 50 ? 0.80 : 0.68;
-            const basePxH = p.level >= 50 ? 132 : 118;
+            const baseH = safeLevel >= 50 ? 0.80 : 0.68;
+            const basePxH = safeLevel >= 50 ? 132 : 118;
             const nextH = nextBanner.worldHeight * 128 * (baseH / basePxH);
             const nextRatio = nextBanner.worldWidth / Math.max(0.01, nextBanner.worldHeight);
-            entry.nameSprite.position.y = (p.level >= 50 ? 0.44 : 0.38) + (p.guildName?.trim() ? 0.12 : 0);
+            entry.nameSprite.position.y = (safeLevel >= 50 ? 0.44 : 0.38) + (p.guildName?.trim() ? 0.12 : 0);
             entry.nameSprite.scale.set(nextH * nextRatio, nextH, 1);
           } else {
             const scaleFactor = 0.90;
@@ -804,21 +826,21 @@ export class RemotePlayerManager {
           entry.nameBanner = nextBanner;
         }
 
-        if (p.isDead && !entry.isDead) {
+        if (safeDead && !entry.isDead) {
           entry.isDead = true;
           this.cancelHighSkillVfx(entry);
           entry.char.triggerDeath();
-        } else if (!p.isDead && entry.isDead) {
+        } else if (!safeDead && entry.isDead) {
           entry.isDead = false;
           entry.char.revive();
         }
 
-        if (p.isSliding && !entry.isSliding) {
+        if (safeSliding && !entry.isSliding) {
           entry.char.forceTriggerSlide();
         }
-        entry.isSliding = p.isSliding;
+        entry.isSliding = safeSliding;
 
-        const nextMining = Boolean(p.isMining && !p.isDead);
+        const nextMining = Boolean(p.isMining && !safeDead);
         entry.isMining = nextMining;
         entry.char.setMiningActive(nextMining);
       }

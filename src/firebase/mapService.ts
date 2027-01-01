@@ -2789,11 +2789,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
               enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
             } else {
               slots[slotId] = strictSlotSave;
-              if (preserveGmAccount) {
-                writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
-              } else {
-                removeLocalCharacterSlot(uid, slotId, true);
-              }
+              writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
               removePendingSyncEntry(uid, slotId);
               void syncCharacterToLeaderboard(activeUser, strictSlotSave);
             }
@@ -2943,7 +2939,22 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
   } catch (err) {
     const errDetail = err instanceof Error ? err.message : String(err ?? 'Unknown Save API error');
     const isQuotaErr = err instanceof SaveApiRequestError && err.reason === 'quota';
-    const localSlots = preserveGmAccount ? readLocalCharacterSlots(uid, true) : {};
+    const isTransientOutage =
+      err instanceof SaveApiRequestError
+        ? err.status >= 500 || err.status === 0 || err.reason === 'offline'
+        : true;
+    const localSlots = readLocalCharacterSlots(uid, allowGm);
+    // Recover any characters queued locally while waiting for Save API sync
+    for (const entry of readPendingSyncQueue()) {
+      if (entry.uid !== uid || !(CHARACTER_SLOT_IDS as readonly string[]).includes(entry.slotId)) {
+        continue;
+      }
+      const existing = localSlots[entry.slotId];
+      const existingUpdated = existing ? extractSaveEpochMs(existing.updatedAt) : 0;
+      if (!existing || entry.updatedAt >= existingUpdated) {
+        localSlots[entry.slotId] = entry.save;
+      }
+    }
     // Still try reading authoritative PromptPay Cash from Firestore even when Save API is down
     const cashSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 4000).catch(() => null);
     const remoteCash =
@@ -2952,21 +2963,22 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
         : null;
     if (remoteCash !== null) {
       lastSyncedAccountCash.set(uid, remoteCash);
-      if (preserveGmAccount) {
-        writeLocalAccountCash(uid, remoteCash);
-      }
+      writeLocalAccountCash(uid, remoteCash);
       for (const id of CHARACTER_SLOT_IDS) {
         if (localSlots[id]) {
           localSlots[id] = { ...localSlots[id]!, cash: remoteCash };
         }
       }
     }
+    if (isTransientOutage) {
+      console.warn('[SaveAPI] Load 502/timeout — using local cache/queue without blocking entry:', errDetail);
+    }
     return {
       slots: localSlots,
       activeSlotId: CHARACTER_SLOT_IDS.find((id) => Boolean(localSlots[id])) ?? null,
       fromServer: false,
       quotaExceeded: isQuotaErr,
-      errorMessage: errDetail,
+      errorMessage: isTransientOutage ? undefined : errDetail,
     };
   }
 
@@ -3458,11 +3470,18 @@ export async function loadSingleCharacterSlot(
       return strictSlotSave;
     }
   } catch (saveApiErr) {
-    console.warn(`loadSingleCharacterSlot(${slotId}) Save API fallback:`, saveApiErr);
-    if (!preserveGmAccount) {
-      return null;
+    console.warn(`loadSingleCharacterSlot(${slotId}) Save API fallback (using local cache/queue):`, saveApiErr);
+    const localSlots = readLocalCharacterSlots(uid, allowGm);
+    const pendingEntry = readPendingSyncQueue().find(
+      (e) => e.uid === uid && e.slotId === slotId,
+    );
+    if (pendingEntry) {
+      const existing = localSlots[slotId];
+      const existingUpdated = existing ? extractSaveEpochMs(existing.updatedAt) : 0;
+      if (!existing || pendingEntry.updatedAt >= existingUpdated) {
+        return pendingEntry.save;
+      }
     }
-    const localSlots = readLocalCharacterSlots(uid, true);
     return localSlots[slotId] ?? null;
   }
 
@@ -3731,20 +3750,35 @@ export async function createCharacterSlot(
       { slotId, save: createdSave, mutableFields: mutable, activeSlotId: slotId },
       createdAtMs,
     );
+    let syncedOnCreate = true;
     try {
       await saveToSaveApi(uid, blob, createdAtMs);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ไม่สามารถสร้างตัวละครบน Save API ได้';
-      throw new Error(msg);
+      const isQueueable =
+        err instanceof SaveApiRequestError
+          ? err.status >= 500 || err.status === 0 || err.reason === 'offline' || err.reason === 'quota'
+          : true;
+      if (!isQueueable) {
+        const msg = err instanceof Error ? err.message : 'ไม่สามารถสร้างตัวละครบน Save API ได้';
+        throw new Error(msg);
+      }
+      syncedOnCreate = false;
+      const errDetail = err instanceof Error ? err.message : 'Save API 502/timeout';
+      const reason: CloudFallbackReason =
+        err instanceof SaveApiRequestError && err.reason === 'quota' ? 'quota' : 'offline';
+      console.warn('[SaveAPI] Create queued locally due to 502/timeout (entry not blocked):', errDetail);
+      enqueuePendingSync(uid, slotId, createdSave, createdAtMs, reason, errDetail, false);
     }
 
-    lastSyncedServerData.set(`${uid}:${slotId}`, {
-      userId: uid,
-      slotId,
-      characterClass,
-      ...mutable,
-      updatedAt: createdAtMs,
-    });
+    if (syncedOnCreate) {
+      lastSyncedServerData.set(`${uid}:${slotId}`, {
+        userId: uid,
+        slotId,
+        characterClass,
+        ...mutable,
+        updatedAt: createdAtMs,
+      });
+    }
     lastSyncedAccountCash.set(uid, accountCash);
     clearPendingRegistrationName(activeUser.email);
     writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);

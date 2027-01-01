@@ -430,19 +430,30 @@ export async function fetchLiveServerHealth(): Promise<{
     const json = (await healthResp.json()) as {
       ok?: boolean;
       status?: string;
-      online?: number;
-      onlinePlayers?: number;
+      online?: unknown;
+      onlinePlayers?: unknown;
+      count?: unknown;
+      players?: unknown;
     };
     const healthReachable =
       json.ok === true || String(json.status ?? '').trim().toLowerCase() === 'ok';
-    const rawOnline =
-      typeof json.online === 'number' && Number.isFinite(json.online)
-        ? json.online
-        : typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)
-          ? json.onlinePlayers
-          : null;
+    const rawOnlineCandidate =
+      json.online ??
+      (Array.isArray(json.onlinePlayers) ? json.onlinePlayers.length : json.onlinePlayers) ??
+      json.count ??
+      (Array.isArray(json.players) ? json.players.length : null);
+    const parsedOnline =
+      typeof rawOnlineCandidate === 'boolean' || rawOnlineCandidate === null || rawOnlineCandidate === undefined
+        ? null
+        : typeof rawOnlineCandidate === 'string' && rawOnlineCandidate.trim() === ''
+          ? null
+          : Number(rawOnlineCandidate);
     const onlinePlayers =
-      rawOnline !== null ? Math.max(wsConnected ? 1 : 0, Math.round(rawOnline)) : wsConnected ? 1 : 0;
+      parsedOnline !== null && Number.isFinite(parsedOnline) && parsedOnline >= 0
+        ? Math.max(wsConnected ? 1 : 0, Math.round(parsedOnline))
+        : wsConnected
+          ? 1
+          : 0;
     return { serverReachable: wsConnected || healthReachable, onlinePlayers };
   } catch (err) {
     console.error('[portalService] /health fetch error:', err);
@@ -1194,15 +1205,25 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
       signal: AbortSignal.timeout(3000),
     });
     if (healthResp.ok) {
-      const json = (await healthResp.json()) as { online?: number; onlinePlayers?: number };
-      const rawOnline =
-        typeof json.online === 'number' && Number.isFinite(json.online)
-          ? json.online
-          : typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)
-            ? json.onlinePlayers
-            : null;
-      if (rawOnline !== null) {
-        realOnlinePlayers = Math.max(wsConnected ? 1 : 0, Math.round(rawOnline));
+      const json = (await healthResp.json()) as {
+        online?: unknown;
+        onlinePlayers?: unknown;
+        count?: unknown;
+        players?: unknown;
+      };
+      const rawOnlineCandidate =
+        json.online ??
+        (Array.isArray(json.onlinePlayers) ? json.onlinePlayers.length : json.onlinePlayers) ??
+        json.count ??
+        (Array.isArray(json.players) ? json.players.length : null);
+      const parsedOnline =
+        typeof rawOnlineCandidate === 'boolean' || rawOnlineCandidate === null || rawOnlineCandidate === undefined
+          ? null
+          : typeof rawOnlineCandidate === 'string' && rawOnlineCandidate.trim() === ''
+            ? null
+            : Number(rawOnlineCandidate);
+      if (parsedOnline !== null && Number.isFinite(parsedOnline) && parsedOnline >= 0) {
+        realOnlinePlayers = Math.max(wsConnected ? 1 : 0, Math.round(parsedOnline));
       }
     } else {
       console.error(

@@ -1,7 +1,11 @@
+import type { CharacterClass } from '../game/mapData.ts';
+import type { ArmorSetTier, EquippedGearMap } from '../game/progression.ts';
 import type {
   ChatChannel,
   ClientToServerMessage,
+  GuildRole,
   NetworkPlayerState,
+  RemotePlayerSummary,
   ServerToClientMessage,
 } from '../shared/multiplayer.ts';
 
@@ -11,6 +15,221 @@ export type PingListener = (pingMs: number | null) => void;
 
 export const MULTIPLAYER_WS_URL = 'wss://ws.aetherknight.online/ws';
 export const WS_DISCONNECT_OFFLINE_MS = 5_000;
+
+const VALID_ARMOR_SETS: ReadonlySet<ArmorSetTier> = new Set([
+  'lv1',
+  'lv10',
+  'lv20',
+  'lv30',
+  'lv40',
+  'lv50',
+  'lv75',
+]);
+const VALID_WEAPON_MODES: ReadonlySet<NetworkPlayerState['weaponMode']> = new Set([
+  'sword',
+  'bow',
+  'orb',
+  'dagger',
+]);
+const VALID_CLASSES: ReadonlySet<CharacterClass> = new Set(['knight', 'mage', 'elf', 'assassin']);
+const VALID_GUILD_ROLES: ReadonlySet<GuildRole> = new Set(['leader', 'vice_leader', 'member']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function parseOptionalFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'boolean' || value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+export function toSafeFiniteNumber(value: unknown, fallback = 0): number {
+  const parsed = parseOptionalFiniteNumber(value);
+  return parsed !== null ? parsed : fallback;
+}
+
+function readNonEmptyString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function resolveOnlineCount(
+  raw: Record<string, unknown>,
+  playersLength: number,
+  fallbackMin = 0,
+): number {
+  const candidates: unknown[] = [
+    raw.onlineTotal,
+    raw.online,
+    Array.isArray(raw.onlinePlayers) ? raw.onlinePlayers.length : raw.onlinePlayers,
+    raw.count,
+    playersLength,
+  ];
+  for (const c of candidates) {
+    const num = parseOptionalFiniteNumber(c);
+    if (num !== null && num >= 0) {
+      return Math.max(fallbackMin, Math.round(num));
+    }
+  }
+  return fallbackMin;
+}
+
+function normalizeMapId(inner: Record<string, unknown> | null, outer: Record<string, unknown>): string {
+  const innerMap = readNonEmptyString(inner?.mapId) || readNonEmptyString(inner?.map);
+  if (innerMap && innerMap !== 'default') return innerMap;
+  const outerMap = readNonEmptyString(outer.mapId) || readNonEmptyString(outer.map);
+  if (outerMap && outerMap !== 'default') return outerMap;
+  return innerMap || outerMap || '';
+}
+
+function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
+  if (!isRecord(raw)) return null;
+  const inner = isRecord(raw.player) ? raw.player : null;
+  const src: Record<string, unknown> = inner ? { ...raw, ...inner } : raw;
+
+  const outerId = readNonEmptyString(raw.id);
+  const innerId = readNonEmptyString(inner?.id);
+  const fallbackUid =
+    readNonEmptyString(src.uid) || readNonEmptyString(src.accountUid) || readNonEmptyString(raw.playerId);
+  const id =
+    outerId && outerId !== 'local'
+      ? outerId
+      : innerId && innerId !== 'local'
+        ? innerId
+        : outerId || innerId || fallbackUid;
+  if (!id) return null;
+
+  // Prefer inner player coordinates/stats when wrapped by VPS so stale outer defaults (0,0,0) don't overwrite real positions.
+  const coordSrc = inner ?? raw;
+  const rawClass = readNonEmptyString(src.characterClass);
+  const characterClass: CharacterClass = VALID_CLASSES.has(rawClass as CharacterClass)
+    ? (rawClass as CharacterClass)
+    : 'knight';
+  const rawWeapon = readNonEmptyString(src.weaponMode);
+  const weaponMode: NetworkPlayerState['weaponMode'] = VALID_WEAPON_MODES.has(
+    rawWeapon as NetworkPlayerState['weaponMode'],
+  )
+    ? (rawWeapon as NetworkPlayerState['weaponMode'])
+    : characterClass === 'mage'
+      ? 'orb'
+      : characterClass === 'elf'
+        ? 'bow'
+        : characterClass === 'assassin'
+          ? 'dagger'
+          : 'sword';
+  const rawSet = readNonEmptyString(src.equippedSet);
+  const equippedSet: ArmorSetTier = VALID_ARMOR_SETS.has(rawSet as ArmorSetTier)
+    ? (rawSet as ArmorSetTier)
+    : 'lv1';
+  const equippedGear: EquippedGearMap = {
+    helm: 'lv1',
+    armor: 'lv1',
+    arms: 'lv1',
+    boots: 'lv1',
+    ring: 'lv1',
+    neck: 'lv1',
+    sword: characterClass === 'knight' ? 'lv1' : 'none',
+    bow: characterClass === 'elf' ? 'lv1' : 'none',
+    orb: characterClass === 'mage' ? 'lv1' : 'none',
+    dagger: characterClass === 'assassin' ? 'lv1' : 'none',
+    ...(isRecord(src.equippedGear) ? (src.equippedGear as Partial<EquippedGearMap>) : {}),
+  };
+
+  const maxHp = Math.max(1, Math.round(toSafeFiniteNumber(src.maxHp, 100)));
+  const hp = Math.max(0, Math.min(maxHp, Math.round(toSafeFiniteNumber(src.hp, maxHp))));
+  const level = Math.max(1, Math.round(toSafeFiniteNumber(src.level, 1)));
+  const name =
+    readNonEmptyString(src.name) ||
+    readNonEmptyString(src.displayName) ||
+    readNonEmptyString(src.username) ||
+    'Knight';
+  const rawRole = readNonEmptyString(src.guildRole);
+  const guildRole = VALID_GUILD_ROLES.has(rawRole as GuildRole) ? (rawRole as GuildRole) : undefined;
+  const plus15 = isRecord(src.armorPlus15Pieces)
+    ? {
+        chest: Boolean(src.armorPlus15Pieces.chest),
+        arms: Boolean(src.armorPlus15Pieces.arms),
+        legs: Boolean(src.armorPlus15Pieces.legs),
+      }
+    : undefined;
+
+  return {
+    id,
+    ...(readNonEmptyString(src.accountUid) ? { accountUid: readNonEmptyString(src.accountUid) } : {}),
+    ...(readNonEmptyString(src.slotId) ? { slotId: readNonEmptyString(src.slotId) } : {}),
+    name,
+    level,
+    ...(src.isGm ? { isGm: true } : {}),
+    mapId: normalizeMapId(inner, raw),
+    x: toSafeFiniteNumber(coordSrc.x, toSafeFiniteNumber(raw.x, 0)),
+    y: toSafeFiniteNumber(coordSrc.y, toSafeFiniteNumber(raw.y, 0)),
+    z: toSafeFiniteNumber(coordSrc.z, toSafeFiniteNumber(raw.z, 0)),
+    yaw: toSafeFiniteNumber(src.yaw, toSafeFiniteNumber(src.rotation, 0)),
+    vx: toSafeFiniteNumber(src.vx, 0),
+    vy: toSafeFiniteNumber(src.vy, 0),
+    vz: toSafeFiniteNumber(src.vz, 0),
+    hp,
+    maxHp,
+    characterClass,
+    weaponMode,
+    armorEquipped: typeof src.armorEquipped === 'boolean' ? src.armorEquipped : true,
+    equippedSet,
+    equippedGear,
+    ...(parseOptionalFiniteNumber(src.weaponUpgradeTier) !== null
+      ? { weaponUpgradeTier: toSafeFiniteNumber(src.weaponUpgradeTier, 0) as NetworkPlayerState['weaponUpgradeTier'] }
+      : {}),
+    ...(parseOptionalFiniteNumber(src.armorButterflyTier) !== null
+      ? {
+          armorButterflyTier: toSafeFiniteNumber(
+            src.armorButterflyTier,
+            0,
+          ) as NetworkPlayerState['armorButterflyTier'],
+        }
+      : {}),
+    ...(parseOptionalFiniteNumber(src.armorUpgradeLevel) !== null
+      ? { armorUpgradeLevel: Math.max(0, Math.round(toSafeFiniteNumber(src.armorUpgradeLevel, 0))) }
+      : {}),
+    ...(plus15 ? { armorPlus15Pieces: plus15 } : {}),
+    isTransformed: Boolean(src.isTransformed),
+    isSliding: Boolean(src.isSliding),
+    ...(src.isMining ? { isMining: true } : {}),
+    isDead: Boolean(src.isDead),
+    ...(readNonEmptyString(src.actionName) ? { actionName: readNonEmptyString(src.actionName) } : {}),
+    ...(parseOptionalFiniteNumber(src.actionSeq) !== null
+      ? { actionSeq: toSafeFiniteNumber(src.actionSeq, 0) }
+      : {}),
+    ...(readNonEmptyString(src.guildId) ? { guildId: readNonEmptyString(src.guildId) } : {}),
+    ...(readNonEmptyString(src.guildName) ? { guildName: readNonEmptyString(src.guildName) } : {}),
+    ...(guildRole ? { guildRole } : {}),
+    ...(readNonEmptyString(src.partyId) ? { partyId: readNonEmptyString(src.partyId) } : {}),
+    ...(src.inPvp ? { inPvp: true } : {}),
+  };
+}
+
+function playersToSummaries(
+  players: NetworkPlayerState[],
+  selfId: string | null,
+): RemotePlayerSummary[] {
+  const summaries: RemotePlayerSummary[] = [];
+  for (const p of players) {
+    if (!p.id || (selfId && p.id === selfId)) continue;
+    summaries.push({
+      id: p.id,
+      name: p.name,
+      level: p.level,
+      characterClass: p.characterClass,
+      mapId: p.mapId,
+      hp: Math.max(0, Math.round(p.hp)),
+      maxHp: Math.max(1, Math.round(p.maxHp)),
+      ...(p.isGm ? { isGm: true } : {}),
+      ...(p.guildId ? { guildId: p.guildId, guildName: p.guildName, guildRole: p.guildRole } : {}),
+      ...(p.partyId ? { partyId: p.partyId } : {}),
+      ...(p.inPvp ? { inPvp: true } : {}),
+    });
+  }
+  return summaries;
+}
 
 const connectedClients = new Set<MultiplayerClient>();
 const globalConnListeners = new Set<(connected: boolean) => void>();
@@ -110,15 +329,20 @@ export class MultiplayerClient {
 
     ws.onmessage = (ev) => {
       if (this.ws !== ws || this.disposed) return;
-      let parsed: ServerToClientMessage;
+      let raw: unknown;
       try {
-        parsed = JSON.parse(String(ev.data)) as ServerToClientMessage;
+        raw = JSON.parse(String(ev.data));
       } catch {
         return;
       }
-      if (parsed.type === 'pong') {
-        const sentAt = typeof parsed.t === 'number' ? parsed.t : this.pendingPingSentAt;
-        if (typeof sentAt === 'number' && Number.isFinite(sentAt)) {
+      if (!isRecord(raw) || typeof raw.type !== 'string') return;
+
+      if (raw.type === 'pong') {
+        const sentAt =
+          parseOptionalFiniteNumber(raw.t) ??
+          parseOptionalFiniteNumber(raw.ts) ??
+          this.pendingPingSentAt;
+        if (sentAt !== null && Number.isFinite(sentAt)) {
           const rtt = Math.max(1, Math.min(9999, Math.round(Date.now() - sentAt)));
           this.pendingPingSentAt = null;
           if (this.pingMs !== rtt) {
@@ -128,12 +352,81 @@ export class MultiplayerClient {
         }
         return;
       }
-      if (parsed.type === 'world_init') {
-        this.selfId = parsed.selfId;
-        this.emitConnectionState();
+
+      let normalized: ServerToClientMessage;
+      if (raw.type === 'world_init') {
+        const nextSelfId = readNonEmptyString(raw.selfId) || readNonEmptyString(raw.id) || this.selfId || '';
+        if (nextSelfId) {
+          this.selfId = nextSelfId;
+          this.emitConnectionState();
+        }
+        const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
+        const players = rawPlayers
+          .map((p) => normalizeRemotePlayer(p))
+          .filter((p): p is NetworkPlayerState => p !== null);
+        const onlinePlayers = Array.isArray(raw.onlinePlayers)
+          ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
+              (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
+            )
+          : playersToSummaries(players, this.selfId);
+        const rawMapId = readNonEmptyString(raw.mapId);
+        const onlineTotal = Math.max(
+          resolveOnlineCount(raw, players.length, 1),
+          onlinePlayers.length + 1,
+        );
+        const bossSec = parseOptionalFiniteNumber(raw.bossNextSpawnSec);
+        normalized = {
+          ...(raw as unknown as Extract<ServerToClientMessage, { type: 'world_init' }>),
+          type: 'world_init',
+          selfId: nextSelfId,
+          mapId: rawMapId && rawMapId !== 'default' ? rawMapId : '',
+          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, Date.now()),
+          onlineTotal,
+          players,
+          onlinePlayers,
+          monsters: Array.isArray(raw.monsters) ? raw.monsters : [],
+          drops: Array.isArray(raw.drops) ? raw.drops : [],
+          chatHistory: Array.isArray(raw.chatHistory) ? raw.chatHistory : [],
+          bossNextSpawnSec: bossSec !== null && bossSec >= 0 ? bossSec : -1,
+        };
+      } else if (raw.type === 'world_tick') {
+        // NOTE: Do NOT update this.selfId from world_tick.id — the VPS sets world_tick.id to the sender who triggered the tick.
+        const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
+        const players = rawPlayers
+          .map((p) => normalizeRemotePlayer(p))
+          .filter((p): p is NetworkPlayerState => p !== null);
+        const onlinePlayers = Array.isArray(raw.onlinePlayers)
+          ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
+              (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
+            )
+          : playersToSummaries(players, this.selfId);
+        const rawMapId = readNonEmptyString(raw.mapId);
+        const onlineTotal = Math.max(
+          resolveOnlineCount(raw, players.length, 1),
+          onlinePlayers.length + 1,
+        );
+        const bossSec = parseOptionalFiniteNumber(raw.bossNextSpawnSec);
+        normalized = {
+          ...(raw as unknown as Extract<ServerToClientMessage, { type: 'world_tick' }>),
+          type: 'world_tick',
+          mapId: rawMapId && rawMapId !== 'default' ? rawMapId : '',
+          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, Date.now()),
+          onlineTotal,
+          players,
+          onlinePlayers,
+          monsters: Array.isArray(raw.monsters) ? raw.monsters : [],
+          bossNextSpawnSec: bossSec !== null && bossSec >= 0 ? bossSec : -1,
+        };
+      } else if (raw.type === 'player_left') {
+        const playerId = readNonEmptyString(raw.playerId) || readNonEmptyString(raw.id);
+        if (!playerId) return;
+        normalized = { type: 'player_left', playerId };
+      } else {
+        normalized = raw as unknown as ServerToClientMessage;
       }
+
       for (const listener of this.listeners) {
-        listener(parsed);
+        listener(normalized);
       }
     };
 

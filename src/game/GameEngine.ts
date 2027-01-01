@@ -7654,33 +7654,51 @@ export class FantasyGameEngine {
     }
 
     if (msg.type === 'world_init') {
-      this.selfNetId = msg.selfId;
-      this.updateServerTimeOffset(msg.serverTime);
-      this.onlineCount = Math.max(1, msg.onlineTotal);
-      if (Array.isArray(msg.onlinePlayers)) {
-        this.onlinePlayersList = msg.onlinePlayers;
+      if (msg.selfId) {
+        this.selfNetId = msg.selfId;
       }
-      const dedupedHistory: ChatMessage[] = [];
-      for (const m of msg.chatHistory.slice(-100)) {
-        this.seenChatIds.add(m.id);
-        dedupedHistory.push({
-          ...m,
-          senderName: sanitizeSafeCharacterName(m.senderName, 'Knight', 48, {
-            allowGm: Boolean(m.isGm),
-          }),
-          text: censorChatMessage(m.text),
-        });
+      if (Number.isFinite(msg.serverTime)) {
+        this.updateServerTimeOffset(msg.serverTime);
       }
-      this.chatMessages = dedupedHistory;
-      this.onChatUpdate?.([...this.chatMessages]);
-      if (msg.mapId !== this.mapData.mapId) return;
-      this.netMonstersMap.clear();
-      for (const m of msg.monsters) {
-        this.netMonstersMap.set(m.id, m);
+      const nextOnlineList = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+      this.onlinePlayersList = nextOnlineList;
+      const safeOnlineTotal = Number.isFinite(msg.onlineTotal) ? Math.max(1, Math.round(msg.onlineTotal)) : 1;
+      this.onlineCount = Math.max(safeOnlineTotal, nextOnlineList.length + 1);
+      if (Array.isArray(msg.chatHistory) && msg.chatHistory.length > 0) {
+        const dedupedHistory: ChatMessage[] = [];
+        for (const m of msg.chatHistory.slice(-100)) {
+          this.seenChatIds.add(m.id);
+          dedupedHistory.push({
+            ...m,
+            senderName: sanitizeSafeCharacterName(m.senderName, 'Knight', 48, {
+              allowGm: Boolean(m.isGm),
+            }),
+            text: censorChatMessage(m.text),
+          });
+        }
+        this.chatMessages = dedupedHistory;
+        this.onChatUpdate?.([...this.chatMessages]);
       }
-      this.bossSpawnTimer = msg.bossNextSpawnSec;
-      this.remotePlayers?.syncSnapshot(msg.players, this.selfNetId);
-      this.worldDrops?.syncDrops(msg.drops);
+      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) {
+        this.emitHudSnapshot();
+        return;
+      }
+      if (Array.isArray(msg.monsters) && msg.monsters.length > 0) {
+        this.netMonstersMap.clear();
+        for (const m of msg.monsters) {
+          this.netMonstersMap.set(m.id, m);
+        }
+      }
+      if (Number.isFinite(msg.bossNextSpawnSec) && msg.bossNextSpawnSec >= 0) {
+        this.bossSpawnTimer = msg.bossNextSpawnSec;
+      }
+      const visiblePlayers = (Array.isArray(msg.players) ? msg.players : []).filter(
+        (p) => !p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId,
+      );
+      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId);
+      if (Array.isArray(msg.drops) && msg.drops.length > 0) {
+        this.worldDrops?.syncDrops(msg.drops);
+      }
       if (msg.dungeonTimer) {
         this.applyServerDungeonTimer(msg.dungeonTimer, false, true);
       }
@@ -7690,56 +7708,66 @@ export class FantasyGameEngine {
           guild: this.guildState,
         });
       }
+      this.sendImmediatePlayerState();
       this.sendInventorySyncToServer();
       this.emitHudSnapshot();
       return;
     }
 
     if (msg.type === 'world_tick') {
-      this.updateServerTimeOffset(msg.serverTime);
-      this.onlineCount = Math.max(1, msg.onlineTotal);
-      if (Array.isArray(msg.onlinePlayers)) {
-        this.onlinePlayersList = msg.onlinePlayers;
-        if (this.partyState) {
-          let partyChanged = false;
-          const nextMembers = this.partyState.members.map((m) => {
-            if (m.id === this.selfNetId) return m;
-            const live = msg.onlinePlayers.find((p) => p.id === m.id);
-            if (!live) return m;
-            const liveHp = Math.round(live.hp);
-            const liveMaxHp = Math.round(live.maxHp);
-            if (
-              m.hp !== liveHp ||
-              m.maxHp !== liveMaxHp ||
-              m.level !== live.level ||
-              m.mapId !== live.mapId
-            ) {
-              partyChanged = true;
-              return {
-                ...m,
-                hp: liveHp,
-                maxHp: liveMaxHp,
-                level: live.level,
-                mapId: live.mapId,
-              };
-            }
-            return m;
-          });
-          if (partyChanged) {
-            this.partyState = { ...this.partyState, members: nextMembers };
-            this.hudThrottle = 1;
+      if (Number.isFinite(msg.serverTime)) {
+        this.updateServerTimeOffset(msg.serverTime);
+      }
+      const nextOnlineList = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+      this.onlinePlayersList = nextOnlineList;
+      const safeOnlineTotal = Number.isFinite(msg.onlineTotal) ? Math.max(1, Math.round(msg.onlineTotal)) : 1;
+      this.onlineCount = Math.max(safeOnlineTotal, nextOnlineList.length + 1);
+      if (this.partyState && nextOnlineList.length > 0) {
+        let partyChanged = false;
+        const nextMembers = this.partyState.members.map((m) => {
+          if (m.id === this.selfNetId) return m;
+          const live = nextOnlineList.find((p) => p.id === m.id);
+          if (!live) return m;
+          const liveHp = Math.round(live.hp);
+          const liveMaxHp = Math.round(live.maxHp);
+          if (
+            m.hp !== liveHp ||
+            m.maxHp !== liveMaxHp ||
+            m.level !== live.level ||
+            m.mapId !== live.mapId
+          ) {
+            partyChanged = true;
+            return {
+              ...m,
+              hp: liveHp,
+              maxHp: liveMaxHp,
+              level: live.level,
+              mapId: live.mapId,
+            };
           }
+          return m;
+        });
+        if (partyChanged) {
+          this.partyState = { ...this.partyState, members: nextMembers };
+          this.hudThrottle = 1;
         }
       }
-      if (msg.mapId !== this.mapData.mapId) return;
-      this.bossSpawnTimer = msg.bossNextSpawnSec;
-      for (const m of msg.monsters) {
-        this.netMonstersMap.set(m.id, m);
+      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
+      if (Number.isFinite(msg.bossNextSpawnSec) && msg.bossNextSpawnSec >= 0) {
+        this.bossSpawnTimer = msg.bossNextSpawnSec;
+      }
+      if (Array.isArray(msg.monsters)) {
+        for (const m of msg.monsters) {
+          this.netMonstersMap.set(m.id, m);
+        }
       }
       if (msg.dungeonTimer) {
         this.applyServerDungeonTimer(msg.dungeonTimer, false, false);
       }
-      this.remotePlayers?.syncSnapshot(msg.players, this.selfNetId);
+      const visiblePlayers = (Array.isArray(msg.players) ? msg.players : []).filter(
+        (p) => !p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId,
+      );
+      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId);
       return;
     }
 

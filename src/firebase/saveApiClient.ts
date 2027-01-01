@@ -337,6 +337,21 @@ export async function loadFromSaveApi(uid: string): Promise<SaveApiLoadResponse>
     return await performSaveApiLoadRequest(uid, directUrl, false, cfg.apiKey);
   } catch (directErr) {
     if (directErr instanceof SaveApiRequestError) {
+      if (
+        !cfg.apiKey &&
+        (directErr.status === 401 || directErr.status === 403) &&
+        canUseSameOriginProxy()
+      ) {
+        try {
+          const res = await performSaveApiLoadRequest(uid, proxyUrl, true, cfg.apiKey);
+          preferSaveProxyFallback = true;
+          return res;
+        } catch (proxyErr) {
+          if (proxyErr instanceof SaveApiRequestError) {
+            throw proxyErr;
+          }
+        }
+      }
       console.warn('[SaveAPI] Load failed', { url: directUrl, detail: directErr.message });
       throw directErr;
     }
@@ -455,6 +470,21 @@ export async function saveToSaveApi(
     return await performSaveApiPostRequest(uid, directUrl, false, cfg.apiKey, data, updatedAt);
   } catch (directErr) {
     if (directErr instanceof SaveApiRequestError) {
+      if (
+        !cfg.apiKey &&
+        (directErr.status === 401 || directErr.status === 403) &&
+        canUseSameOriginProxy()
+      ) {
+        try {
+          const res = await performSaveApiPostRequest(uid, proxyUrl, true, cfg.apiKey, data, updatedAt);
+          preferSaveProxyFallback = true;
+          return res;
+        } catch (proxyErr) {
+          if (proxyErr instanceof SaveApiRequestError) {
+            throw proxyErr;
+          }
+        }
+      }
       console.warn('[SaveAPI] Save failed', { url: directUrl, detail: directErr.message });
       throw directErr;
     }

@@ -44,6 +44,12 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
     const [activeTab, setActiveTab] = useState<ChatChannel>('all');
     const [draft, setDraft] = useState('');
     const [minimized, setMinimized] = useState(() => !isDesktop);
+    const safeOnlineCount =
+      typeof onlineCount === 'number' && Number.isFinite(onlineCount)
+        ? Math.max(0, Math.round(onlineCount))
+        : Number.isFinite(Number(onlineCount))
+          ? Math.max(0, Math.round(Number(onlineCount)))
+          : 0;
     const listRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -130,7 +136,7 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
             <MessageSquare className="h-[calc(11*var(--hud-u))] w-[calc(11*var(--hud-u))] text-amber-300" aria-hidden="true" />
             <span>ช่องแชท</span>
             <span className="font-display rounded bg-amber-400/20 px-[calc(4*var(--hud-u))] text-[calc(8.5*var(--hud-u))] text-amber-200 tabular-nums">
-              {onlineCount}
+              {safeOnlineCount}
             </span>
           </button>
         </div>
@@ -155,7 +161,7 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
                 title={wsConnected ? 'เชื่อมต่อออนไลน์เรียลไทม์' : 'กำลังเชื่อมต่อเซิร์ฟเวอร์'}
               >
                 <span className={`h-1.5 w-1.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-                <span>{onlineCount}</span>
+                <span>{safeOnlineCount}</span>
               </span>
             </span>
             <button
@@ -340,7 +346,7 @@ export const ChatRoomBox: React.FC<ChatRoomBoxProps> = React.memo(
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`}
                 />
-                <span>{onlineCount}</span>
+                <span>{safeOnlineCount}</span>
               </span>
               <button
                 type="button"

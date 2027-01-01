@@ -1114,7 +1114,7 @@ async function fetchJsonNoStore(url: string): Promise<{ ok: boolean; parsed?: Pa
       cache: 'no-store',
       headers: {
         Accept: 'application/json',
-        'x-api-key': SAVE_API_KEY,
+        ...(SAVE_API_KEY ? { 'x-api-key': SAVE_API_KEY } : {}),
       },
       ...(controller ? { signal: controller.signal } : {}),
     });
