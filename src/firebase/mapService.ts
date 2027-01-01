@@ -4062,7 +4062,9 @@ export async function createCharacterSlot(
               }
               const userCleanup = buildUserLegacyCleanupFields(existingUserData);
               const existingEpoch =
-                typeof existingUserData.resetEpoch === 'number' ? existingUserData.resetEpoch : 0;
+                typeof existingUserData.resetEpoch === 'number' && Number.isFinite(existingUserData.resetEpoch)
+                  ? clampInt(existingUserData.resetEpoch, 0, 0, 10_000)
+                  : 0;
               if (
                 Object.keys(userCleanup).length > 0 ||
                 existingUserData.activeSlotId !== slotId ||
@@ -4416,22 +4418,51 @@ export async function lockCharacterSlotName(
         const nameRef = doc(db, 'characterNames', nameKey);
         const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000);
         if (nameSnap.exists()) {
-          const ownerData = nameSnap.data() as { ownerUid?: string; slotId?: string };
+          const ownerData = nameSnap.data() as Record<string, unknown>;
           if (ownerData.ownerUid !== uid) {
             throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
           }
+          const isClean =
+            hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
+            isFirestoreTimestampLike(ownerData.createdAt);
+          if (isClean) {
+            await withFirestoreTimeout(
+              updateDoc(nameRef, {
+                ownerUid: uid,
+                slotId,
+                displayName: nameCheck.cleanName,
+                normalizedName,
+                updatedAt: serverTimestamp(),
+              }),
+              5000,
+            ).catch(() => undefined);
+          } else {
+            await withFirestoreTimeout(deleteDoc(nameRef), 5000).catch(() => undefined);
+            await withFirestoreTimeout(
+              setDoc(nameRef, {
+                ownerUid: uid,
+                slotId,
+                displayName: nameCheck.cleanName,
+                normalizedName,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              }),
+              5000,
+            ).catch(() => undefined);
+          }
+        } else {
+          await withFirestoreTimeout(
+            setDoc(nameRef, {
+              ownerUid: uid,
+              slotId,
+              displayName: nameCheck.cleanName,
+              normalizedName,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            5000,
+          ).catch(() => undefined);
         }
-        await withFirestoreTimeout(
-          setDoc(nameRef, {
-            ownerUid: uid,
-            slotId,
-            displayName: nameCheck.cleanName,
-            normalizedName,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }),
-          5000,
-        ).catch(() => undefined);
       } catch (nameErr) {
         if (nameErr instanceof Error && nameErr.message.includes('ถูกใช้งานแล้ว')) {
           throw nameErr;
