@@ -8974,9 +8974,10 @@ export class FantasyGameEngine {
         );
       }
 
-      if (!this.wsConnected) {
+      if (!this.wsConnected || this.netMonstersMap.size === 0) {
         this.spawnLocalVisualDrops(m, goldGain, pieceDrop, stoneDrops);
-      } else {
+      }
+      if (this.wsConnected) {
         this.sendInventorySyncToServer();
       }
 

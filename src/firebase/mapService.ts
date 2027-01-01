@@ -2938,48 +2938,11 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
     }
   } catch (err) {
     const errDetail = err instanceof Error ? err.message : String(err ?? 'Unknown Save API error');
-    const isQuotaErr = err instanceof SaveApiRequestError && err.reason === 'quota';
-    const isTransientOutage =
-      err instanceof SaveApiRequestError
-        ? err.status >= 500 || err.status === 0 || err.reason === 'offline'
-        : true;
-    const localSlots = readLocalCharacterSlots(uid, allowGm);
-    // Recover any characters queued locally while waiting for Save API sync
-    for (const entry of readPendingSyncQueue()) {
-      if (entry.uid !== uid || !(CHARACTER_SLOT_IDS as readonly string[]).includes(entry.slotId)) {
-        continue;
-      }
-      const existing = localSlots[entry.slotId];
-      const existingUpdated = existing ? extractSaveEpochMs(existing.updatedAt) : 0;
-      if (!existing || entry.updatedAt >= existingUpdated) {
-        localSlots[entry.slotId] = entry.save;
-      }
-    }
-    // Still try reading authoritative PromptPay Cash from Firestore even when Save API is down
-    const cashSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 4000).catch(() => null);
-    const remoteCash =
-      cashSnap && cashSnap.exists() && typeof cashSnap.data()?.cash === 'number'
-        ? clampInt(cashSnap.data()?.cash, 0, 0, 100_000_000)
-        : null;
-    if (remoteCash !== null) {
-      lastSyncedAccountCash.set(uid, remoteCash);
-      writeLocalAccountCash(uid, remoteCash);
-      for (const id of CHARACTER_SLOT_IDS) {
-        if (localSlots[id]) {
-          localSlots[id] = { ...localSlots[id]!, cash: remoteCash };
-        }
-      }
-    }
-    if (isTransientOutage) {
-      console.warn('[SaveAPI] Load 502/timeout — using local cache/queue without blocking entry:', errDetail);
-    }
-    return {
-      slots: localSlots,
-      activeSlotId: CHARACTER_SLOT_IDS.find((id) => Boolean(localSlots[id])) ?? null,
-      fromServer: false,
-      quotaExceeded: isQuotaErr,
-      errorMessage: isTransientOutage ? undefined : errDetail,
-    };
+    console.warn(
+      `[SaveAPI] Load failed — falling back to Firebase Firestore (users/${uid}/characters):`,
+      errDetail,
+    );
+    // Fall through to the Firebase Firestore / RTDB loader below.
   }
 
   try {
@@ -4705,6 +4668,7 @@ export async function saveCharacterSlotSmart(
     }
 
     try {
+      let fellBackFromSaveApi = false;
       const useSaveApi = await isSaveApiAvailable();
       if (useSaveApi) {
         const allowGm = isSuperGmEmail(activeUser.email);
@@ -4752,51 +4716,62 @@ export async function saveCharacterSlotSmart(
           nowMs,
         );
 
+        let saveApiSucceeded = false;
         try {
           await saveToSaveApi(uid, accountBlob, nowMs);
+          saveApiSucceeded = true;
         } catch (saveApiErr) {
-          if (saveApiErr instanceof SaveApiRequestError) {
-            return enqueueFallback(saveApiErr, saveApiErr.reason);
+          const detail = saveApiErr instanceof Error ? saveApiErr.message : String(saveApiErr ?? 'Save API error');
+          console.warn(
+            `[saveCharacterSlotSmart] Save API failed — falling back to Firebase Firestore (users/${uid}/characters/${slotId}):`,
+            detail,
+          );
+          fellBackFromSaveApi = true;
+        }
+
+        if (saveApiSucceeded) {
+          const syncedSnapshot: Record<string, unknown> = {
+            userId: uid,
+            slotId,
+            characterClass,
+            ...mutable,
+            saveRevision: resolvedRevision,
+            updatedAt: nowMs,
+          };
+          lastSyncedServerData.set(slotKey, syncedSnapshot);
+          removePendingSyncEntry(uid, slotId);
+
+          const syncedSave: PlayerSaveData = {
+            ...normalizedSave,
+            saveRevision: resolvedRevision,
+            updatedAt: nowMs,
+          };
+          writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs);
+
+          // Keep PromptPay / Account-wide Cash synchronized on Firestore only when Cash actually changed
+          const syncedCash = clampInt(syncedSave.cash, 0, 0, 100_000_000);
+          if (!options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash) {
+            await saveAccountCash(activeUser, syncedCash)
+              .then(() => {
+                lastSyncedAccountCash.set(uid, syncedCash);
+              })
+              .catch((cashErr) => {
+                console.warn('[saveCharacterSlotSmart] Account cash sync notice:', cashErr);
+              });
           }
-          return enqueueFallback(saveApiErr, 'offline');
+          void syncCharacterToLeaderboard(activeUser, syncedSave);
+          return {
+            revision: resolvedRevision,
+            syncedToCloud: true,
+            skippedUnchanged: false,
+            fallbackReason: null,
+          };
         }
 
-        const syncedSnapshot: Record<string, unknown> = {
-          userId: uid,
-          slotId,
-          characterClass,
-          ...mutable,
-          saveRevision: resolvedRevision,
-          updatedAt: nowMs,
-        };
-        lastSyncedServerData.set(slotKey, syncedSnapshot);
-        removePendingSyncEntry(uid, slotId);
-
-        const syncedSave: PlayerSaveData = {
-          ...normalizedSave,
-          saveRevision: resolvedRevision,
-          updatedAt: nowMs,
-        };
-        writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs);
-
-        // Keep PromptPay / Account-wide Cash synchronized on Firestore only when Cash actually changed
-        const syncedCash = clampInt(syncedSave.cash, 0, 0, 100_000_000);
-        if (!options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash) {
-          await saveAccountCash(activeUser, syncedCash)
-            .then(() => {
-              lastSyncedAccountCash.set(uid, syncedCash);
-            })
-            .catch((cashErr) => {
-              console.warn('[saveCharacterSlotSmart] Account cash sync notice:', cashErr);
-            });
+        // Continue to Firestore fallback below when fellBackFromSaveApi === true.
+        if (!fellBackFromSaveApi) {
+          return enqueueFallback(new Error('Save API unavailable'), 'offline');
         }
-        void syncCharacterToLeaderboard(activeUser, syncedSave);
-        return {
-          revision: resolvedRevision,
-          syncedToCloud: true,
-          skippedUnchanged: false,
-          fallbackReason: null,
-        };
       }
 
       if (USE_REALTIME_DATABASE && rtdb) {
@@ -4832,7 +4807,7 @@ export async function saveCharacterSlotSmart(
       // Build minimal delta patch against last synced Firestore snapshot so unchanged fields (gearItems, etc.) aren't re-sent
       let payloadForAttempt: Record<string, unknown> = guardedUpdatePayload;
       const prevServer = lastSyncedServerData.get(slotKey);
-      if (prevServer) {
+      if (prevServer && !fellBackFromSaveApi) {
         const cleanupPatch = buildLegacyCleanupFields(prevServer);
         const deltaPatch: Record<string, unknown> = {
           ...cleanupPatch,
@@ -4876,6 +4851,19 @@ export async function saveCharacterSlotSmart(
               ? String((updateErr as { code: unknown }).code).toLowerCase()
               : '';
           if (code.includes('not-found')) {
+            if (useSaveApi) {
+              // When falling back from the Save Worker, the Firestore mirror doc may not exist yet — create it instead of deleting local data.
+              finalOp = OperationType.CREATE;
+              await withFirestoreTimeout(
+                setDoc(slotRef, {
+                  ...guardedUpdatePayload,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                }),
+                timeoutMs,
+              );
+              return;
+            }
             removeLocalCharacterSlot(uid, slotId);
             throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
           }

@@ -466,7 +466,7 @@ export class WorldDropManager {
       baseY: preset.baseY,
       bobAmp: preset.bobAmp,
       phase: Math.random() * Math.PI * 2,
-      lastPickupAttemptMs: 0,
+      lastPickupAttemptMs: drop.id.startsWith('local_') ? performance.now() : 0,
     });
   }
 
