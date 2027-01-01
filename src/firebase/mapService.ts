@@ -3433,19 +3433,11 @@ export async function loadSingleCharacterSlot(
       return strictSlotSave;
     }
   } catch (saveApiErr) {
-    console.warn(`loadSingleCharacterSlot(${slotId}) Save API fallback (using local cache/queue):`, saveApiErr);
-    const localSlots = readLocalCharacterSlots(uid, allowGm);
-    const pendingEntry = readPendingSyncQueue().find(
-      (e) => e.uid === uid && e.slotId === slotId,
+    console.warn(
+      `[SaveAPI] loadSingleCharacterSlot(${slotId}) failed — falling back to Firebase Firestore:`,
+      saveApiErr,
     );
-    if (pendingEntry) {
-      const existing = localSlots[slotId];
-      const existingUpdated = existing ? extractSaveEpochMs(existing.updatedAt) : 0;
-      if (!existing || pendingEntry.updatedAt >= existingUpdated) {
-        return pendingEntry.save;
-      }
-    }
-    return localSlots[slotId] ?? null;
+    // Fall through to Firebase Firestore / RTDB loader below.
   }
 
   try {
@@ -3713,27 +3705,8 @@ export async function createCharacterSlot(
       { slotId, save: createdSave, mutableFields: mutable, activeSlotId: slotId },
       createdAtMs,
     );
-    let syncedOnCreate = true;
     try {
       await saveToSaveApi(uid, blob, createdAtMs);
-    } catch (err) {
-      const isQueueable =
-        err instanceof SaveApiRequestError
-          ? err.status >= 500 || err.status === 0 || err.reason === 'offline' || err.reason === 'quota'
-          : true;
-      if (!isQueueable) {
-        const msg = err instanceof Error ? err.message : 'ไม่สามารถสร้างตัวละครบน Save API ได้';
-        throw new Error(msg);
-      }
-      syncedOnCreate = false;
-      const errDetail = err instanceof Error ? err.message : 'Save API 502/timeout';
-      const reason: CloudFallbackReason =
-        err instanceof SaveApiRequestError && err.reason === 'quota' ? 'quota' : 'offline';
-      console.warn('[SaveAPI] Create queued locally due to 502/timeout (entry not blocked):', errDetail);
-      enqueuePendingSync(uid, slotId, createdSave, createdAtMs, reason, errDetail, false);
-    }
-
-    if (syncedOnCreate) {
       lastSyncedServerData.set(`${uid}:${slotId}`, {
         userId: uid,
         slotId,
@@ -3741,12 +3714,19 @@ export async function createCharacterSlot(
         ...mutable,
         updatedAt: createdAtMs,
       });
+      lastSyncedAccountCash.set(uid, accountCash);
+      clearPendingRegistrationName(activeUser.email);
+      writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
+      void syncCharacterToLeaderboard(activeUser, createdSave);
+      return createdSave;
+    } catch (err) {
+      const errDetail = err instanceof Error ? err.message : String(err ?? 'Save API error');
+      console.warn(
+        `[SaveAPI] createCharacterSlot(${slotId}) failed — falling back to Firebase Firestore:`,
+        errDetail,
+      );
+      // Fall through to Firebase Firestore / RTDB creation below.
     }
-    lastSyncedAccountCash.set(uid, accountCash);
-    clearPendingRegistrationName(activeUser.email);
-    writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
-    void syncCharacterToLeaderboard(activeUser, createdSave);
-    return createdSave;
   }
 
   try {
@@ -4882,69 +4862,83 @@ export async function saveCharacterSlotSmart(
           await activeUser.getIdToken(true).catch(() => undefined);
           let healedPayload: Record<string, unknown> | null = null;
           let serverDataSnapshot: Record<string, unknown> | null = null;
+          let createdMirrorDocInCatch = false;
           try {
             finalOp = OperationType.GET;
             const serverSnap = await withFirestoreTimeout(getDocFromServer(slotRef), 10000);
             if (!serverSnap.exists()) {
-              removeLocalCharacterSlot(uid, slotId, false);
-              throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
-            }
-            const serverData = serverSnap.data() as Record<string, unknown>;
-            serverDataSnapshot = serverData;
-            lastSyncedServerData.set(slotKey, serverData);
-            const cleanupPatch = buildLegacyCleanupFields(serverData);
-            const hasValidServerClass =
-              serverData.characterClass === 'knight' ||
-              serverData.characterClass === 'elf' ||
-              serverData.characterClass === 'mage' ||
-              serverData.characterClass === 'assassin';
-            const serverClass = hasValidServerClass ? (serverData.characterClass as CharacterClass) : characterClass;
-            const serverLocked = serverData.characterNameLocked === true;
-            const serverHasValidDisplayName =
-              typeof serverData.displayName === 'string' &&
-              serverData.displayName.length >= 1 &&
-              serverData.displayName.length <= 48;
-            const serverDisplayName =
-              serverLocked && serverHasValidDisplayName
-                ? serverData.displayName
-                : guardedUpdatePayload.displayName;
-            const serverRev =
-              typeof serverData.saveRevision === 'number' && Number.isFinite(serverData.saveRevision)
-                ? Math.min(1_000_000_000, Math.max(0, Math.floor(serverData.saveRevision)))
-                : 0;
-            const nextRev =
-              serverRev >= resolvedRevision
-                ? Math.min(1_000_000_000, serverRev + 1)
-                : resolvedRevision;
-            resolvedRevision = nextRev;
-            const nextPatch: Record<string, unknown> = {
-              ...guardedUpdatePayload,
-              ...cleanupPatch,
-              saveRevision: nextRev,
-            };
-            if (serverData.userId === uid) delete nextPatch.userId;
-            if (serverData.slotId === slotId) delete nextPatch.slotId;
-            if (hasValidServerClass) delete nextPatch.characterClass;
-            else nextPatch.characterClass = serverClass;
-            if (serverLocked && serverHasValidDisplayName) {
-              delete nextPatch.displayName;
-              delete nextPatch.characterNameLocked;
-            } else {
-              nextPatch.displayName = serverDisplayName;
-              if (serverLocked) nextPatch.characterNameLocked = true;
-            }
-            const deltaPatch: Record<string, unknown> = {
-              ...cleanupPatch,
-              saveRevision: nextRev,
-              updatedAt: serverTimestamp(),
-            };
-            for (const [k, v] of Object.entries(nextPatch)) {
-              if (k === 'updatedAt' || k === 'saveRevision' || k in cleanupPatch) continue;
-              if (!(k in serverData) || stableJson(serverData[k]) !== stableJson(v)) {
-                deltaPatch[k] = v;
+              if (useSaveApi) {
+                finalOp = OperationType.CREATE;
+                const mirrorCreatePayload = {
+                  ...guardedUpdatePayload,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                };
+                await withFirestoreTimeout(setDoc(slotRef, mirrorCreatePayload), 14000);
+                finalWrittenPayload = guardedUpdatePayload;
+                createdMirrorDocInCatch = true;
+              } else {
+                removeLocalCharacterSlot(uid, slotId, false);
+                throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
               }
+            } else {
+              const serverData = serverSnap.data() as Record<string, unknown>;
+              serverDataSnapshot = serverData;
+              lastSyncedServerData.set(slotKey, serverData);
+              const cleanupPatch = buildLegacyCleanupFields(serverData);
+              const hasValidServerClass =
+                serverData.characterClass === 'knight' ||
+                serverData.characterClass === 'elf' ||
+                serverData.characterClass === 'mage' ||
+                serverData.characterClass === 'assassin';
+              const serverClass = hasValidServerClass ? (serverData.characterClass as CharacterClass) : characterClass;
+              const serverLocked = serverData.characterNameLocked === true;
+              const serverHasValidDisplayName =
+                typeof serverData.displayName === 'string' &&
+                serverData.displayName.length >= 1 &&
+                serverData.displayName.length <= 48;
+              const serverDisplayName =
+                serverLocked && serverHasValidDisplayName
+                  ? serverData.displayName
+                  : guardedUpdatePayload.displayName;
+              const serverRev =
+                typeof serverData.saveRevision === 'number' && Number.isFinite(serverData.saveRevision)
+                  ? Math.min(1_000_000_000, Math.max(0, Math.floor(serverData.saveRevision)))
+                  : 0;
+              const nextRev =
+                serverRev >= resolvedRevision
+                  ? Math.min(1_000_000_000, serverRev + 1)
+                  : resolvedRevision;
+              resolvedRevision = nextRev;
+              const nextPatch: Record<string, unknown> = {
+                ...guardedUpdatePayload,
+                ...cleanupPatch,
+                saveRevision: nextRev,
+              };
+              if (serverData.userId === uid) delete nextPatch.userId;
+              if (serverData.slotId === slotId) delete nextPatch.slotId;
+              if (hasValidServerClass) delete nextPatch.characterClass;
+              else nextPatch.characterClass = serverClass;
+              if (serverLocked && serverHasValidDisplayName) {
+                delete nextPatch.displayName;
+                delete nextPatch.characterNameLocked;
+              } else {
+                nextPatch.displayName = serverDisplayName;
+                if (serverLocked) nextPatch.characterNameLocked = true;
+              }
+              const deltaPatch: Record<string, unknown> = {
+                ...cleanupPatch,
+                saveRevision: nextRev,
+                updatedAt: serverTimestamp(),
+              };
+              for (const [k, v] of Object.entries(nextPatch)) {
+                if (k === 'updatedAt' || k === 'saveRevision' || k in cleanupPatch) continue;
+                if (!(k in serverData) || stableJson(serverData[k]) !== stableJson(v)) {
+                  deltaPatch[k] = v;
+                }
+              }
+              healedPayload = deltaPatch;
             }
-            healedPayload = deltaPatch;
           } catch (probeErr) {
             if (probeErr instanceof Error && probeErr.message.includes('ไม่พบข้อมูลตัวละครในสล็อตนี้')) {
               throw probeErr;
@@ -4954,23 +4948,25 @@ export async function saveCharacterSlotSmart(
             }
             healedPayload = payloadForAttempt;
           }
-          try {
-            finalWrittenPayload = healedPayload;
-            await writeSlot(healedPayload, 14000);
-          } catch (retryErr) {
-            if (isFirestoreQuotaError(retryErr)) {
-              return enqueueFallback(retryErr, 'quota');
+          if (!createdMirrorDocInCatch && healedPayload) {
+            try {
+              finalWrittenPayload = healedPayload;
+              await writeSlot(healedPayload, 14000);
+            } catch (retryErr) {
+              if (isFirestoreQuotaError(retryErr)) {
+                return enqueueFallback(retryErr, 'quota');
+              }
+              if (isTransientFirestoreError(retryErr)) {
+                return enqueueFallback(retryErr, 'offline');
+              }
+              if (isFirebasePermissionError(retryErr) && serverDataSnapshot) {
+                console.error('[saveCharacterSlot] Retry permission-denied; preserving existing server document (no delete):', {
+                  slotId,
+                  deltaKeys: Object.keys(healedPayload).filter((k) => k !== 'updatedAt'),
+                });
+              }
+              throw retryErr;
             }
-            if (isTransientFirestoreError(retryErr)) {
-              return enqueueFallback(retryErr, 'offline');
-            }
-            if (isFirebasePermissionError(retryErr) && serverDataSnapshot) {
-              console.error('[saveCharacterSlot] Retry permission-denied; preserving existing server document (no delete):', {
-                slotId,
-                deltaKeys: Object.keys(healedPayload).filter((k) => k !== 'updatedAt'),
-              });
-            }
-            throw retryErr;
           }
         } else if (isTransientFirestoreError(firstErr)) {
           await new Promise<void>((resolve) => {
@@ -5303,8 +5299,12 @@ export async function deleteCharacterSlot(user: User, slotId: CharacterSlotId): 
       void removeLeaderboardSlot(user, slotId);
       return;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'ไม่สามารถลบตัวละครบน Save API ได้';
-      throw new Error(msg);
+      const msg = err instanceof Error ? err.message : String(err ?? 'Save API delete error');
+      console.warn(
+        `[SaveAPI] deleteCharacterSlot(${slotId}) failed — falling back to Firebase Firestore:`,
+        msg,
+      );
+      // Fall through to Firebase Firestore / RTDB delete below.
     }
   }
 

@@ -43,9 +43,51 @@ export interface SaveApiSaveResponse {
 
 const cachedAccountBlobs = new Map<string, RemoteAccountSaveBlob>();
 let preferSaveProxyFallback = false;
+let sameOriginProxyAvailable: boolean | null = null;
+let sameOriginProxyProbeInFlight: Promise<boolean> | null = null;
 
 function canUseSameOriginProxy(): boolean {
-  return typeof window !== 'undefined' && Boolean(SAVE_API_PROXY_BASE);
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(SAVE_API_PROXY_BASE) &&
+    sameOriginProxyAvailable !== false
+  );
+}
+
+async function ensureSameOriginProxyAvailable(): Promise<boolean> {
+  if (!canUseSameOriginProxy()) return false;
+  if (sameOriginProxyAvailable === true) return true;
+  if (sameOriginProxyProbeInFlight) return sameOriginProxyProbeInFlight;
+
+  sameOriginProxyProbeInFlight = (async () => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? globalThis.setTimeout(() => controller.abort(), 3000) : null;
+    try {
+      const res = await fetch(`${SAVE_API_PROXY_BASE}/config`, {
+        method: 'GET',
+        mode: 'same-origin',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!res.ok) {
+        sameOriginProxyAvailable = false;
+        return false;
+      }
+      const data = (await res.json().catch(() => null)) as { configured?: unknown } | null;
+      const available = Boolean(data && typeof data.configured === 'boolean' && data.configured);
+      sameOriginProxyAvailable = available;
+      return available;
+    } catch {
+      sameOriginProxyAvailable = false;
+      return false;
+    } finally {
+      if (timer !== null) globalThis.clearTimeout(timer);
+      sameOriginProxyProbeInFlight = null;
+    }
+  })();
+
+  return sameOriginProxyProbeInFlight;
 }
 
 function isValidSlotId(val: unknown): val is CharacterSlotId {
@@ -250,12 +292,21 @@ async function performSaveApiLoadRequest(
     });
 
     if (res.status === 404) {
+      if (isProxy) {
+        sameOriginProxyAvailable = false;
+        preferSaveProxyFallback = false;
+        throw new SaveApiRequestError('HTTP 404: Save proxy route not found on this host', 'error', 404);
+      }
       console.info('[SaveAPI] Loaded ok (HTTP 404 - new player, no save yet)', { uid });
       return { configured: true, found: false, blob: null, updatedAt: 0 };
     }
 
     const text = await res.text();
     if (!res.ok) {
+      if (isProxy && res.status === 404) {
+        sameOriginProxyAvailable = false;
+        preferSaveProxyFallback = false;
+      }
       const detail = extractErrorDetail(res.status, res.statusText, text, 'Save API load failed');
       throw new SaveApiRequestError(detail, classifyHttpStatus(res.status, text), res.status);
     }
@@ -322,11 +373,15 @@ export async function loadFromSaveApi(uid: string): Promise<SaveApiLoadResponse>
 
   console.info('[SaveAPI] Loading from', tryProxyFirst ? proxyUrl : directUrl);
 
-  if (tryProxyFirst) {
+  if (tryProxyFirst && (await ensureSameOriginProxyAvailable())) {
     try {
       return await performSaveApiLoadRequest(uid, proxyUrl, true, cfg.apiKey);
     } catch (proxyErr) {
-      if (proxyErr instanceof SaveApiRequestError && proxyErr.status < 500 && proxyErr.status !== 404) {
+      if (
+        proxyErr instanceof SaveApiRequestError &&
+        proxyErr.status < 500 &&
+        proxyErr.status !== 404
+      ) {
         throw proxyErr;
       }
       preferSaveProxyFallback = false;
@@ -340,7 +395,7 @@ export async function loadFromSaveApi(uid: string): Promise<SaveApiLoadResponse>
       if (
         !cfg.apiKey &&
         (directErr.status === 401 || directErr.status === 403) &&
-        canUseSameOriginProxy()
+        (await ensureSameOriginProxyAvailable())
       ) {
         try {
           const res = await performSaveApiLoadRequest(uid, proxyUrl, true, cfg.apiKey);
@@ -357,7 +412,7 @@ export async function loadFromSaveApi(uid: string): Promise<SaveApiLoadResponse>
     }
 
     // Network/CORS failure on direct Worker request -> retry transparently via same-origin server proxy
-    if (canUseSameOriginProxy()) {
+    if (await ensureSameOriginProxyAvailable()) {
       try {
         const res = await performSaveApiLoadRequest(uid, proxyUrl, true, cfg.apiKey);
         preferSaveProxyFallback = true;
@@ -414,6 +469,10 @@ async function performSaveApiPostRequest(
 
     const text = await res.text();
     if (!res.ok) {
+      if (isProxy && res.status === 404) {
+        sameOriginProxyAvailable = false;
+        preferSaveProxyFallback = false;
+      }
       const detail = extractErrorDetail(res.status, res.statusText, text, 'Save API save failed');
       throw new SaveApiRequestError(detail, classifyHttpStatus(res.status, text), res.status);
     }
@@ -455,11 +514,16 @@ export async function saveToSaveApi(
 
   console.info('[SaveAPI] Saving to', tryProxyFirst ? proxyUrl : directUrl, { uid, updatedAt });
 
-  if (tryProxyFirst) {
+  if (tryProxyFirst && (await ensureSameOriginProxyAvailable())) {
     try {
       return await performSaveApiPostRequest(uid, proxyUrl, true, cfg.apiKey, data, updatedAt);
     } catch (proxyErr) {
-      if (proxyErr instanceof SaveApiRequestError && proxyErr.status >= 400 && proxyErr.status < 500) {
+      if (
+        proxyErr instanceof SaveApiRequestError &&
+        proxyErr.status >= 400 &&
+        proxyErr.status < 500 &&
+        proxyErr.status !== 404
+      ) {
         throw proxyErr;
       }
       preferSaveProxyFallback = false;
@@ -473,7 +537,7 @@ export async function saveToSaveApi(
       if (
         !cfg.apiKey &&
         (directErr.status === 401 || directErr.status === 403) &&
-        canUseSameOriginProxy()
+        (await ensureSameOriginProxyAvailable())
       ) {
         try {
           const res = await performSaveApiPostRequest(uid, proxyUrl, true, cfg.apiKey, data, updatedAt);
@@ -490,7 +554,7 @@ export async function saveToSaveApi(
     }
 
     // Network/CORS failure on direct Worker request -> retry transparently via same-origin server proxy
-    if (canUseSameOriginProxy()) {
+    if (await ensureSameOriginProxyAvailable()) {
       try {
         const res = await performSaveApiPostRequest(uid, proxyUrl, true, cfg.apiKey, data, updatedAt);
         preferSaveProxyFallback = true;
