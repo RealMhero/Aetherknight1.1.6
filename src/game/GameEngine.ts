@@ -2681,6 +2681,11 @@ export class FantasyGameEngine {
     this.snapCameraToCharacter();
 
     this.mpClient.sendSwitchMap(nextMapData.mapId, spX, spawnY, spZ, spYaw);
+    const authUid = this.activeUserId || this.selfNetId;
+    const authName = 'Knight';
+    if (authUid && nextMapData.mapId) {
+      this.mpClient.send({ type: 'auth', uid: authUid, roomId: nextMapData.mapId, characterName: authName });
+    }
 
     this.portalCooldown = 2.2;
     this.portalDwellTimer = 0;

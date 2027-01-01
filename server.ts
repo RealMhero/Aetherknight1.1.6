@@ -4117,6 +4117,59 @@ async function startServer(): Promise<void> {
 
   console.log(`[SQLite] Initialized clean database at ${SQLITE_DB_PATH}`);
 
+  // GET /api/account — Load account cash and bonusCash
+  app.get('/api/account', requireFirebaseAuth, (req, res) => {
+    applyNoStoreHeaders(res);
+    const authUser = (req as AuthedRequest).authUser!;
+    const nowMs = Date.now();
+    try {
+      const userRow = ensureDbUser(authUser, nowMs);
+      res.json({
+        ok: true,
+        user: {
+          uid: userRow.uid,
+          email: userRow.email,
+          displayName: userRow.display_name,
+          activeSlotId: userRow.active_slot_id,
+          cash: userRow.cash,
+          bonusCash: 0,
+        },
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      console.error('[SQLite] GET /api/account error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถอ่านข้อมูลบัญชีได้' });
+    }
+  });
+
+  // POST /api/account/cash-delta — Apply delta to account cash / bonusCash
+  app.post('/api/account/cash-delta', requireFirebaseAuth, (req, res) => {
+    applyNoStoreHeaders(res);
+    const authUser = (req as AuthedRequest).authUser!;
+    const nowMs = Date.now();
+    const rawDelta = Number(req.body?.delta ?? 0);
+    const delta = Number.isFinite(rawDelta) ? Math.round(rawDelta) : 0;
+    try {
+      const updatedCash = runSqliteTx(() => {
+        const userRow = ensureDbUser(authUser, nowMs);
+        const nextCash = Math.max(0, userRow.cash + delta);
+        stmtUpdateUserCash.run(nextCash, nowMs, authUser.uid);
+        return nextCash;
+      });
+      res.json({
+        ok: true,
+        cash: updatedCash,
+        bonusCash: 0,
+        delta,
+        bonusDelta: 0,
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      console.error('[SQLite] POST /api/account/cash-delta error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถปรับยอดเงินแคชได้' });
+    }
+  });
+
   // GET /api/characters — Load all slots (1-4) and account metadata for signed-in user
   app.get('/api/characters', requireFirebaseAuth, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -4569,6 +4622,91 @@ async function startServer(): Promise<void> {
       }
       console.error('[SQLite] PUT /api/characters/:slotId error:', err);
       res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถบันทึกข้อมูลตัวละครบนฐานข้อมูล XVer ได้' });
+    }
+  });
+
+  // PATCH /api/characters/:slotId — Partial patch update for character progress
+  app.patch('/api/characters/:slotId', requireFirebaseAuth, (req, res) => {
+    const authUser = (req as AuthedRequest).authUser!;
+    const slotId = req.params.slotId;
+    if (!VALID_SLOT_IDS.has(slotId)) {
+      res.status(400).json({ ok: false, code: 'invalid_slot', error: 'สล็อตตัวละครไม่ถูกต้อง (รองรับ slot_1 ถึง slot_4)' });
+      return;
+    }
+    const rawPatch = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const nowMs = Date.now();
+    try {
+      const updated = runSqliteTx(() => {
+        const userRow = ensureDbUser(authUser, nowMs);
+        const existing = stmtGetCharacter.get(authUser.uid, slotId) as unknown as DbCharacterRow | undefined;
+        if (!existing) {
+          throw new HttpApiError(404, 'character_not_found', 'ไม่พบตัวละครในสล็อตนี้');
+        }
+
+        let prevObj: Record<string, unknown> = {};
+        try {
+          const parsedPrev = JSON.parse(existing.data_json);
+          if (parsedPrev && typeof parsedPrev === 'object' && !Array.isArray(parsedPrev)) {
+            prevObj = parsedPrev as Record<string, unknown>;
+          }
+        } catch {
+          prevObj = {};
+        }
+
+        const nextLevel = clampDbInt(rawPatch.level ?? existing.level, existing.level, 1, 100);
+        const incomingPayload =
+          rawPatch.payload && typeof rawPatch.payload === 'object' && !Array.isArray(rawPatch.payload)
+            ? (rawPatch.payload as Record<string, unknown>)
+            : rawPatch;
+
+        const rawRev = clampDbInt(incomingPayload.saveRevision ?? existing.save_revision, existing.save_revision, 0, 1_000_000_000);
+        const nextRevision = Math.max(existing.save_revision, rawRev);
+
+        const mergedObj: Record<string, unknown> = {
+          ...prevObj,
+          ...incomingPayload,
+          level: nextLevel,
+          saveRevision: nextRevision,
+          userId: authUser.uid,
+          slotId,
+          characterClass: existing.character_class,
+          displayName: existing.display_name,
+          updatedAt: nowMs,
+        };
+        const dataJson = JSON.stringify(mergedObj);
+        if (Buffer.byteLength(dataJson, 'utf8') > 1_000_000) {
+          throw new HttpApiError(413, 'payload_too_large', 'ขนาดข้อมูลตัวละครใหญ่เกินกำหนด');
+        }
+
+        stmtUpdateCharacter.run(
+          existing.display_name,
+          existing.character_name_locked,
+          nextLevel,
+          nextRevision,
+          dataJson,
+          nowMs,
+          authUser.uid,
+          slotId,
+        );
+
+        return { character: mergedObj, cash: userRow.cash, revision: nextRevision };
+      });
+
+      res.json({
+        ok: true,
+        slotId,
+        character: updated.character,
+        cash: updated.cash,
+        revision: updated.revision,
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      if (err instanceof HttpApiError) {
+        res.status(err.status).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      console.error('[SQLite] PATCH /api/characters/:slotId error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถอัปเดตความก้าวหน้าตัวละครได้' });
     }
   });
 

@@ -490,6 +490,12 @@ export class MultiplayerClient {
       this.startHeartbeat();
       if (this.lastJoinPayload) {
         this.send({ type: 'join_world', player: this.lastJoinPayload });
+        const uid = this.lastJoinPayload.accountUid ?? this.selfId;
+        const roomId = this.lastJoinPayload.mapId;
+        const characterName = this.lastJoinPayload.name;
+        if (uid && roomId) {
+          this.send({ type: 'auth', uid, roomId, characterName });
+        }
       }
       this.sendPingNow();
       this.emitConnectionState();
@@ -778,7 +784,7 @@ export class MultiplayerClient {
     };
   }
 
-  public send(msg: ClientToServerMessage): void {
+  public send(msg: ClientToServerMessage | { type: 'auth'; uid: string; roomId: string; characterName?: string }): void {
     if (msg.type === 'join_world' || msg.type === 'player_state') {
       this.lastJoinPayload = msg.player;
     }
