@@ -3237,15 +3237,22 @@ export class FantasyGameEngine {
     if (!this.wsConnected) return;
     const yaw = Number.isFinite(params.yaw) ? (params.yaw as number) : this.charYaw;
     const tp = params.targetPos ?? this.charPos;
-    const payload: CombatCastPayload = {
+    const casterUid = this.activeUserId || this.selfNetId || 'local';
+    const classId = this.characterClass || 'knight';
+    const msgPayload = {
+      type: 'skill_cast' as const,
+      roomId: this.mapData.mapId,
+      casterUid,
       skillId: params.skillId,
-      level: this.playerLevel,
-      targetPos: {
+      classId,
+      targetUid: (this.lockedTarget as any)?.mobId ?? (this.lockedTarget as any)?.id ?? null,
+      pos: {
         x: Math.round(tp.x * 100) / 100,
         y: Math.round(tp.y * 100) / 100,
         z: Math.round(tp.z * 100) / 100,
       },
       yaw: Math.round(yaw * 1000) / 1000,
+      level: this.playerLevel,
       seed: this.combatCastSeq++,
       castAt: Date.now(),
       action: params.action,
@@ -3254,7 +3261,7 @@ export class FantasyGameEngine {
       ...(params.isSlideCombo !== undefined ? { isSlideCombo: params.isSlideCombo } : {}),
       ...(params.toSeraphic !== undefined ? { toSeraphic: params.toSeraphic } : {}),
     };
-    this.mpClient.send({ type: 'combat:cast', ...payload });
+    this.mpClient.send(msgPayload as any);
   }
 
   private launchJumpNow(speedMultiplier = 1.0): void {
