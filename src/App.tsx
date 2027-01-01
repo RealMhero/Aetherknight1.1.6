@@ -85,8 +85,11 @@ import {
   fetchServerStatus,
   MAINTENANCE_NOTICE_MESSAGE,
   SERVER_STATUS_POLL_MS,
-  subscribeDashboardUpdates,
 } from './firebase/aetherknightDashboardApi';
+import {
+  subscribeConnectionState,
+  WS_DISCONNECT_OFFLINE_MS,
+} from './network/multiplayerClient';
 import {
   type CharacterSlotsMap,
   type CloudFallbackReason,
@@ -897,13 +900,34 @@ export function App() {
   useEffect(() => {
     let active = true;
     let pollInFlight = false;
+    let graceTimerId: number | null = null;
+
+    const clearGraceTimer = () => {
+      if (graceTimerId !== null) {
+        window.clearTimeout(graceTimerId);
+        graceTimerId = null;
+      }
+    };
+
+    const scheduleGraceRecheck = () => {
+      if (!active || graceTimerId !== null) return;
+      graceTimerId = window.setTimeout(() => {
+        graceTimerId = null;
+        runStatusPoll();
+      }, WS_DISCONNECT_OFFLINE_MS + 250);
+    };
 
     const runStatusPoll = () => {
-      if (pollInFlight) return;
+      if (!active || pollInFlight) return;
       pollInFlight = true;
       void fetchServerStatus()
         .then((res) => {
           if (!active) return;
+          if (res.ok || res.serverStatus === 'OFFLINE') {
+            clearGraceTimer();
+          } else {
+            scheduleGraceRecheck();
+          }
           applyLiveServerStatus(res.serverStatus);
         })
         .finally(() => {
@@ -913,10 +937,13 @@ export function App() {
 
     runStatusPoll();
     const pollId = window.setInterval(runStatusPoll, SERVER_STATUS_POLL_MS);
-    const unsubDashboard = subscribeDashboardUpdates((res) => {
+    const unsubWsConn = subscribeConnectionState((connected) => {
       if (!active) return;
-      if (res.data.overview.serverStatus) {
-        applyLiveServerStatus(res.data.overview.serverStatus);
+      if (connected) {
+        clearGraceTimer();
+        applyLiveServerStatus('ONLINE');
+      } else {
+        scheduleGraceRecheck();
       }
     });
     const onVisibility = () => {
@@ -932,8 +959,9 @@ export function App() {
 
     return () => {
       active = false;
+      clearGraceTimer();
       window.clearInterval(pollId);
-      unsubDashboard();
+      unsubWsConn();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
     };

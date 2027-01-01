@@ -427,8 +427,13 @@ export async function fetchLiveServerHealth(): Promise<{
       );
       return { serverReachable: wsConnected, onlinePlayers: wsConnected ? 1 : 0 };
     }
-    const json = (await healthResp.json()) as { ok?: boolean; onlinePlayers?: number };
-    const healthReachable = Boolean(json.ok ?? true);
+    const json = (await healthResp.json()) as {
+      ok?: boolean;
+      status?: string;
+      onlinePlayers?: number;
+    };
+    const healthReachable =
+      json.ok === true || String(json.status ?? '').trim().toLowerCase() === 'ok';
     const onlinePlayers =
       typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)
         ? Math.max(wsConnected ? 1 : 0, Math.round(json.onlinePlayers))
@@ -677,12 +682,7 @@ function buildResolvedServerStats(params: {
       rawDbAccounts === LEGACY_SEEDED_ACCOUNT_TOTAL ? distinctPlayerUids : rawDbAccounts;
     return {
       statId: 'global',
-      serverStatus:
-        params.rawStats.serverStatus === 'MAINTENANCE'
-          ? 'MAINTENANCE'
-          : params.serverReachable
-            ? 'ONLINE'
-            : 'MAINTENANCE',
+      serverStatus: params.serverReachable ? 'ONLINE' : 'MAINTENANCE',
       onlinePlayers: params.onlinePlayers,
       totalAccounts: Math.max(sanitizedDbAccounts, distinctPlayerUids),
       patchVersion: PATCH_VERSION,

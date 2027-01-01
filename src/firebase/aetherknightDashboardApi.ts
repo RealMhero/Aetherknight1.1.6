@@ -13,7 +13,11 @@
 import { SAVE_API_KEY, SAVE_API_URL } from '../config/saveApiConfig';
 import { isAdminEmail, type CharacterClass } from '../game/mapData';
 import { containsForbiddenGmName, isSuperGmEmail } from '../shared/moderation';
-import { isConnected as isMultiplayerConnected } from '../network/multiplayerClient';
+import {
+  getDisconnectedDurationMs,
+  isConnected as isMultiplayerConnected,
+  WS_DISCONNECT_OFFLINE_MS,
+} from '../network/multiplayerClient';
 
 /**
  * รายชื่อตัวละครที่ต้องการซ่อนออกจากหน้าเว็บและตารางอันดับทั้งหมด (ไม่สนตัวพิมพ์เล็ก-ใหญ่)
@@ -27,11 +31,11 @@ export const EXCLUDED_NAMES: readonly string[] = [
   'ออม',
 ];
 
-export const SERVER_STATUS_POLL_MS = 7_000; // 7 seconds (5-10s requirement)
+export const SERVER_STATUS_POLL_MS = 10_000; // 10 seconds
 export const LEADERBOARD_FETCH_TIMEOUT_MS = 8_000; // 8 seconds
 export const SHARED_DASHBOARD_VIEW_KEY = 'website_dashboard';
 export const MAINTENANCE_NOTICE_MESSAGE =
-  'เซิฟเวอร์ปิดปรับปรุง ติดตามข่าวสารผ่าน เพจ Facebook : Aetherknight ขอบคุณครับ';
+  'เซิร์ฟเวอร์ปิดปรับปรุง ติดตามข่าวสารผ่าน เพจ Facebook : Aetherknight ขอบคุณครับ';
 
 const LEGACY_CACHE_KEY_PREFIXES = [
   'aetherknight_leaderboard',
@@ -1127,10 +1131,13 @@ async function fetchJsonNoStore(url: string): Promise<{ ok: boolean; parsed?: Pa
   }
 }
 
+let healthFailedSince: number | null = null;
+let lastConfirmedVpsStatus: 'ONLINE' | 'OFFLINE' = 'ONLINE';
+
 async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayers: number } | null> {
   if (typeof window === 'undefined') return null;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? window.setTimeout(() => controller.abort(), 3_000) : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 3_500) : null;
   try {
     const res = await fetch(`https://ws.aetherknight.online/health?_ts=${Date.now()}`, {
       method: 'GET',
@@ -1143,95 +1150,79 @@ async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayer
       console.error(
         `[aetherknightDashboardApi] /health check failed: HTTP ${res.status} ${res.statusText}`.trim(),
       );
-      return null;
+      return { ok: false, onlinePlayers: 0 };
     }
-    const json = (await res.json()) as { ok?: unknown; onlinePlayers?: unknown };
+    const json = (await res.json()) as {
+      ok?: unknown;
+      status?: unknown;
+      onlinePlayers?: unknown;
+    };
+    const isHealthOk =
+      json.ok === true || String(json.status ?? '').trim().toLowerCase() === 'ok';
     const count = toFiniteNumber(json.onlinePlayers);
     return {
-      ok: json.ok === true,
+      ok: isHealthOk,
       onlinePlayers: count !== null ? Math.max(0, Math.round(count)) : 0,
     };
   } catch (err) {
     console.error('[aetherknightDashboardApi] /health fetch error:', err);
-    return null;
+    return { ok: false, onlinePlayers: 0 };
   } finally {
     if (timer !== null) window.clearTimeout(timer);
   }
 }
 
 /**
- * Fetches live server status and online player count (`cache: 'no-store'`),
- * prioritizing live WebSocket `isConnected` state from `multiplayerClient.ts`.
+ * Fetches live VPS server status strictly from `https://ws.aetherknight.online/health`
+ * and WebSocket `isConnected()` state from `multiplayerClient.ts`.
+ * Marks OFFLINE only when `/health` fails AND WebSocket has been continuously disconnected > 5s.
  */
 export async function fetchServerStatus(_force: boolean = false): Promise<ServerStatusResult> {
   const wsConnected = isMultiplayerConnected();
-  const baseUrl = getBaseEndpoint();
-  if (!baseUrl || typeof window === 'undefined') {
-    if (typeof window !== 'undefined') {
-      const localHealth = await fetchLocalGameHealthOnline();
-      if (wsConnected || localHealth?.ok) {
-        return {
-          ok: true,
-          onlinePlayers: Math.max(localHealth?.onlinePlayers ?? 0, wsConnected ? 1 : 0),
-          serverStatus: 'ONLINE',
-          uptimeSec: null,
-        };
-      }
-    } else if (wsConnected) {
-      return { ok: true, onlinePlayers: 1, serverStatus: 'ONLINE', uptimeSec: null };
-    }
-    return { ok: false, onlinePlayers: 0, serverStatus: 'OFFLINE', uptimeSec: null };
-  }
+  const localHealth = typeof window !== 'undefined' ? await fetchLocalGameHealthOnline() : null;
+  const healthOk = Boolean(localHealth?.ok);
+  const minLiveOnline = Math.max(localHealth?.onlinePlayers ?? 0, wsConnected ? 1 : 0);
 
-  const ts = Date.now();
-  const query = `?force=1&_ts=${ts}&_t=${ts}`;
-  const [res, localHealth] = await Promise.all([
-    fetchJsonNoStore(`${baseUrl}/leaderboard/summary${query}`),
-    fetchLocalGameHealthOnline(),
-  ]);
-
-  const localOnline = localHealth?.ok ? localHealth.onlinePlayers : 0;
-  const minLiveOnline = Math.max(localOnline, wsConnected ? 1 : 0);
-
-  if (res.ok && res.parsed && res.parsed.serverStatus === 'ONLINE') {
-    const mergedOnline = Math.max(res.parsed.onlinePlayers ?? 0, minLiveOnline);
-    return {
-      ok: true,
-      onlinePlayers: mergedOnline,
-      serverStatus: 'ONLINE',
-      uptimeSec: res.parsed.uptimeSec,
-    };
-  }
-
-  const statusRes = await fetchJsonNoStore(`${baseUrl}/summary${query}`);
-  if (statusRes.ok && statusRes.parsed && statusRes.parsed.serverStatus === 'ONLINE') {
-    const mergedOnline = Math.max(
-      statusRes.parsed.onlinePlayers ?? res.parsed?.onlinePlayers ?? 0,
-      minLiveOnline,
-    );
-    return {
-      ok: true,
-      onlinePlayers: mergedOnline,
-      serverStatus: 'ONLINE',
-      uptimeSec: statusRes.parsed.uptimeSec ?? res.parsed?.uptimeSec ?? null,
-    };
-  }
-
-  if (wsConnected || localHealth?.ok) {
+  if (healthOk || wsConnected) {
+    healthFailedSince = null;
+    lastConfirmedVpsStatus = 'ONLINE';
     return {
       ok: true,
       onlinePlayers: minLiveOnline,
       serverStatus: 'ONLINE',
-      uptimeSec: statusRes.parsed?.uptimeSec ?? res.parsed?.uptimeSec ?? null,
+      uptimeSec: null,
     };
   }
 
-  return { ok: false, onlinePlayers: 0, serverStatus: 'OFFLINE', uptimeSec: null };
+  if (healthFailedSince === null) {
+    healthFailedSince = Date.now();
+  }
+  const failElapsedMs = Date.now() - healthFailedSince;
+  const wsDisconnectedMs = getDisconnectedDurationMs();
+  const outageDurationMs = Math.max(wsDisconnectedMs, failElapsedMs);
+
+  if (outageDurationMs >= WS_DISCONNECT_OFFLINE_MS) {
+    lastConfirmedVpsStatus = 'OFFLINE';
+    return {
+      ok: false,
+      onlinePlayers: 0,
+      serverStatus: 'OFFLINE',
+      uptimeSec: null,
+    };
+  }
+
+  return {
+    ok: false,
+    onlinePlayers: 0,
+    serverStatus: lastConfirmedVpsStatus,
+    uptimeSec: null,
+  };
 }
 
 /**
  * Always fetches fresh dashboard summary, rankings, 4-class splits, and guilds from live server
  * with `cache: 'no-store'` and `?force=1&_ts=<timestamp>` (no localStorage cache).
+ * Server Online/Offline status is derived strictly from VPS `/health` and WebSocket `isConnected()`.
  */
 export async function fetchDashboardSummary(
   _forceOrOptions: boolean | { force?: boolean; viewKey?: string } = false,
@@ -1241,11 +1232,10 @@ export async function fetchDashboardSummary(
   const wsConnected = isMultiplayerConnected();
   const baseUrl = getBaseEndpoint();
   if (!baseUrl || typeof window === 'undefined') {
+    const vpsStatus = await fetchServerStatus();
     const data = createEmptyLeaderboardData();
-    if (wsConnected) {
-      data.overview.serverStatus = 'ONLINE';
-      data.overview.onlinePlayers = 1;
-    }
+    data.overview.serverStatus = vpsStatus.serverStatus;
+    data.overview.onlinePlayers = vpsStatus.onlinePlayers;
     return {
       data,
       updatedAt: null,
@@ -1255,9 +1245,9 @@ export async function fetchDashboardSummary(
 
   const ts = Date.now();
   const summaryQuery = `?force=1&_ts=${ts}&_t=${ts}`;
-  const [summaryRes, localHealth] = await Promise.all([
+  const [summaryRes, vpsStatus] = await Promise.all([
     fetchJsonNoStore(`${baseUrl}/leaderboard/summary${summaryQuery}`),
-    fetchLocalGameHealthOnline(),
+    fetchServerStatus(),
   ]);
 
   let parsed = summaryRes.ok ? summaryRes.parsed : undefined;
@@ -1283,15 +1273,17 @@ export async function fetchDashboardSummary(
     }
   }
 
-  const liveOnline = wsConnected || Boolean(localHealth?.ok);
-  const minLiveOnline = Math.max(localHealth?.ok ? localHealth.onlinePlayers : 0, wsConnected ? 1 : 0);
+  const isVpsOnline = vpsStatus.serverStatus === 'ONLINE';
+  const liveOnlineCount = isVpsOnline
+    ? Math.max(vpsStatus.onlinePlayers, wsConnected ? 1 : 0)
+    : 0;
 
   if (parsed && parsed.hasAnyField) {
     const data = buildDashboardData(parsed);
-    if (liveOnline) {
-      data.overview.serverStatus = 'ONLINE';
-      data.overview.onlinePlayers = Math.max(data.overview.onlinePlayers ?? 0, minLiveOnline);
-    }
+    data.overview.serverStatus = vpsStatus.serverStatus;
+    data.overview.onlinePlayers = isVpsOnline
+      ? Math.max(data.overview.onlinePlayers ?? 0, liveOnlineCount)
+      : 0;
     const result: LoadLeaderboardResult = {
       data,
       updatedAt: parsed.updatedAt ?? Date.now(),
@@ -1302,13 +1294,13 @@ export async function fetchDashboardSummary(
   }
 
   const fallbackData = createEmptyLeaderboardData();
-  fallbackData.overview.serverStatus = liveOnline ? 'ONLINE' : 'OFFLINE';
-  fallbackData.overview.onlinePlayers = liveOnline ? minLiveOnline : 0;
+  fallbackData.overview.serverStatus = vpsStatus.serverStatus;
+  fallbackData.overview.onlinePlayers = liveOnlineCount;
 
   return {
     data: fallbackData,
     updatedAt: Date.now(),
-    errorMessage: liveOnline
+    errorMessage: isVpsOnline
       ? null
       : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ชั่วคราว กรุณากดรีเฟรชใหม่อีกครั้ง',
   };

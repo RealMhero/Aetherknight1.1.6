@@ -10,14 +10,41 @@ export type ConnectionStateListener = (connected: boolean, selfId: string | null
 export type PingListener = (pingMs: number | null) => void;
 
 export const MULTIPLAYER_WS_URL = 'wss://ws.aetherknight.online/ws';
+export const WS_DISCONNECT_OFFLINE_MS = 5_000;
 
 const connectedClients = new Set<MultiplayerClient>();
+const globalConnListeners = new Set<(connected: boolean) => void>();
+let lastDisconnectedAt: number | null = null;
+
+function notifyGlobalConnectionState(): void {
+  const online = isConnected();
+  if (online) {
+    lastDisconnectedAt = null;
+  } else if (lastDisconnectedAt === null) {
+    lastDisconnectedAt = Date.now();
+  }
+  for (const listener of globalConnListeners) {
+    listener(online);
+  }
+}
 
 export function isConnected(): boolean {
   for (const client of connectedClients) {
     if (client.isConnected()) return true;
   }
   return false;
+}
+
+export function getDisconnectedDurationMs(): number {
+  if (isConnected() || lastDisconnectedAt === null) return 0;
+  return Math.max(0, Date.now() - lastDisconnectedAt);
+}
+
+export function subscribeConnectionState(listener: (connected: boolean) => void): () => void {
+  globalConnListeners.add(listener);
+  return () => {
+    globalConnListeners.delete(listener);
+  };
 }
 
 export class MultiplayerClient {
@@ -57,6 +84,9 @@ export class MultiplayerClient {
     try {
       ws = new WebSocket(MULTIPLAYER_WS_URL);
     } catch {
+      if (!isConnected() && lastDisconnectedAt === null) {
+        lastDisconnectedAt = Date.now();
+      }
       this.scheduleReconnect();
       return;
     }
@@ -69,6 +99,7 @@ export class MultiplayerClient {
       }
       this.connected = true;
       connectedClients.add(this);
+      notifyGlobalConnectionState();
       this.startHeartbeat();
       if (this.lastJoinPayload) {
         this.send({ type: 'join_world', player: this.lastJoinPayload });
@@ -112,6 +143,7 @@ export class MultiplayerClient {
       this.ws = null;
       this.connected = false;
       connectedClients.delete(this);
+      notifyGlobalConnectionState();
       this.pendingPingSentAt = null;
       if (this.pingMs !== null) {
         this.pingMs = null;
@@ -251,6 +283,9 @@ export class MultiplayerClient {
     this.selfId = null;
     this.connected = false;
     connectedClients.delete(this);
+    if (!isConnected()) {
+      lastDisconnectedAt = null;
+    }
     this.pendingPingSentAt = null;
     if (this.pingMs !== null) {
       this.pingMs = null;
