@@ -34,9 +34,12 @@ function readEnvVar(...names: string[]): string {
   return '';
 }
 
-const resolvedUrl = (
+const rawResolvedUrl = (
   readEnvVar('VITE_SAVE_API_URL', 'SAVE_API_URL') || DEFAULT_SAVE_API_URL
 ).replace(/\/+$/, '');
+const resolvedUrl = /^https?:\/\/[^/\s]+/i.test(rawResolvedUrl)
+  ? rawResolvedUrl
+  : DEFAULT_SAVE_API_URL;
 const resolvedKey = readEnvVar('VITE_SAVE_API_KEY', 'SAVE_API_KEY', 'AK_API_KEY', 'VITE_AK_API_KEY');
 
 export const SAVE_API_URL: string = resolvedUrl;

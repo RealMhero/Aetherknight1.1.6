@@ -7802,10 +7802,15 @@ export class FantasyGameEngine {
 
     if (msg.type === 'player_left') {
       this.remotePlayers?.removePlayer(msg.playerId);
+      const nextOnline = this.onlinePlayersList.filter((p) => p.id !== msg.playerId);
+      if (nextOnline.length !== this.onlinePlayersList.length) {
+        this.onlinePlayersList = nextOnline;
+        this.onlineCount = Math.max(1, nextOnline.length + 1);
+      }
       if (this.selectedPlayerTargetId === msg.playerId && !this.pvpState.active) {
         this.selectedPlayerTargetId = null;
-        this.emitHudSnapshot();
       }
+      this.emitHudSnapshot();
       return;
     }
 

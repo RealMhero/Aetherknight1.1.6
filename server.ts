@@ -2614,13 +2614,29 @@ async function startServer(): Promise<void> {
 
   app.use(express.json({ limit: '2mb' }));
 
-  const SAVE_API_URL = (
+  const DEFAULT_WORKER_SAVE_URL = 'https://aetherknight-save.sova2519.workers.dev';
+  const rawSaveApiUrl = (
     process.env.SAVE_API_URL ||
     process.env.VITE_SAVE_API_URL ||
-    'https://aetherknight-save.sova2519.workers.dev'
+    DEFAULT_WORKER_SAVE_URL
   )
     .trim()
     .replace(/\/+$/, '');
+  const isValidHttpUrl = (value: string): boolean => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+  const saveApiUrlEnvValid = isValidHttpUrl(rawSaveApiUrl);
+  if (!saveApiUrlEnvValid) {
+    console.warn(
+      '[Aetherknight Server] SAVE_API_URL env var is not a valid http(s) URL; falling back to default Save Worker URL.',
+    );
+  }
+  const SAVE_API_URL = saveApiUrlEnvValid ? rawSaveApiUrl : DEFAULT_WORKER_SAVE_URL;
   const SAVE_API_KEY = (
     process.env.SAVE_API_KEY ||
     process.env.AK_API_KEY ||
@@ -2631,6 +2647,7 @@ async function startServer(): Promise<void> {
   app.get('/api/save-proxy/config', (_req, res) => {
     res.json({
       configured: Boolean(SAVE_API_URL),
+      urlValid: saveApiUrlEnvValid,
       hasKey: Boolean(SAVE_API_KEY),
     });
   });

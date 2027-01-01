@@ -2,6 +2,7 @@ import type { CharacterClass } from '../game/mapData.ts';
 import type { ArmorSetTier, EquippedGearMap } from '../game/progression.ts';
 import type {
   ChatChannel,
+  ChatMessage,
   ClientToServerMessage,
   GuildRole,
   NetworkPlayerState,
@@ -86,6 +87,18 @@ function normalizeMapId(inner: Record<string, unknown> | null, outer: Record<str
 function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
   if (!isRecord(raw)) return null;
   const inner = isRecord(raw.player) ? raw.player : null;
+  // Ignore uninitialized placeholder shells emitted by the VPS before a client sends join_world.
+  if (
+    !inner &&
+    !readNonEmptyString(raw.name) &&
+    !readNonEmptyString(raw.displayName) &&
+    !readNonEmptyString(raw.username) &&
+    !readNonEmptyString(raw.characterClass) &&
+    !readNonEmptyString(raw.accountUid) &&
+    parseOptionalFiniteNumber(raw.level) === null
+  ) {
+    return null;
+  }
   const src: Record<string, unknown> = inner ? { ...raw, ...inner } : raw;
 
   const outerId = readNonEmptyString(raw.id);
@@ -231,6 +244,45 @@ function playersToSummaries(
   return summaries;
 }
 
+const VALID_CHAT_CHANNELS: ReadonlySet<ChatChannel> = new Set([
+  'all',
+  'system',
+  'world',
+  'guild',
+  'party',
+]);
+
+function normalizeChatMessage(raw: unknown): ChatMessage | null {
+  if (!isRecord(raw)) return null;
+  const src = isRecord(raw.message) ? raw.message : raw;
+  const text = readNonEmptyString(src.text) || readNonEmptyString(src.content);
+  if (!text) return null;
+  const rawChannel = readNonEmptyString(src.channel);
+  const channel: ChatChannel = VALID_CHAT_CHANNELS.has(rawChannel as ChatChannel)
+    ? (rawChannel as ChatChannel)
+    : 'world';
+  const senderId =
+    readNonEmptyString(src.senderId) ||
+    readNonEmptyString(src.playerId) ||
+    readNonEmptyString(src.id) ||
+    'unknown';
+  const createdAt = toSafeFiniteNumber(src.createdAt ?? src.ts ?? src.timestamp, Date.now());
+  const msgId =
+    readNonEmptyString(src.id) ||
+    `${senderId}_${createdAt}_${Math.random().toString(36).slice(2, 7)}`;
+  return {
+    id: msgId,
+    channel,
+    senderId,
+    senderName: readNonEmptyString(src.senderName) || readNonEmptyString(src.name) || 'Knight',
+    senderLevel: Math.max(1, Math.round(toSafeFiniteNumber(src.senderLevel ?? src.level, 1))),
+    ...(src.isGm ? { isGm: true } : {}),
+    ...(readNonEmptyString(src.mapId) ? { mapId: readNonEmptyString(src.mapId) } : {}),
+    text,
+    createdAt,
+  };
+}
+
 const connectedClients = new Set<MultiplayerClient>();
 const globalConnListeners = new Set<(connected: boolean) => void>();
 let lastDisconnectedAt: number | null = null;
@@ -276,6 +328,7 @@ export class MultiplayerClient {
   private disposed = false;
   private selfId: string | null = null;
   private connected = false;
+  private knownPlayers = new Map<string, NetworkPlayerState>();
   private lastJoinPayload: NetworkPlayerState | null = null;
   private pingMs: number | null = null;
   private pendingPingSentAt: number | null = null;
@@ -361,9 +414,14 @@ export class MultiplayerClient {
           this.emitConnectionState();
         }
         const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
-        const players = rawPlayers
+        const initPlayers = rawPlayers
           .map((p) => normalizeRemotePlayer(p))
           .filter((p): p is NetworkPlayerState => p !== null);
+        this.knownPlayers.clear();
+        for (const p of initPlayers) {
+          this.knownPlayers.set(p.id, p);
+        }
+        const players = Array.from(this.knownPlayers.values());
         const onlinePlayers = Array.isArray(raw.onlinePlayers)
           ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
               (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
@@ -392,10 +450,24 @@ export class MultiplayerClient {
       } else if (raw.type === 'world_tick') {
         // NOTE: Do NOT update this.selfId from world_tick.id — the VPS sets world_tick.id to the sender who triggered the tick.
         const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
-        const players = rawPlayers
+        const tickPlayers = rawPlayers
           .map((p) => normalizeRemotePlayer(p))
           .filter((p): p is NetworkPlayerState => p !== null);
-        const onlinePlayers = Array.isArray(raw.onlinePlayers)
+        // The live VPS sends only the single updated sender per world_tick (without onlinePlayers).
+        // Merge single-player deltas into knownPlayers so other players are not wiped out every tick.
+        const isAuthoritativeSnapshot = Array.isArray(raw.onlinePlayers);
+        if (isAuthoritativeSnapshot) {
+          this.knownPlayers.clear();
+          for (const p of tickPlayers) {
+            this.knownPlayers.set(p.id, p);
+          }
+        } else {
+          for (const p of tickPlayers) {
+            this.knownPlayers.set(p.id, p);
+          }
+        }
+        const players = Array.from(this.knownPlayers.values());
+        const onlinePlayers = isAuthoritativeSnapshot
           ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
               (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
             )
@@ -420,7 +492,30 @@ export class MultiplayerClient {
       } else if (raw.type === 'player_left') {
         const playerId = readNonEmptyString(raw.playerId) || readNonEmptyString(raw.id);
         if (!playerId) return;
+        this.knownPlayers.delete(playerId);
         normalized = { type: 'player_left', playerId };
+      } else if (raw.type === 'chat_message') {
+        const message = normalizeChatMessage(raw);
+        if (!message) return;
+        const senderState =
+          message.senderId && this.selfId && message.senderId === this.selfId
+            ? this.lastJoinPayload
+            : this.knownPlayers.get(message.senderId) ?? null;
+        if (senderState) {
+          if (message.senderName === 'Knight' && senderState.name && senderState.name !== 'Knight') {
+            message.senderName = senderState.name;
+          }
+          if (message.senderLevel <= 1 && Number.isFinite(senderState.level) && senderState.level > 1) {
+            message.senderLevel = Math.max(1, Math.round(senderState.level));
+          }
+          if (!message.mapId && senderState.mapId && senderState.mapId !== 'default') {
+            message.mapId = senderState.mapId;
+          }
+          if (!message.isGm && senderState.isGm) {
+            message.isGm = true;
+          }
+        }
+        normalized = { type: 'chat_message', message };
       } else {
         normalized = raw as unknown as ServerToClientMessage;
       }
@@ -435,6 +530,7 @@ export class MultiplayerClient {
       this.stopHeartbeat();
       this.ws = null;
       this.connected = false;
+      this.knownPlayers.clear();
       connectedClients.delete(this);
       notifyGlobalConnectionState();
       this.pendingPingSentAt = null;
@@ -575,6 +671,7 @@ export class MultiplayerClient {
     this.lastJoinPayload = null;
     this.selfId = null;
     this.connected = false;
+    this.knownPlayers.clear();
     connectedClients.delete(this);
     if (!isConnected()) {
       lastDisconnectedAt = null;
