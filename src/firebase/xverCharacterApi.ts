@@ -462,6 +462,44 @@ export async function xverCreateCharacter(
   });
 }
 
+export function guardCharacterPatch(patch: {
+  level?: number;
+  classId?: string;
+  payload?: Record<string, unknown>;
+}): {
+  level?: number;
+  classId?: string;
+  payload: Record<string, unknown>;
+} {
+  const payload = patch.payload && typeof patch.payload === 'object' && !Array.isArray(patch.payload)
+    ? { ...patch.payload }
+    : {};
+
+  if (!Array.isArray(payload.inventory)) payload.inventory = [];
+  if (!payload.equipment || typeof payload.equipment !== 'object' || Array.isArray(payload.equipment)) payload.equipment = {};
+  if (!payload.equippedItems || typeof payload.equippedItems !== 'object') payload.equippedItems = {};
+  if (!payload.consumables || typeof payload.consumables !== 'object') payload.consumables = {};
+  if (typeof payload.gold !== 'number' || !Number.isFinite(payload.gold)) payload.gold = 0;
+  if (typeof payload.saveRevision !== 'number' || !Number.isFinite(payload.saveRevision)) payload.saveRevision = 1;
+
+  const guarded = {
+    ...(patch.level !== undefined ? { level: patch.level } : {}),
+    ...(patch.classId !== undefined ? { classId: patch.classId } : {}),
+    payload,
+  };
+
+  const payloadKeys = Object.keys(payload);
+  const rootKeys = Object.keys(guarded);
+  console.log(`[mp-patch] guardCharacterPatch keys -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`);
+
+  if (payloadKeys.length === 0 && rootKeys.length === 0) {
+    console.error('[mp-patch] BLOCKED empty patch payload {}');
+    throw new XverCharacterApiError('Cannot send empty patch payload {}', 400, 'empty_patch');
+  }
+
+  return guarded;
+}
+
 export async function patchCharacterProgress(
   user: User,
   slotId: CharacterSlotId,
@@ -471,12 +509,13 @@ export async function patchCharacterProgress(
     payload?: Record<string, unknown>;
   },
 ): Promise<XverMutateCharacterResponse> {
+  const guarded = guardCharacterPatch(patch);
   return requestXverApi<XverMutateCharacterResponse>(
     user,
     `/api/characters/${encodeURIComponent(slotId)}`,
     {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(guarded),
     },
   );
 }
@@ -500,6 +539,62 @@ export async function xverUpdateCharacter(
       body: JSON.stringify(payload),
     },
   );
+}
+
+export function patchCharacterProgressKeepalive(
+  user: User,
+  slotId: CharacterSlotId,
+  patch: {
+    level?: number;
+    classId?: string;
+    payload?: Record<string, unknown>;
+  },
+  callbacks?: {
+    onSuccess?: (res: XverMutateCharacterResponse) => void;
+    onError?: (err: unknown) => void;
+  },
+): boolean {
+  const token = getCachedTokenForKeepalive(user.uid);
+  if (!token) {
+    return false;
+  }
+  let guarded: ReturnType<typeof guardCharacterPatch>;
+  try {
+    guarded = guardCharacterPatch(patch);
+  } catch (err) {
+    console.warn(`[mp-patch] ${slotId} keepalive guard blocked:`, err);
+    callbacks?.onError?.(err);
+    return false;
+  }
+
+  const url = buildGameServerUrl(`/api/characters/${encodeURIComponent(slotId)}`);
+  try {
+    void fetch(url, {
+      method: 'PATCH',
+      keepalive: true,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(guarded),
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const json = (await res.json()) as XverMutateCharacterResponse;
+        console.log(`[mp-patch] ${slotId} saved (keepalive)`);
+        callbacks?.onSuccess?.(json);
+      })
+      .catch((err) => {
+        console.warn(`[mp-patch] ${slotId} error (keepalive):`, err);
+        callbacks?.onError?.(err);
+      });
+    return true;
+  } catch (err) {
+    callbacks?.onError?.(err);
+    return false;
+  }
 }
 
 export function xverUpdateCharacterKeepalive(
@@ -534,6 +629,7 @@ export function xverUpdateCharacterKeepalive(
           throw new Error(`HTTP ${res.status}`);
         }
         const json = (await res.json()) as XverMutateCharacterResponse;
+        console.log(`[mp-patch] ${slotId} saved (PUT keepalive)`);
         callbacks?.onSuccess?.(json);
       })
       .catch((err) => {

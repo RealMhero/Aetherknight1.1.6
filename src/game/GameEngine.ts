@@ -19706,6 +19706,44 @@ export function resolveBossKindForMap(mapData: WorldMapData): MonsterKind | null
   return 'lv18_panther_boss';
 }
 
+export function guardCharacterPatchPayload(patch: {
+  level?: number;
+  classId?: string;
+  payload?: Record<string, unknown>;
+}): {
+  level?: number;
+  classId?: string;
+  payload: Record<string, unknown>;
+} {
+  const payload = patch.payload && typeof patch.payload === 'object' && !Array.isArray(patch.payload)
+    ? { ...patch.payload }
+    : {};
+
+  if (!Array.isArray(payload.inventory)) payload.inventory = [];
+  if (!payload.equipment || typeof payload.equipment !== 'object' || Array.isArray(payload.equipment)) payload.equipment = {};
+  if (!payload.equippedItems || typeof payload.equippedItems !== 'object') payload.equippedItems = {};
+  if (!payload.consumables || typeof payload.consumables !== 'object') payload.consumables = {};
+  if (typeof payload.gold !== 'number' || !Number.isFinite(payload.gold)) payload.gold = 0;
+  if (typeof payload.saveRevision !== 'number' || !Number.isFinite(payload.saveRevision)) payload.saveRevision = 1;
+
+  const guarded = {
+    ...(patch.level !== undefined ? { level: patch.level } : {}),
+    ...(patch.classId !== undefined ? { classId: patch.classId } : {}),
+    payload,
+  };
+
+  const payloadKeys = Object.keys(payload);
+  const rootKeys = Object.keys(guarded);
+  console.log(`[GameEngine] guardCharacterPatchPayload keys -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`);
+
+  if (payloadKeys.length === 0 && rootKeys.length === 0) {
+    console.error('[GameEngine] BLOCKED empty patch payload {}');
+    throw new Error('Cannot send empty patch payload {}');
+  }
+
+  return guarded;
+}
+
 export {
   ensureCharacterSliceLoaded,
   getCharacterPreloadUrls,
