@@ -117,6 +117,7 @@ import {
   setCachedRemoteAccountBlob,
   type RemoteAccountSaveBlob,
 } from './saveApiClient';
+import { getDirectSaveApiConfig } from '../config/saveApiConfig';
 import { removeLeaderboardSlot, syncCharacterToLeaderboard } from './portalService';
 
 export type MapLoadSource = 'firebase' | 'cache' | 'local';
@@ -5123,6 +5124,22 @@ export function flushCharacterSlotKeepalive(
 
   const resolvedRevision = clampInt(mutable.saveRevision, 0, 0, 1_000_000_000);
   const slotKey = `${uid}:${slotId}`;
+
+  if (!getDirectSaveApiConfig().enabled) {
+    void saveCharacterSlotSmart(activeUser, slotId, normalizedSave, {
+      updatedAtMs: nowMs,
+      preserveServerCash: options?.preserveServerCash,
+    })
+      .then((res) => {
+        if (res.syncedToCloud) {
+          removePendingSyncEntry(uid, slotId);
+        }
+      })
+      .catch(() => {
+        // Keep local copy + pending sync queue entry silently for retry
+      });
+    return true;
+  }
 
   return sendSaveApiKeepalive(uid, accountBlob, nowMs, {
     onSuccess: () => {

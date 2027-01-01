@@ -18,6 +18,7 @@ import {
   isConnected as isMultiplayerConnected,
   WS_DISCONNECT_OFFLINE_MS,
 } from '../network/multiplayerClient';
+import { fetchRegisteredAccountsCount } from './portalService';
 
 /**
  * รายชื่อตัวละครที่ต้องการซ่อนออกจากหน้าเว็บและตารางอันดับทั้งหมด (ไม่สนตัวพิมพ์เล็ก-ใหญ่)
@@ -1155,11 +1156,12 @@ async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayer
     const json = (await res.json()) as {
       ok?: unknown;
       status?: unknown;
+      online?: unknown;
       onlinePlayers?: unknown;
     };
     const isHealthOk =
       json.ok === true || String(json.status ?? '').trim().toLowerCase() === 'ok';
-    const count = toFiniteNumber(json.onlinePlayers);
+    const count = toFiniteNumber(json.online ?? json.onlinePlayers);
     return {
       ok: isHealthOk,
       onlinePlayers: count !== null ? Math.max(0, Math.round(count)) : 0,
@@ -1232,14 +1234,18 @@ export async function fetchDashboardSummary(
   const wsConnected = isMultiplayerConnected();
   const baseUrl = getBaseEndpoint();
   if (!baseUrl || typeof window === 'undefined') {
-    const vpsStatus = await fetchServerStatus();
+    const [vpsStatus, totalAccounts] = await Promise.all([
+      fetchServerStatus(),
+      typeof window !== 'undefined' ? fetchRegisteredAccountsCount() : Promise.resolve(null),
+    ]);
     const data = createEmptyLeaderboardData();
     data.overview.serverStatus = vpsStatus.serverStatus;
     data.overview.onlinePlayers = vpsStatus.onlinePlayers;
+    data.overview.totalAccounts = totalAccounts;
     return {
       data,
-      updatedAt: null,
-      errorMessage: 'ไม่สามารถเชื่อมต่อข้อมูลเซิร์ฟเวอร์ได้ในขณะนี้',
+      updatedAt: Date.now(),
+      errorMessage: null,
     };
   }
 
@@ -1284,6 +1290,9 @@ export async function fetchDashboardSummary(
     data.overview.onlinePlayers = isVpsOnline
       ? Math.max(data.overview.onlinePlayers ?? 0, liveOnlineCount)
       : 0;
+    if (data.overview.totalAccounts === null) {
+      data.overview.totalAccounts = await fetchRegisteredAccountsCount();
+    }
     const result: LoadLeaderboardResult = {
       data,
       updatedAt: parsed.updatedAt ?? Date.now(),
@@ -1296,6 +1305,7 @@ export async function fetchDashboardSummary(
   const fallbackData = createEmptyLeaderboardData();
   fallbackData.overview.serverStatus = vpsStatus.serverStatus;
   fallbackData.overview.onlinePlayers = liveOnlineCount;
+  fallbackData.overview.totalAccounts = await fetchRegisteredAccountsCount();
 
   return {
     data: fallbackData,

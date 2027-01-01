@@ -2617,7 +2617,7 @@ async function startServer(): Promise<void> {
   const SAVE_API_URL = (
     process.env.SAVE_API_URL ||
     process.env.VITE_SAVE_API_URL ||
-    'https://aetherknight-save.sova2519.workers.dev'
+    ''
   )
     .trim()
     .replace(/\/+$/, '');
@@ -2625,7 +2625,7 @@ async function startServer(): Promise<void> {
     process.env.SAVE_API_KEY ||
     process.env.AK_API_KEY ||
     process.env.VITE_SAVE_API_KEY ||
-    'ak_live_9f8a7b6c5d4e'
+    ''
   ).trim();
 
   app.get('/api/save-proxy/config', (_req, res) => {
@@ -2752,7 +2752,14 @@ async function startServer(): Promise<void> {
     const onlinePlayers = Array.from(clients.values()).filter(
       (c) => Boolean(c.player) && c.ws.readyState === WebSocket.OPEN,
     ).length;
-    res.json({ ok: true, onlinePlayers, maps: mapInstances.size, serverTime: Date.now() });
+    res.json({
+      ok: true,
+      status: 'ok',
+      online: onlinePlayers,
+      onlinePlayers,
+      maps: mapInstances.size,
+      serverTime: Date.now(),
+    });
   });
 
   const SUPPORT_TARGET_EMAIL = 'tkhipow@gmail.com';

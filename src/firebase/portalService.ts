@@ -430,21 +430,86 @@ export async function fetchLiveServerHealth(): Promise<{
     const json = (await healthResp.json()) as {
       ok?: boolean;
       status?: string;
+      online?: number;
       onlinePlayers?: number;
     };
     const healthReachable =
       json.ok === true || String(json.status ?? '').trim().toLowerCase() === 'ok';
+    const rawOnline =
+      typeof json.online === 'number' && Number.isFinite(json.online)
+        ? json.online
+        : typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)
+          ? json.onlinePlayers
+          : null;
     const onlinePlayers =
-      typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)
-        ? Math.max(wsConnected ? 1 : 0, Math.round(json.onlinePlayers))
-        : wsConnected
-          ? 1
-          : 0;
+      rawOnline !== null ? Math.max(wsConnected ? 1 : 0, Math.round(rawOnline)) : wsConnected ? 1 : 0;
     return { serverReachable: wsConnected || healthReachable, onlinePlayers };
   } catch (err) {
     console.error('[portalService] /health fetch error:', err);
     return { serverReachable: wsConnected, onlinePlayers: wsConnected ? 1 : 0 };
   }
+}
+
+/**
+ * Fetches total registered account count from Firebase Firestore without hitting the legacy Save API:
+ * - Public visitors & regular players: reads single counter doc `serverStats/global.totalAccounts` (1 read, allowed by firestore.rules).
+ * - Verified admins: also runs `getCountFromServer()` on `users` and `playerSaves` (1 aggregate read each) to save read quota.
+ * Returns `null` only when Firestore cannot be read or counter doc is missing.
+ */
+export async function fetchRegisteredAccountsCount(): Promise<number | null> {
+  let statsCount: number | null = null;
+  try {
+    const statsSnap = await getDoc(doc(db, 'serverStats', 'global'));
+    if (statsSnap.exists()) {
+      const rawTotal = statsSnap.data()?.totalAccounts;
+      if (
+        typeof rawTotal === 'number' &&
+        Number.isFinite(rawTotal) &&
+        rawTotal >= 0 &&
+        rawTotal !== LEGACY_SEEDED_ACCOUNT_TOTAL
+      ) {
+        statsCount = Math.round(rawTotal);
+      }
+    }
+  } catch (err) {
+    console.warn('[portalService] Failed reading serverStats/global.totalAccounts:', err);
+  }
+
+  const currentUser = auth.currentUser;
+  const isVerifiedAdminUser = Boolean(
+    currentUser && currentUser.emailVerified && isAdminEmail(currentUser.email),
+  );
+
+  if (isVerifiedAdminUser) {
+    const [usersCountSnap, legacySavesCountSnap] = await Promise.all([
+      getCountFromServer(collection(db, 'users')).catch((err) => {
+        console.warn('[portalService] getCountFromServer(users) failed:', err);
+        return null;
+      }),
+      getCountFromServer(collection(db, 'playerSaves')).catch((err) => {
+        console.warn('[portalService] getCountFromServer(playerSaves) failed:', err);
+        return null;
+      }),
+    ]);
+
+    const usersCount = usersCountSnap ? usersCountSnap.data().count : null;
+    const legacyCount = legacySavesCountSnap ? legacySavesCountSnap.data().count : null;
+    const candidates = [statsCount, usersCount, legacyCount].filter(
+      (n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0,
+    );
+    if (candidates.length > 0) {
+      return Math.max(...candidates);
+    }
+  }
+
+  if (statsCount !== null) {
+    return statsCount;
+  }
+
+  console.warn(
+    '[portalService] Registered account count unavailable (serverStats/global missing or denied; users collection list requires verified admin).',
+  );
+  return null;
 }
 
 function mapLeaderboardDocs(docs: Array<{ id: string; data: () => Record<string, unknown> }>): LeaderboardRecord[] {
@@ -1129,9 +1194,15 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
       signal: AbortSignal.timeout(3000),
     });
     if (healthResp.ok) {
-      const json = (await healthResp.json()) as { onlinePlayers?: number };
-      if (typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)) {
-        realOnlinePlayers = Math.max(wsConnected ? 1 : 0, Math.round(json.onlinePlayers));
+      const json = (await healthResp.json()) as { online?: number; onlinePlayers?: number };
+      const rawOnline =
+        typeof json.online === 'number' && Number.isFinite(json.online)
+          ? json.online
+          : typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)
+            ? json.onlinePlayers
+            : null;
+      if (rawOnline !== null) {
+        realOnlinePlayers = Math.max(wsConnected ? 1 : 0, Math.round(rawOnline));
       }
     } else {
       console.error(

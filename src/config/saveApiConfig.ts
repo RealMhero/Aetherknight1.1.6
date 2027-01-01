@@ -1,14 +1,16 @@
 /**
- * Save API Configuration for Cloudflare Worker Proxy -> XVer Cloud Server.
+ * Legacy Save API Configuration (Disabled by Default).
  *
- * Reads Environment Variables first (`VITE_SAVE_API_URL`, `SAVE_API_URL`,
- * `VITE_SAVE_API_KEY`, `SAVE_API_KEY`, `AK_API_KEY`). If any value is missing
- * or unreadable in the browser/PWA runtime, immediately falls back to the
- * primary Cloudflare Worker URL and API Key so saving/loading never breaks.
+ * Character accounts, slots (0/4), levels, and items use Firebase Auth + Firestore
+ * directly (with local fallback). The VPS (`ws.aetherknight.online`) only serves
+ * WebSocket (`/ws`) and Health Check (`/health`) — no Save API routes.
+ *
+ * Set `VITE_SAVE_API_URL` / `SAVE_API_URL` explicitly only if re-enabling a
+ * separate external Save API in the future.
  */
 
-export const DEFAULT_SAVE_API_URL = 'https://aetherknight-save.sova2519.workers.dev';
-export const DEFAULT_SAVE_API_KEY = 'ak_live_9f8a7b6c5d4e';
+export const DEFAULT_SAVE_API_URL = '';
+export const DEFAULT_SAVE_API_KEY = '';
 export const SAVE_API_PROXY_BASE = '/api/save-proxy';
 
 function readEnvVar(...names: string[]): string {
@@ -34,13 +36,8 @@ function readEnvVar(...names: string[]): string {
   return '';
 }
 
-const resolvedUrl = (
-  readEnvVar('VITE_SAVE_API_URL', 'SAVE_API_URL') || DEFAULT_SAVE_API_URL
-).replace(/\/+$/, '');
-
-const resolvedKey =
-  readEnvVar('VITE_SAVE_API_KEY', 'SAVE_API_KEY', 'AK_API_KEY', 'VITE_AK_API_KEY') ||
-  DEFAULT_SAVE_API_KEY;
+const resolvedUrl = readEnvVar('VITE_SAVE_API_URL', 'SAVE_API_URL').replace(/\/+$/, '');
+const resolvedKey = readEnvVar('VITE_SAVE_API_KEY', 'SAVE_API_KEY', 'AK_API_KEY', 'VITE_AK_API_KEY');
 
 export const SAVE_API_URL: string = resolvedUrl;
 export const SAVE_API_KEY: string = resolvedKey;
@@ -53,10 +50,18 @@ export interface SaveApiEndpointConfig {
 }
 
 export function resetSaveApiConfigCache(): void {
-  // No-op: direct Worker config resolves deterministically with built-in fallback
+  // No-op: config resolves deterministically from env vars
 }
 
 export function getDirectSaveApiConfig(): SaveApiEndpointConfig {
+  if (!SAVE_API_URL) {
+    return {
+      enabled: false,
+      mode: 'disabled',
+      baseUrl: '',
+      apiKey: '',
+    };
+  }
   return {
     enabled: true,
     mode: 'direct',
