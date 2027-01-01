@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Clock,
@@ -13,11 +13,13 @@ import {
   Users,
 } from 'lucide-react';
 import { WEBSITE_THEME } from '../../config/websiteTheme';
+import { GAME_SERVER_URL } from '../../config/gameServerConfig';
 import { pickText, useLanguage } from '../../config/i18n';
 import {
   clearLegacyLeaderboardCaches,
   CORE_CLASS_ORDER,
   createEmptyLeaderboardData,
+  fetchDashboardStats,
   fetchDashboardSummary,
   fetchServerStatus,
   formatThaiTimestamp,
@@ -27,8 +29,10 @@ import {
   isTeamGuildName,
   SERVER_STATUS_POLL_MS,
   SHARED_DASHBOARD_VIEW_KEY,
+  subscribeDashboardUpdates,
   type CoreClassKey,
   type LeaderboardDashboardData,
+  type LeaderboardPlayerRow,
 } from '../../firebase/aetherknightDashboardApi';
 
 export interface LeaderboardDashboardSectionProps {
@@ -52,6 +56,48 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
 
   // Selected tab strictly for the 4 core classes: Knight, Elf, Mage, Assassin
   const [selectedClassKey, setSelectedClassKey] = useState<CoreClassKey>(CORE_CLASS_ORDER[0]);
+  const selectedClassKeyRef = useRef<CoreClassKey>(selectedClassKey);
+  selectedClassKeyRef.current = selectedClassKey;
+  const [classFilteredRankings, setClassFilteredRankings] = useState<LeaderboardPlayerRow[] | null>(
+    null,
+  );
+  const [classFilterLoading, setClassFilterLoading] = useState<boolean>(false);
+
+  const loadClassFilterStats = useCallback(async (classKey: CoreClassKey) => {
+    setClassFilterLoading(true);
+    try {
+      const stats = await fetchDashboardStats(GAME_SERVER_URL, classKey.toLowerCase(), 20);
+      if (stats.ok) {
+        if (selectedClassKeyRef.current === classKey) {
+          setClassFilteredRankings(stats.rankings);
+        }
+        setData((prev) => ({
+          ...prev,
+          byClassCounts: {
+            Knight: stats.byClass.Knight.count,
+            Elf: stats.byClass.Elf.count,
+            Mage: stats.byClass.Mage.count,
+            Assassin: stats.byClass.Assassin.count,
+          },
+          byClass: {
+            ...prev.byClass,
+            [classKey]: stats.rankings,
+          },
+        }));
+      }
+    } finally {
+      setClassFilterLoading(false);
+    }
+  }, []);
+
+  const handleSelectClassFilter = useCallback(
+    (classKey: CoreClassKey) => {
+      selectedClassKeyRef.current = classKey;
+      setSelectedClassKey(classKey);
+      void loadClassFilterStats(classKey);
+    },
+    [loadClassFilterStats],
+  );
 
   const loadData = useCallback(
     async (force: boolean) => {
@@ -61,11 +107,18 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
         setLoading(true);
       }
       clearLegacyLeaderboardCaches();
+      const targetClassKey = selectedClassKeyRef.current;
       try {
-        const result = await fetchDashboardSummary({ force, viewKey });
+        const [result, classStats] = await Promise.all([
+          fetchDashboardSummary({ force, viewKey }),
+          fetchDashboardStats(GAME_SERVER_URL, targetClassKey.toLowerCase(), 20),
+        ]);
         setData(result.data);
         setUpdatedAt(result.updatedAt);
         setErrorMessage(result.errorMessage);
+        if (classStats.ok && selectedClassKeyRef.current === targetClassKey) {
+          setClassFilteredRankings(classStats.rankings);
+        }
         if (result.data.overview.onlinePlayers !== null) {
           setRealtimeOnline(result.data.overview.onlinePlayers);
         }
@@ -82,6 +135,18 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
 
   useEffect(() => {
     void loadData(false);
+    const unsub = subscribeDashboardUpdates((res) => {
+      setData(res.data);
+      setUpdatedAt(res.updatedAt);
+      setClassFilteredRankings(res.data.byClass[selectedClassKeyRef.current] ?? null);
+      if (res.data.overview.onlinePlayers !== null) {
+        setRealtimeOnline(res.data.overview.onlinePlayers);
+      }
+      if (res.data.overview.serverStatus !== null) {
+        setRealtimeStatus(res.data.overview.serverStatus);
+      }
+    });
+    return () => unsub();
   }, [loadData]);
 
   // Poll realtime server status & online count every 20s
@@ -179,10 +244,17 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
     }
   }, [classGroups, selectedClassKey]);
 
-  const activeClassGroup = useMemo(
-    () => classGroups.find((g) => g.classKey === selectedClassKey) ?? classGroups[0] ?? null,
-    [classGroups, selectedClassKey],
-  );
+  const activeClassGroup = useMemo(() => {
+    const base = classGroups.find((g) => g.classKey === selectedClassKey) ?? classGroups[0] ?? null;
+    if (!base) return null;
+    if (classFilteredRankings !== null) {
+      const filtered = classFilteredRankings
+        .filter((row) => !isExcludedCharacterName(row.name) && !isTeamGuildName(row.guildName))
+        .map((row, idx) => ({ ...row, rank: idx + 1 }));
+      return { ...base, rows: filtered };
+    }
+    return base;
+  }, [classFilteredRankings, classGroups, selectedClassKey]);
 
   const resolvedStatus = realtimeStatus ?? data.overview.serverStatus ?? 'OFFLINE';
   const resolvedOnline = realtimeOnline ?? data.overview.onlinePlayers ?? (loading ? null : 0);
@@ -190,16 +262,26 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
   const resolvedCharacters = data.overview.totalCharacters ?? (loading ? null : 0);
   const resolvedGuilds = data.overview.totalGuilds ?? (loading ? null : 0);
 
-  // Recalculate Top Level strictly from remaining filtered players
+  // Top Level from summary.maxLevel + topCharacterName/topCharacterClass (fallback to rankings[0])
   const topFilteredPlayer = resolvedLevelLeaderboard[0] ?? null;
-  const resolvedTopLevel = topFilteredPlayer ? topFilteredPlayer.level : loading ? null : 0;
-  const rawTopName = topFilteredPlayer?.name ?? null;
+  const resolvedTopLevel =
+    data.overview.topLevel !== null
+      ? data.overview.topLevel
+      : topFilteredPlayer
+        ? topFilteredPlayer.level
+        : loading
+          ? null
+          : 0;
+  const rawTopName = data.overview.topPlayerName ?? topFilteredPlayer?.name ?? null;
   const resolvedTopLevelName =
     rawTopName && rawTopName !== '-' && !isRawUidString(rawTopName) ? rawTopName : null;
+  const resolvedTopLevelClass =
+    data.overview.topCharacterClass ?? topFilteredPlayer?.className ?? null;
 
   const topFilteredGuild = resolvedGuildLeaderboard[0] ?? null;
-  const resolvedTopGuildLevel = topFilteredGuild?.level ?? (loading ? null : 0);
-  const resolvedTopGuildName = topFilteredGuild?.name ?? null;
+  const resolvedTopGuildLevel =
+    topFilteredGuild?.level ?? data.overview.topGuildLevel ?? (loading ? null : 0);
+  const resolvedTopGuildName = topFilteredGuild?.name ?? data.overview.topGuildName ?? null;
 
   const resolvedPatch = data.overview.patchVersion ?? null;
   const isOnline = resolvedStatus === 'ONLINE';
@@ -379,7 +461,9 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
                 <p className="mt-0.5 truncate text-base font-extrabold text-[#f3dfb0] tabular-nums">
                   Lv. {resolvedTopLevel.toLocaleString('th-TH')}
                   <span className="ml-2 text-xs font-semibold text-white">
-                    {resolvedTopLevelName || '-'}
+                    {resolvedTopLevelName
+                      ? `${resolvedTopLevelName}${resolvedTopLevelClass ? ` (${resolvedTopLevelClass})` : ''}`
+                      : '-'}
                   </span>
                 </p>
               )}
@@ -618,7 +702,7 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setSelectedClassKey(group.classKey)}
+                  onClick={() => handleSelectClassFilter(group.classKey)}
                   className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] border px-3 py-1.5 text-xs font-bold transition ${
                     active
                       ? 'border-[#f2d38a] bg-gradient-to-b from-[#1a3c63] to-[#0e233c] text-[#fff3cf] shadow-[0_0_12px_rgba(242,211,138,0.2)]'
@@ -639,7 +723,9 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
                       active ? 'bg-[#f2d38a]/20 text-[#ffe8a6]' : 'bg-white/10 text-[#9ec5e6]'
                     }`}
                   >
-                    {group.rows.length.toLocaleString('th-TH')}
+                    {(data.byClassCounts?.[group.classKey] ?? group.rows.length).toLocaleString(
+                      'th-TH',
+                    )}
                   </span>
                 </button>
               );
@@ -647,7 +733,7 @@ export const LeaderboardDashboardSection: React.FC<LeaderboardDashboardSectionPr
           </div>
         </div>
 
-        {loading ? (
+        {loading || classFilterLoading ? (
           <div className="flex min-h-[160px] items-center justify-center gap-2.5 text-xs text-[#9ec5e6]">
             <Loader2 className="h-5 w-5 animate-spin text-[#f2d38a]" aria-hidden="true" />
             <span>กำลังจัดอันดับแยกตามอาชีพ...</span>

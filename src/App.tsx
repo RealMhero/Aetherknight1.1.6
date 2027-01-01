@@ -84,6 +84,7 @@ import {
 } from './firebase/client';
 import { buildGameServerUrl } from './config/gameServerConfig';
 import {
+  fetchDashboardStats,
   fetchServerStatus,
   MAINTENANCE_NOTICE_MESSAGE,
   SERVER_STATUS_POLL_MS,
@@ -1564,6 +1565,7 @@ export function App() {
         } else {
           setCloudFallbackNotice(null);
         }
+        void fetchDashboardStats(GAME_SERVER_URL, 'all', 20);
         return true;
       } catch (err) {
         if (appliedSessionKeyRef.current === expectedSessionKey) {
@@ -3329,6 +3331,7 @@ export function App() {
       setSaveStatus('saved');
       setLastSavedAt(Date.now());
       setSaveErrorMessage(null);
+      void fetchDashboardStats(GAME_SERVER_URL, 'all', 20);
     },
     [cancelPendingFlush, enforceMaintenanceDisconnect, user],
   );

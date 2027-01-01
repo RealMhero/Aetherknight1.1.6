@@ -10,7 +10,7 @@
  * - Never exposes API URLs, Worker names, endpoints, or database filenames in user-facing messages.
  */
 
-import { buildGameServerUrl } from '../config/gameServerConfig';
+import { buildGameServerUrl, GAME_SERVER_URL } from '../config/gameServerConfig';
 import { SAVE_API_KEY, SAVE_API_URL } from '../config/saveApiConfig';
 import { isAdminEmail, type CharacterClass } from '../game/mapData';
 import { containsForbiddenGmName, isSuperGmEmail } from '../shared/moderation';
@@ -81,6 +81,7 @@ export interface DashboardServerOverview {
   totalGuilds: number | null;
   topLevel: number | null;
   topPlayerName: string | null;
+  topCharacterClass?: string | null;
   topGuildLevel: number | null;
   topGuildName: string | null;
   serverStatus: 'ONLINE' | 'OFFLINE' | null;
@@ -94,11 +95,37 @@ export interface ClassLeaderboardGroup {
   rows: LeaderboardPlayerRow[];
 }
 
+export interface DashboardByClassSummaryEntry {
+  count: number;
+  rows: LeaderboardPlayerRow[];
+}
+
+export interface DashboardStatsResponse {
+  ok: boolean;
+  classFilter: string;
+  limit: number;
+  summary: {
+    totalCharacters: number;
+    guildCount: number;
+    maxLevel: number;
+    topCharacterName: string | null;
+    topCharacterClass: string | null;
+    topGuildLevel: number;
+    topGuildName: string | null;
+  };
+  byClass: Record<CoreClassKey, DashboardByClassSummaryEntry>;
+  rankings: LeaderboardPlayerRow[];
+  guilds: LeaderboardGuildRow[];
+  updatedAt: number;
+  errorMessage: string | null;
+}
+
 export interface LeaderboardDashboardData {
   overview: DashboardServerOverview;
   levelLeaderboard: LeaderboardPlayerRow[];
   guildLeaderboard: LeaderboardGuildRow[];
   byClass: Record<CoreClassKey, LeaderboardPlayerRow[]>;
+  byClassCounts?: Record<CoreClassKey, number>;
   payloadReady: boolean;
 }
 
@@ -682,6 +709,7 @@ export function createEmptyLeaderboardData(): LeaderboardDashboardData {
       totalGuilds: null,
       topLevel: null,
       topPlayerName: null,
+      topCharacterClass: null,
       topGuildLevel: null,
       topGuildName: null,
       serverStatus: null,
@@ -690,6 +718,7 @@ export function createEmptyLeaderboardData(): LeaderboardDashboardData {
     levelLeaderboard: [],
     guildLeaderboard: [],
     byClass: createEmptyByClassMap(),
+    byClassCounts: { Knight: 0, Elf: 0, Mage: 0, Assassin: 0 },
     payloadReady: false,
   };
 }
@@ -1222,10 +1251,290 @@ export async function fetchServerStatus(_force: boolean = false): Promise<Server
   };
 }
 
+let cachedLegacyRegisteredAccounts: number | null = null;
+let lastDashboardResultSnapshot: LoadLeaderboardResult | null = null;
+
+async function fetchLegacyRegisteredAccountsCount(): Promise<number | null> {
+  const firestoreCount =
+    typeof window !== 'undefined' ? await fetchRegisteredAccountsCount().catch(() => null) : null;
+  if (firestoreCount !== null) {
+    cachedLegacyRegisteredAccounts = firestoreCount;
+    return firestoreCount;
+  }
+  const baseUrl = getBaseEndpoint();
+  if (baseUrl && typeof window !== 'undefined') {
+    const legacyRes = await fetchJsonNoStore(`${baseUrl}/leaderboard/summary?_ts=${Date.now()}`);
+    const reg = legacyRes.ok ? legacyRes.parsed?.registeredAccounts ?? null : null;
+    if (reg !== null) {
+      cachedLegacyRegisteredAccounts = reg;
+      return reg;
+    }
+  }
+  return cachedLegacyRegisteredAccounts;
+}
+
+function normalizeDashboardStatsFilter(rawFilter: string): string {
+  const lower = (rawFilter || 'all').trim().toLowerCase();
+  if (lower === 'knight' || lower === 'elf' || lower === 'mage' || lower === 'assassin') {
+    return lower;
+  }
+  return 'all';
+}
+
+function createEmptyByClassCountsMap(): Record<CoreClassKey, DashboardByClassSummaryEntry> {
+  return {
+    Knight: { count: 0, rows: [] },
+    Elf: { count: 0, rows: [] },
+    Mage: { count: 0, rows: [] },
+    Assassin: { count: 0, rows: [] },
+  };
+}
+
 /**
- * Always fetches fresh dashboard summary, rankings, 4-class splits, and guilds from live server
- * with `cache: 'no-store'` and `?force=1&_ts=<timestamp>` (no localStorage cache).
- * Server Online/Offline status is derived strictly from VPS `/health` and WebSocket `isConnected()`.
+ * Fetches SQLite-backed character counts, class counts, rankings, and guilds from
+ * `GET ${apiBase}/api/dashboard?class=${classFilter}&limit=${limit}` with `cache: 'no-store'`.
+ */
+export async function fetchDashboardStats(
+  apiBase: string = GAME_SERVER_URL,
+  classFilter: string = 'all',
+  limit: number = 20,
+): Promise<DashboardStatsResponse> {
+  clearLegacyLeaderboardCaches();
+  const cleanBase = (apiBase || GAME_SERVER_URL).trim().replace(/\/+$/, '');
+  const safeFilter = normalizeDashboardStatsFilter(classFilter);
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.round(limit))) : 20;
+  const emptyByClass = createEmptyByClassCountsMap();
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), LEADERBOARD_FETCH_TIMEOUT_MS)
+      : null;
+
+  try {
+    const url = `${cleanBase}/api/dashboard?class=${encodeURIComponent(safeFilter)}&limit=${safeLimit}`;
+    const response = await fetch(url, {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/json',
+      },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const raw = (await response.json()) as unknown;
+    const root = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const source = pickObject(root, ['data', 'result', 'payload']) ?? root;
+    const summaryObj = pickObject(source, ['summary', 'overview', 'stats']) ?? {};
+
+    const rawRankings =
+      pickArray(source, ['rankings', 'levelLeaderboard', 'leaderboard', 'characters', 'players']) ?? [];
+    const sharedGmUids = new Set<string>();
+    collectGmUidsFromRaw(rawRankings, sharedGmUids);
+
+    const parsedRankings = parsePlayerRows(rawRankings, sharedGmUids);
+
+    const byClassNormalized = createEmptyByClassCountsMap();
+    const rawByClassObj = pickObject(source, ['byClass']);
+    if (rawByClassObj) {
+      const classKeyAliases: Record<CoreClassKey, readonly string[]> = {
+        Knight: ['Knight', 'knight'],
+        Elf: ['Elf', 'elf', 'Archer', 'archer'],
+        Mage: ['Mage', 'mage'],
+        Assassin: ['Assassin', 'assassin'],
+      };
+      for (const classKey of CORE_CLASS_ORDER) {
+        let entryVal: unknown;
+        for (const alias of classKeyAliases[classKey]) {
+          if (alias in rawByClassObj && rawByClassObj[alias] !== undefined) {
+            entryVal = rawByClassObj[alias];
+            break;
+          }
+        }
+        if (Array.isArray(entryVal)) {
+          const parsedRows = parsePlayerRows(entryVal, sharedGmUids, classKey);
+          byClassNormalized[classKey] = {
+            count: parsedRows.rows.length,
+            rows: parsedRows.rows,
+          };
+        } else if (entryVal && typeof entryVal === 'object') {
+          const entryObj = entryVal as Record<string, unknown>;
+          const arr = pickArray(entryObj, ['rows', 'rankings', 'items', 'list', 'characters']) ?? [];
+          const parsedRows = parsePlayerRows(arr, sharedGmUids, classKey);
+          const rawCnt = toFiniteNumber(entryObj.count ?? entryObj.total);
+          byClassNormalized[classKey] = {
+            count: rawCnt !== null ? Math.max(0, Math.round(rawCnt)) : parsedRows.rows.length,
+            rows: parsedRows.rows,
+          };
+        }
+      }
+    } else if (safeFilter === 'all') {
+      for (const row of parsedRankings.rows) {
+        byClassNormalized[row.classGroup].rows.push(row);
+      }
+      for (const key of CORE_CLASS_ORDER) {
+        byClassNormalized[key].count = byClassNormalized[key].rows.length;
+      }
+    }
+
+    const rawGuilds = pickArray(source, ['guilds', 'guildLeaderboard', 'guildRankings', 'topGuilds']) ?? [];
+    const parsedGuilds = parseGuildRows(rawGuilds, sharedGmUids, parsedRankings.rows);
+
+    const rawTotalChars = toFiniteNumber(summaryObj.totalCharacters ?? summaryObj.charactersCount);
+    const totalCharactersFromByClass = CORE_CLASS_ORDER.reduce(
+      (sum, k) => sum + byClassNormalized[k].count,
+      0,
+    );
+    const totalCharacters =
+      rawTotalChars !== null
+        ? Math.max(0, Math.round(rawTotalChars))
+        : rawByClassObj
+          ? totalCharactersFromByClass
+          : parsedRankings.rows.length;
+
+    const rawGuildCount = toFiniteNumber(
+      summaryObj.guildCount ?? summaryObj.totalGuilds ?? summaryObj.guildsCount,
+    );
+    const guildCount =
+      rawGuildCount !== null ? Math.max(0, Math.round(rawGuildCount)) : parsedGuilds.rows.length;
+
+    const rawMaxLevel = toFiniteNumber(summaryObj.maxLevel ?? summaryObj.topLevel);
+    const topFromRankings = parsedRankings.rows[0] ?? null;
+    const maxLevel =
+      rawMaxLevel !== null
+        ? Math.max(0, Math.round(rawMaxLevel))
+        : topFromRankings
+          ? topFromRankings.level
+          : 0;
+
+    const rawTopName =
+      toNonEmptyString(summaryObj.topCharacterName) ??
+      toNonEmptyString(summaryObj.topPlayerName) ??
+      topFromRankings?.name ??
+      null;
+    const topCharacterName =
+      rawTopName &&
+      rawTopName !== '-' &&
+      !isExcludedCharacterName(rawTopName) &&
+      !isRawUidString(rawTopName)
+        ? rawTopName
+        : topFromRankings?.name ?? null;
+
+    const rawTopClass = toNonEmptyString(
+      summaryObj.topCharacterClass ?? summaryObj.topClass ?? summaryObj.characterClass,
+    );
+    const topCharacterClass = rawTopClass
+      ? resolveCoreClass(rawTopClass).className
+      : topFromRankings?.className ?? null;
+
+    const topGuild = parsedGuilds.rows[0] ?? null;
+    const rawTopGuildLevel = toFiniteNumber(summaryObj.topGuildLevel);
+    const topGuildLevel =
+      topGuild?.level ?? (rawTopGuildLevel !== null ? Math.max(0, Math.round(rawTopGuildLevel)) : 0);
+    const topGuildName =
+      topGuild?.name ?? toNonEmptyString(summaryObj.topGuildName) ?? null;
+
+    const updatedAt =
+      parseTimestampMs(source.serverTime ?? source.updatedAt ?? summaryObj.updatedAt) ?? Date.now();
+
+    const statsResult: DashboardStatsResponse = {
+      ok: true,
+      classFilter: safeFilter,
+      limit: safeLimit,
+      summary: {
+        totalCharacters,
+        guildCount,
+        maxLevel,
+        topCharacterName,
+        topCharacterClass,
+        topGuildLevel,
+        topGuildName,
+      },
+      byClass: byClassNormalized,
+      rankings: parsedRankings.rows,
+      guilds: parsedGuilds.rows,
+      updatedAt,
+      errorMessage: null,
+    };
+
+    if (safeFilter === 'all' && lastDashboardResultSnapshot) {
+      const prev = lastDashboardResultSnapshot.data;
+      const mergedData: LeaderboardDashboardData = {
+        overview: {
+          ...prev.overview,
+          totalCharacters,
+          totalGuilds: guildCount,
+          topLevel: maxLevel,
+          topPlayerName: topCharacterName,
+          topCharacterClass,
+          topGuildLevel,
+          topGuildName,
+        },
+        levelLeaderboard: parsedRankings.rows,
+        guildLeaderboard: parsedGuilds.rows,
+        byClass: {
+          Knight: byClassNormalized.Knight.rows,
+          Elf: byClassNormalized.Elf.rows,
+          Mage: byClassNormalized.Mage.rows,
+          Assassin: byClassNormalized.Assassin.rows,
+        },
+        byClassCounts: {
+          Knight: byClassNormalized.Knight.count,
+          Elf: byClassNormalized.Elf.count,
+          Mage: byClassNormalized.Mage.count,
+          Assassin: byClassNormalized.Assassin.count,
+        },
+        payloadReady: true,
+      };
+      const updatedSnapshot: LoadLeaderboardResult = {
+        data: mergedData,
+        updatedAt,
+        errorMessage: null,
+      };
+      lastDashboardResultSnapshot = updatedSnapshot;
+      notifyDashboardListeners(updatedSnapshot);
+    }
+
+    return statsResult;
+  } catch (err) {
+    console.warn('[aetherknightDashboardApi] fetchDashboardStats failed:', err);
+    return {
+      ok: false,
+      classFilter: safeFilter,
+      limit: safeLimit,
+      summary: {
+        totalCharacters: 0,
+        guildCount: 0,
+        maxLevel: 0,
+        topCharacterName: null,
+        topCharacterClass: null,
+        topGuildLevel: 0,
+        topGuildName: null,
+      },
+      byClass: emptyByClass,
+      rankings: [],
+      guilds: [],
+      updatedAt: Date.now(),
+      errorMessage: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ SQLite ได้ชั่วคราว กรุณากดรีเฟรชใหม่อีกครั้ง',
+    };
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+/**
+ * Always fetches fresh dashboard summary:
+ * - Registered Accounts (`totalAccounts`) preserved from existing legacy source
+ * - Character counts, class splits (`byClass[cls].count`), rankings, maxLevel, and guilds strictly from SQLite (`GET /api/dashboard`)
+ * - Server Online/Offline status strictly from VPS `/health` and WebSocket `isConnected()`
  */
 export async function fetchDashboardSummary(
   _forceOrOptions: boolean | { force?: boolean; viewKey?: string } = false,
@@ -1233,86 +1542,59 @@ export async function fetchDashboardSummary(
   clearLegacyLeaderboardCaches();
 
   const wsConnected = isMultiplayerConnected();
-  const baseUrl = getBaseEndpoint();
-  if (!baseUrl || typeof window === 'undefined') {
-    const [vpsStatus, totalAccounts] = await Promise.all([
-      fetchServerStatus(),
-      typeof window !== 'undefined' ? fetchRegisteredAccountsCount() : Promise.resolve(null),
-    ]);
-    const data = createEmptyLeaderboardData();
-    data.overview.serverStatus = vpsStatus.serverStatus;
-    data.overview.onlinePlayers = vpsStatus.onlinePlayers;
-    data.overview.totalAccounts = totalAccounts;
-    return {
-      data,
-      updatedAt: Date.now(),
-      errorMessage: null,
-    };
-  }
-
-  const ts = Date.now();
-  const summaryQuery = `?force=1&_ts=${ts}&_t=${ts}`;
-  const [summaryRes, vpsStatus] = await Promise.all([
-    fetchJsonNoStore(`${baseUrl}/leaderboard/summary${summaryQuery}`),
+  const [sqliteStats, vpsStatus, totalAccounts] = await Promise.all([
+    fetchDashboardStats(GAME_SERVER_URL, 'all', 20),
     fetchServerStatus(),
+    fetchLegacyRegisteredAccountsCount(),
   ]);
-
-  let parsed = summaryRes.ok ? summaryRes.parsed : undefined;
-
-  if (!summaryRes.ok || !parsed?.levels || !parsed?.guilds) {
-    const lbRes = await fetchJsonNoStore(`${baseUrl}/leaderboard${summaryQuery}`);
-    if (lbRes.ok && lbRes.parsed) {
-      if (!parsed) {
-        parsed = lbRes.parsed;
-      } else {
-        parsed = {
-          ...parsed,
-          levels: parsed.levels ?? lbRes.parsed.levels,
-          guilds: parsed.guilds ?? lbRes.parsed.guilds,
-          registeredAccounts: parsed.registeredAccounts ?? lbRes.parsed.registeredAccounts,
-          charactersCount: parsed.charactersCount ?? lbRes.parsed.charactersCount,
-          guildsCount: parsed.guildsCount ?? lbRes.parsed.guildsCount,
-          topLevel: parsed.topLevel ?? lbRes.parsed.topLevel,
-          topGuildLevel: parsed.topGuildLevel ?? lbRes.parsed.topGuildLevel,
-          hasAnyField: parsed.hasAnyField || lbRes.parsed.hasAnyField,
-        };
-      }
-    }
-  }
 
   const isVpsOnline = vpsStatus.serverStatus === 'ONLINE';
   const liveOnlineCount = isVpsOnline
     ? Math.max(vpsStatus.onlinePlayers, wsConnected ? 1 : 0)
     : 0;
 
-  if (parsed && parsed.hasAnyField) {
-    const data = buildDashboardData(parsed);
-    data.overview.serverStatus = vpsStatus.serverStatus;
-    data.overview.onlinePlayers = isVpsOnline
-      ? Math.max(data.overview.onlinePlayers ?? 0, liveOnlineCount)
-      : 0;
-    if (data.overview.totalAccounts === null) {
-      data.overview.totalAccounts = await fetchRegisteredAccountsCount();
-    }
-    const result: LoadLeaderboardResult = {
-      data,
-      updatedAt: parsed.updatedAt ?? Date.now(),
-      errorMessage: null,
-    };
-    notifyDashboardListeners(result);
-    return result;
-  }
-
-  const fallbackData = createEmptyLeaderboardData();
-  fallbackData.overview.serverStatus = vpsStatus.serverStatus;
-  fallbackData.overview.onlinePlayers = liveOnlineCount;
-  fallbackData.overview.totalAccounts = await fetchRegisteredAccountsCount();
-
-  return {
-    data: fallbackData,
-    updatedAt: Date.now(),
-    errorMessage: isVpsOnline
-      ? null
-      : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ชั่วคราว กรุณากดรีเฟรชใหม่อีกครั้ง',
+  const data: LeaderboardDashboardData = {
+    overview: {
+      onlinePlayers: liveOnlineCount,
+      totalAccounts,
+      totalCharacters: sqliteStats.ok ? sqliteStats.summary.totalCharacters : null,
+      totalGuilds: sqliteStats.ok ? sqliteStats.summary.guildCount : null,
+      topLevel: sqliteStats.ok ? sqliteStats.summary.maxLevel : null,
+      topPlayerName: sqliteStats.ok ? sqliteStats.summary.topCharacterName : null,
+      topCharacterClass: sqliteStats.ok ? sqliteStats.summary.topCharacterClass : null,
+      topGuildLevel: sqliteStats.ok ? sqliteStats.summary.topGuildLevel : null,
+      topGuildName: sqliteStats.ok ? sqliteStats.summary.topGuildName : null,
+      serverStatus: vpsStatus.serverStatus,
+      patchVersion: null,
+    },
+    levelLeaderboard: sqliteStats.rankings,
+    guildLeaderboard: sqliteStats.guilds,
+    byClass: {
+      Knight: sqliteStats.byClass.Knight.rows,
+      Elf: sqliteStats.byClass.Elf.rows,
+      Mage: sqliteStats.byClass.Mage.rows,
+      Assassin: sqliteStats.byClass.Assassin.rows,
+    },
+    byClassCounts: {
+      Knight: sqliteStats.byClass.Knight.count,
+      Elf: sqliteStats.byClass.Elf.count,
+      Mage: sqliteStats.byClass.Mage.count,
+      Assassin: sqliteStats.byClass.Assassin.count,
+    },
+    payloadReady: sqliteStats.ok,
   };
+
+  const result: LoadLeaderboardResult = {
+    data,
+    updatedAt: sqliteStats.updatedAt ?? Date.now(),
+    errorMessage: sqliteStats.ok
+      ? null
+      : isVpsOnline
+        ? sqliteStats.errorMessage
+        : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ชั่วคราว กรุณากดรีเฟรชใหม่อีกครั้ง',
+  };
+
+  lastDashboardResultSnapshot = result;
+  notifyDashboardListeners(result);
+  return result;
 }

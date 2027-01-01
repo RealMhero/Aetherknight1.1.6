@@ -56,6 +56,7 @@ import {
 } from './src/shared/multiplayer.ts';
 import {
   censorChatMessage,
+  containsForbiddenGmName,
   isSuperGmEmail,
   sanitizeSafeCharacterName,
   validateCharacterName,
@@ -4596,6 +4597,227 @@ async function startServer(): Promise<void> {
     } catch (err) {
       console.error('[SQLite] DELETE /api/characters/:slotId error:', err);
       res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถลบตัวละครบนฐานข้อมูล XVer ได้' });
+    }
+  });
+
+  // GET /api/dashboard — SQLite character & ranking stats for Website Dashboard / Leaderboard
+  app.get('/api/dashboard', (req, res) => {
+    applyNoStoreHeaders(res);
+    const nowMs = Date.now();
+    const rawClassParam =
+      typeof req.query.class === 'string' ? req.query.class.trim().toLowerCase() : 'all';
+    const classFilter =
+      rawClassParam === 'knight' ||
+      rawClassParam === 'elf' ||
+      rawClassParam === 'mage' ||
+      rawClassParam === 'assassin'
+        ? rawClassParam
+        : 'all';
+    const parsedLimit = Number(req.query.limit ?? 20);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.max(1, Math.min(200, Math.round(parsedLimit)))
+      : 20;
+
+    try {
+      const rows = sqliteDb
+        .prepare(
+          `SELECT c.uid, c.slot_id, c.character_class, c.display_name, c.level, c.data_json, c.updated_at, u.email
+           FROM characters c
+           LEFT JOIN users u ON u.uid = c.uid
+           ORDER BY c.level DESC, c.updated_at ASC`,
+        )
+        .all() as Array<{
+        uid: string;
+        slot_id: string;
+        character_class: string;
+        display_name: string;
+        level: number;
+        data_json: string;
+        updated_at: number;
+        email?: string | null;
+      }>;
+
+      const excludedNames = new Set(['test', 'gm', 'admin', 'aomsin 1998', 'ออม']);
+      const isExcludedChar = (
+        name: string,
+        email: string,
+        guildName: string | null,
+      ): boolean => {
+        if (email && isSuperGmEmail(email)) return true;
+        const lowerName = name.trim().toLowerCase();
+        if (
+          !lowerName ||
+          excludedNames.has(lowerName) ||
+          lowerName.includes('gm') ||
+          lowerName.includes('test')
+        ) {
+          return true;
+        }
+        if (name.includes('ทีมงาน') || containsForbiddenGmName(name)) return true;
+        if (guildName) {
+          const gNorm = guildName.replace(/\s+/g, '').trim().toLowerCase();
+          if (
+            gNorm.includes('ทีมงาน') ||
+            gNorm === 'gm' ||
+            gNorm === 'staff' ||
+            gNorm === 'admin' ||
+            gNorm.includes('test')
+          ) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const classLabelMap: Record<
+        'knight' | 'elf' | 'mage' | 'assassin',
+        'Knight' | 'Elf' | 'Mage' | 'Assassin'
+      > = {
+        knight: 'Knight',
+        elf: 'Elf',
+        mage: 'Mage',
+        assassin: 'Assassin',
+      };
+
+      const byClassBuckets: Record<
+        'Knight' | 'Elf' | 'Mage' | 'Assassin',
+        Array<Record<string, unknown>>
+      > = {
+        Knight: [],
+        Elf: [],
+        Mage: [],
+        Assassin: [],
+      };
+
+      const allCharacters: Array<{
+        entryId: string;
+        uid: string;
+        slotId: string;
+        name: string;
+        displayName: string;
+        characterClass: 'knight' | 'elf' | 'mage' | 'assassin';
+        className: 'Knight' | 'Elf' | 'Mage' | 'Assassin';
+        level: number;
+        exp: number;
+        guildName: string | null;
+      }> = [];
+
+      for (const r of rows) {
+        let payload: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(r.data_json) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            payload = parsed as Record<string, unknown>;
+          }
+        } catch {
+          payload = {};
+        }
+        const clsLower = (r.character_class || '').trim().toLowerCase();
+        if (
+          clsLower !== 'knight' &&
+          clsLower !== 'elf' &&
+          clsLower !== 'mage' &&
+          clsLower !== 'assassin'
+        ) {
+          continue;
+        }
+        const email = typeof r.email === 'string' ? r.email : '';
+        const name = (r.display_name || '').trim();
+        const rawGuildName = typeof payload.guildName === 'string' ? payload.guildName.trim() : '';
+        const guildName = rawGuildName && rawGuildName !== '-' ? rawGuildName : null;
+        if (isExcludedChar(name, email, guildName) || payload.isGm === true) {
+          continue;
+        }
+        const expNum = Number(payload.exp ?? payload.totalExp ?? 0);
+        const levelNum = Math.max(1, Math.round(Number(r.level) || 1));
+        const validClass = clsLower as 'knight' | 'elf' | 'mage' | 'assassin';
+        const classLabel = classLabelMap[validClass];
+        const entry = {
+          entryId: `${r.uid}_${r.slot_id}`,
+          uid: r.uid,
+          slotId: r.slot_id,
+          name,
+          displayName: name,
+          characterClass: validClass,
+          className: classLabel,
+          level: levelNum,
+          exp: Number.isFinite(expNum) ? Math.max(0, Math.round(expNum)) : 0,
+          guildName,
+        };
+        allCharacters.push(entry);
+        byClassBuckets[classLabel].push(entry);
+      }
+
+      allCharacters.sort((a, b) => (b.level !== a.level ? b.level - a.level : b.exp - a.exp));
+
+      const filteredSource =
+        classFilter === 'all'
+          ? allCharacters
+          : allCharacters.filter((c) => c.characterClass === classFilter);
+
+      const rankings = filteredSource.slice(0, limit).map((c, idx) => ({
+        ...c,
+        rank: idx + 1,
+      }));
+
+      const byClass = {
+        Knight: {
+          count: byClassBuckets.Knight.length,
+          rows: byClassBuckets.Knight.slice(0, limit).map((c, idx) => ({ ...c, rank: idx + 1 })),
+        },
+        Elf: {
+          count: byClassBuckets.Elf.length,
+          rows: byClassBuckets.Elf.slice(0, limit).map((c, idx) => ({ ...c, rank: idx + 1 })),
+        },
+        Mage: {
+          count: byClassBuckets.Mage.length,
+          rows: byClassBuckets.Mage.slice(0, limit).map((c, idx) => ({ ...c, rank: idx + 1 })),
+        },
+        Assassin: {
+          count: byClassBuckets.Assassin.length,
+          rows: byClassBuckets.Assassin.slice(0, limit).map((c, idx) => ({ ...c, rank: idx + 1 })),
+        },
+      };
+
+      const guildRows = Array.from(guilds.values())
+        .filter((g) => !isExcludedChar(g.name, '', g.name) && !isExcludedChar(g.leaderName, '', null))
+        .map((g) => ({
+          guildId: g.id,
+          name: g.name,
+          leaderName: g.leaderName,
+          level: Math.max(1, Math.round(Number(g.level ?? 1))),
+          memberCount: Array.isArray(g.members) ? g.members.length : 0,
+          totalPower: Math.max(0, Math.round(Number(g.totalPoints ?? g.points ?? 0))),
+        }))
+        .sort((a, b) => {
+          if (b.level !== a.level) return b.level - a.level;
+          if (b.memberCount !== a.memberCount) return b.memberCount - a.memberCount;
+          return b.totalPower - a.totalPower;
+        })
+        .map((g, idx) => ({ ...g, rank: idx + 1 }));
+
+      const topChar = allCharacters[0] ?? null;
+      const topGuild = guildRows[0] ?? null;
+
+      res.json({
+        ok: true,
+        summary: {
+          totalCharacters: allCharacters.length,
+          guildCount: guildRows.length,
+          maxLevel: topChar ? topChar.level : 0,
+          topCharacterName: topChar ? topChar.name : null,
+          topCharacterClass: topChar ? topChar.className : null,
+          topGuildLevel: topGuild ? topGuild.level : 0,
+          topGuildName: topGuild ? topGuild.name : null,
+        },
+        byClass,
+        rankings,
+        guilds: guildRows,
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      console.error('[SQLite] GET /api/dashboard error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถโหลดข้อมูลแดชบอร์ดจาก SQLite ได้' });
     }
   });
 
