@@ -462,6 +462,25 @@ export async function xverCreateCharacter(
   });
 }
 
+export async function patchCharacterProgress(
+  user: User,
+  slotId: CharacterSlotId,
+  patch: {
+    level?: number;
+    classId?: string;
+    payload?: Record<string, unknown>;
+  },
+): Promise<XverMutateCharacterResponse> {
+  return requestXverApi<XverMutateCharacterResponse>(
+    user,
+    `/api/characters/${encodeURIComponent(slotId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    },
+  );
+}
+
 export async function xverUpdateCharacter(
   user: User,
   slotId: CharacterSlotId,
