@@ -11,6 +11,15 @@ export type PingListener = (pingMs: number | null) => void;
 
 export const MULTIPLAYER_WS_URL = 'wss://ws.aetherknight.online/ws';
 
+const connectedClients = new Set<MultiplayerClient>();
+
+export function isConnected(): boolean {
+  for (const client of connectedClients) {
+    if (client.isConnected()) return true;
+  }
+  return false;
+}
+
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<ServerMessageListener>();
@@ -54,11 +63,12 @@ export class MultiplayerClient {
     this.ws = ws;
 
     ws.onopen = () => {
-      if (this.disposed) {
+      if (this.ws !== ws || this.disposed) {
         ws.close();
         return;
       }
       this.connected = true;
+      connectedClients.add(this);
       this.startHeartbeat();
       if (this.lastJoinPayload) {
         this.send({ type: 'join_world', player: this.lastJoinPayload });
@@ -68,7 +78,7 @@ export class MultiplayerClient {
     };
 
     ws.onmessage = (ev) => {
-      if (this.disposed) return;
+      if (this.ws !== ws || this.disposed) return;
       let parsed: ServerToClientMessage;
       try {
         parsed = JSON.parse(String(ev.data)) as ServerToClientMessage;
@@ -97,9 +107,11 @@ export class MultiplayerClient {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
       this.stopHeartbeat();
       this.ws = null;
       this.connected = false;
+      connectedClients.delete(this);
       this.pendingPingSentAt = null;
       if (this.pingMs !== null) {
         this.pingMs = null;
@@ -110,7 +122,14 @@ export class MultiplayerClient {
     };
 
     ws.onerror = () => {
-      // onclose handles reconnect cleanly
+      if (this.ws !== ws) return;
+      if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+        try {
+          ws.close();
+        } catch {
+          // onclose handles reconnect cleanly
+        }
+      }
     };
   }
 
@@ -151,7 +170,7 @@ export class MultiplayerClient {
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.openSocket();
-    }, 1800);
+    }, 3000);
   }
 
   private emitConnectionState(): void {
@@ -231,6 +250,7 @@ export class MultiplayerClient {
     this.lastJoinPayload = null;
     this.selfId = null;
     this.connected = false;
+    connectedClients.delete(this);
     this.pendingPingSentAt = null;
     if (this.pingMs !== null) {
       this.pingMs = null;

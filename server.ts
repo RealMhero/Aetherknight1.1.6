@@ -2748,7 +2748,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/health', (_req, res) => {
+  app.get(['/health', '/api/health'], (_req, res) => {
     const onlinePlayers = Array.from(clients.values()).filter(
       (c) => Boolean(c.player) && c.ws.readyState === WebSocket.OPEN,
     ).length;

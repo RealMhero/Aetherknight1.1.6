@@ -13,6 +13,7 @@
 import { SAVE_API_KEY, SAVE_API_URL } from '../config/saveApiConfig';
 import { isAdminEmail, type CharacterClass } from '../game/mapData';
 import { containsForbiddenGmName, isSuperGmEmail } from '../shared/moderation';
+import { isConnected as isMultiplayerConnected } from '../network/multiplayerClient';
 
 /**
  * รายชื่อตัวละครที่ต้องการซ่อนออกจากหน้าเว็บและตารางอันดับทั้งหมด (ไม่สนตัวพิมพ์เล็ก-ใหญ่)
@@ -1131,20 +1132,27 @@ async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayer
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? window.setTimeout(() => controller.abort(), 3_000) : null;
   try {
-    const res = await fetch(`/api/health?_ts=${Date.now()}`, {
+    const res = await fetch(`https://ws.aetherknight.online/health?_ts=${Date.now()}`, {
       method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
       cache: 'no-store',
-      headers: { Accept: 'application/json' },
       ...(controller ? { signal: controller.signal } : {}),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.error(
+        `[aetherknightDashboardApi] /health check failed: HTTP ${res.status} ${res.statusText}`.trim(),
+      );
+      return null;
+    }
     const json = (await res.json()) as { ok?: unknown; onlinePlayers?: unknown };
     const count = toFiniteNumber(json.onlinePlayers);
     return {
       ok: json.ok === true,
       onlinePlayers: count !== null ? Math.max(0, Math.round(count)) : 0,
     };
-  } catch {
+  } catch (err) {
+    console.error('[aetherknightDashboardApi] /health fetch error:', err);
     return null;
   } finally {
     if (timer !== null) window.clearTimeout(timer);
@@ -1153,11 +1161,25 @@ async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayer
 
 /**
  * Fetches live server status and online player count (`cache: 'no-store'`),
- * attaching `?force=1&_ts=<timestamp>` always.
+ * prioritizing live WebSocket `isConnected` state from `multiplayerClient.ts`.
  */
 export async function fetchServerStatus(_force: boolean = false): Promise<ServerStatusResult> {
+  const wsConnected = isMultiplayerConnected();
   const baseUrl = getBaseEndpoint();
   if (!baseUrl || typeof window === 'undefined') {
+    if (typeof window !== 'undefined') {
+      const localHealth = await fetchLocalGameHealthOnline();
+      if (wsConnected || localHealth?.ok) {
+        return {
+          ok: true,
+          onlinePlayers: Math.max(localHealth?.onlinePlayers ?? 0, wsConnected ? 1 : 0),
+          serverStatus: 'ONLINE',
+          uptimeSec: null,
+        };
+      }
+    } else if (wsConnected) {
+      return { ok: true, onlinePlayers: 1, serverStatus: 'ONLINE', uptimeSec: null };
+    }
     return { ok: false, onlinePlayers: 0, serverStatus: 'OFFLINE', uptimeSec: null };
   }
 
@@ -1169,9 +1191,10 @@ export async function fetchServerStatus(_force: boolean = false): Promise<Server
   ]);
 
   const localOnline = localHealth?.ok ? localHealth.onlinePlayers : 0;
+  const minLiveOnline = Math.max(localOnline, wsConnected ? 1 : 0);
 
   if (res.ok && res.parsed && res.parsed.serverStatus === 'ONLINE') {
-    const mergedOnline = Math.max(res.parsed.onlinePlayers ?? 0, localOnline);
+    const mergedOnline = Math.max(res.parsed.onlinePlayers ?? 0, minLiveOnline);
     return {
       ok: true,
       onlinePlayers: mergedOnline,
@@ -1184,13 +1207,22 @@ export async function fetchServerStatus(_force: boolean = false): Promise<Server
   if (statusRes.ok && statusRes.parsed && statusRes.parsed.serverStatus === 'ONLINE') {
     const mergedOnline = Math.max(
       statusRes.parsed.onlinePlayers ?? res.parsed?.onlinePlayers ?? 0,
-      localOnline,
+      minLiveOnline,
     );
     return {
       ok: true,
       onlinePlayers: mergedOnline,
       serverStatus: 'ONLINE',
       uptimeSec: statusRes.parsed.uptimeSec ?? res.parsed?.uptimeSec ?? null,
+    };
+  }
+
+  if (wsConnected || localHealth?.ok) {
+    return {
+      ok: true,
+      onlinePlayers: minLiveOnline,
+      serverStatus: 'ONLINE',
+      uptimeSec: statusRes.parsed?.uptimeSec ?? res.parsed?.uptimeSec ?? null,
     };
   }
 
@@ -1206,10 +1238,16 @@ export async function fetchDashboardSummary(
 ): Promise<LoadLeaderboardResult> {
   clearLegacyLeaderboardCaches();
 
+  const wsConnected = isMultiplayerConnected();
   const baseUrl = getBaseEndpoint();
   if (!baseUrl || typeof window === 'undefined') {
+    const data = createEmptyLeaderboardData();
+    if (wsConnected) {
+      data.overview.serverStatus = 'ONLINE';
+      data.overview.onlinePlayers = 1;
+    }
     return {
-      data: createEmptyLeaderboardData(),
+      data,
       updatedAt: null,
       errorMessage: 'ไม่สามารถเชื่อมต่อข้อมูลเซิร์ฟเวอร์ได้ในขณะนี้',
     };
@@ -1245,13 +1283,14 @@ export async function fetchDashboardSummary(
     }
   }
 
+  const liveOnline = wsConnected || Boolean(localHealth?.ok);
+  const minLiveOnline = Math.max(localHealth?.ok ? localHealth.onlinePlayers : 0, wsConnected ? 1 : 0);
+
   if (parsed && parsed.hasAnyField) {
     const data = buildDashboardData(parsed);
-    if (data.overview.serverStatus === 'ONLINE' && localHealth?.ok) {
-      data.overview.onlinePlayers = Math.max(
-        data.overview.onlinePlayers ?? 0,
-        localHealth.onlinePlayers,
-      );
+    if (liveOnline) {
+      data.overview.serverStatus = 'ONLINE';
+      data.overview.onlinePlayers = Math.max(data.overview.onlinePlayers ?? 0, minLiveOnline);
     }
     const result: LoadLeaderboardResult = {
       data,
@@ -1262,13 +1301,15 @@ export async function fetchDashboardSummary(
     return result;
   }
 
-  const offlineData = createEmptyLeaderboardData();
-  offlineData.overview.serverStatus = 'OFFLINE';
-  offlineData.overview.onlinePlayers = 0;
+  const fallbackData = createEmptyLeaderboardData();
+  fallbackData.overview.serverStatus = liveOnline ? 'ONLINE' : 'OFFLINE';
+  fallbackData.overview.onlinePlayers = liveOnline ? minLiveOnline : 0;
 
   return {
-    data: offlineData,
+    data: fallbackData,
     updatedAt: Date.now(),
-    errorMessage: 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ชั่วคราว กรุณากดรีเฟรชใหม่อีกครั้ง',
+    errorMessage: liveOnline
+      ? null
+      : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ชั่วคราว กรุณากดรีเฟรชใหม่อีกครั้ง',
   };
 }

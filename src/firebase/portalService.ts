@@ -28,6 +28,7 @@ import { PATCH_VERSION } from '../game/assetDownloader';
 import type { CharacterClass, CharacterSlotId, PlayerSaveData } from '../game/mapData';
 import { isAdminEmail } from '../game/mapData';
 import { ARMOR_SET_ORDER } from '../game/progression';
+import { isConnected as isMultiplayerConnected } from '../network/multiplayerClient';
 import { containsForbiddenGmName, isSuperGmEmail } from '../shared/moderation';
 import {
   auth,
@@ -411,23 +412,33 @@ export async function fetchLiveServerHealth(): Promise<{
   serverReachable: boolean;
   onlinePlayers: number;
 }> {
+  const wsConnected = isMultiplayerConnected();
   try {
-    const healthResp = await fetch('/api/health', {
+    const healthResp = await fetch('https://ws.aetherknight.online/health', {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
       cache: 'no-store',
       signal: AbortSignal.timeout(3500),
     });
     if (!healthResp.ok) {
-      return { serverReachable: false, onlinePlayers: 0 };
+      console.error(
+        `[portalService] /health check failed: HTTP ${healthResp.status} ${healthResp.statusText}`.trim(),
+      );
+      return { serverReachable: wsConnected, onlinePlayers: wsConnected ? 1 : 0 };
     }
     const json = (await healthResp.json()) as { ok?: boolean; onlinePlayers?: number };
-    const serverReachable = Boolean(json.ok ?? true);
+    const healthReachable = Boolean(json.ok ?? true);
     const onlinePlayers =
       typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)
-        ? Math.max(0, Math.round(json.onlinePlayers))
-        : 0;
-    return { serverReachable, onlinePlayers };
-  } catch {
-    return { serverReachable: false, onlinePlayers: 0 };
+        ? Math.max(wsConnected ? 1 : 0, Math.round(json.onlinePlayers))
+        : wsConnected
+          ? 1
+          : 0;
+    return { serverReachable: wsConnected || healthReachable, onlinePlayers };
+  } catch (err) {
+    console.error('[portalService] /health fetch error:', err);
+    return { serverReachable: wsConnected, onlinePlayers: wsConnected ? 1 : 0 };
   }
 }
 
@@ -1107,17 +1118,29 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
     getDocs(query(collection(db, 'guilds'), limit(200))).catch(() => null),
   ]);
 
-  let realOnlinePlayers = 0;
+  const wsConnected = isMultiplayerConnected();
+  let realOnlinePlayers = wsConnected ? 1 : 0;
   try {
-    const healthResp = await fetch('/api/health', { signal: AbortSignal.timeout(3000) });
+    const healthResp = await fetch('https://ws.aetherknight.online/health', {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(3000),
+    });
     if (healthResp.ok) {
       const json = (await healthResp.json()) as { onlinePlayers?: number };
       if (typeof json.onlinePlayers === 'number' && Number.isFinite(json.onlinePlayers)) {
-        realOnlinePlayers = Math.max(0, Math.round(json.onlinePlayers));
+        realOnlinePlayers = Math.max(wsConnected ? 1 : 0, Math.round(json.onlinePlayers));
       }
+    } else {
+      console.error(
+        `[portalService] /health sync failed: HTTP ${healthResp.status} ${healthResp.statusText}`.trim(),
+      );
     }
-  } catch {
-    realOnlinePlayers = 0;
+  } catch (err) {
+    console.error('[portalService] /health sync fetch error:', err);
+    realOnlinePlayers = wsConnected ? 1 : 0;
   }
 
   // Chunked batch writer so large backfills never hit the 500-op Firestore limit

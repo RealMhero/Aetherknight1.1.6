@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { isConnected as isMultiplayerConnected } from '../../network/multiplayerClient';
 
 export interface PingBadgeProps {
   wsConnected: boolean;
@@ -8,8 +9,9 @@ export interface PingBadgeProps {
 
 /**
  * Displays real network latency (ms) beside the Hide UI toggle.
- * Prefers WebSocket RTT from MultiplayerClient; falls back to a lightweight
- * same-origin HEAD /api/health probe when disconnected. Paused when tab is hidden.
+ * Prefers WebSocket RTT & connection state from MultiplayerClient; falls back to a lightweight
+ * CORS GET https://ws.aetherknight.online/health probe (no credentials, no extra headers)
+ * when disconnected. Paused when tab is hidden.
  */
 export const PingBadge: React.FC<PingBadgeProps> = React.memo(({
   wsConnected,
@@ -17,9 +19,10 @@ export const PingBadge: React.FC<PingBadgeProps> = React.memo(({
   compact = false,
 }) => {
   const [httpPingMs, setHttpPingMs] = useState<number | null>(null);
+  const effectiveWsConnected = wsConnected || isMultiplayerConnected();
 
   useEffect(() => {
-    if (wsConnected && wsPingMs !== null) return;
+    if (effectiveWsConnected && wsPingMs !== null) return;
     let cancelled = false;
     let timerId: number | null = null;
     let activeController: AbortController | null = null;
@@ -27,13 +30,16 @@ export const PingBadge: React.FC<PingBadgeProps> = React.memo(({
     const probe = async () => {
       if (cancelled) return;
       if (typeof document !== 'undefined' && document.hidden) return;
+      if (isMultiplayerConnected() && wsPingMs !== null) return;
       activeController?.abort();
       const ctrl = new AbortController();
       activeController = ctrl;
       const start = performance.now();
       try {
-        const res = await fetch('/api/health', {
-          method: 'HEAD',
+        const res = await fetch('https://ws.aetherknight.online/health', {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
           cache: 'no-store',
           signal: ctrl.signal,
         });
@@ -41,10 +47,14 @@ export const PingBadge: React.FC<PingBadgeProps> = React.memo(({
           const ms = Math.max(1, Math.min(9999, Math.round(performance.now() - start)));
           setHttpPingMs(ms);
         } else if (!cancelled) {
+          console.error(
+            `[PingBadge] /health check failed: HTTP ${res.status} ${res.statusText}`.trim(),
+          );
           setHttpPingMs(null);
         }
-      } catch {
+      } catch (err) {
         if (!cancelled && !ctrl.signal.aborted) {
+          console.error('[PingBadge] /health fetch error:', err);
           setHttpPingMs(null);
         }
       }
@@ -66,9 +76,9 @@ export const PingBadge: React.FC<PingBadgeProps> = React.memo(({
       if (timerId !== null) window.clearInterval(timerId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [wsConnected, wsPingMs]);
+  }, [effectiveWsConnected, wsPingMs]);
 
-  const effectiveMs = wsConnected && wsPingMs !== null ? wsPingMs : httpPingMs;
+  const effectiveMs = effectiveWsConnected && wsPingMs !== null ? wsPingMs : httpPingMs;
 
   const tone =
     effectiveMs === null
