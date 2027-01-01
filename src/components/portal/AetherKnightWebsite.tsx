@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
+import { buildGameServerUrl } from '../../config/gameServerConfig';
 import {
   AlertTriangle,
   Bell,
@@ -697,8 +698,10 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
     setSupportBusy(true);
     try {
       const idToken = await user.getIdToken();
-      const res = await fetch('/api/support-report', {
+      const res = await fetch(buildGameServerUrl('/api/support-report'), {
         method: 'POST',
+        mode: 'cors',
+        credentials: 'omit',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,

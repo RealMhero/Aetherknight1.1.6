@@ -81,6 +81,7 @@ import {
   testConnection,
   USE_REALTIME_DATABASE,
 } from './firebase/client';
+import { buildGameServerUrl } from './config/gameServerConfig';
 import {
   fetchServerStatus,
   MAINTENANCE_NOTICE_MESSAGE,
@@ -88,6 +89,7 @@ import {
 } from './firebase/aetherknightDashboardApi';
 import {
   subscribeConnectionState,
+  subscribeForceSave,
   WS_DISCONNECT_OFFLINE_MS,
 } from './network/multiplayerClient';
 import {
@@ -2526,6 +2528,13 @@ export function App() {
   }, [screen, flushPlayerProgress]);
 
   useEffect(() => {
+    if (screen !== 'playing') return;
+    return subscribeForceSave(() => {
+      void flushPlayerProgress(true);
+    });
+  }, [screen, flushPlayerProgress]);
+
+  useEffect(() => {
     const handleOnlineRecover = () => {
       const activeUser = auth.currentUser;
       if (!activeUser) return;
@@ -4674,9 +4683,15 @@ export function App() {
 
       // 1. Check live multiplayer server registry before reserving or deducting gold
       try {
-        const resp = await fetch(`/api/guilds/check?name=${encodeURIComponent(cleanName)}`, {
-          signal: AbortSignal.timeout(4000),
-        });
+        const resp = await fetch(
+          buildGameServerUrl(`/api/guilds/check?name=${encodeURIComponent(cleanName)}`),
+          {
+            method: 'GET',
+            mode: 'cors',
+            credentials: 'omit',
+            signal: AbortSignal.timeout(4000),
+          },
+        );
         if (resp.ok) {
           const checkJson = (await resp.json()) as { available?: boolean; reason?: string };
           if (checkJson.available === false) {

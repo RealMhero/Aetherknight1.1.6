@@ -447,4 +447,5 @@ export type ServerToClientMessage =
   | { type: 'trade_complete'; result: TradeCompletePayload }
   | { type: 'trade_closed'; tradeSessionId: string; reason: 'cancelled' | 'disconnected' | 'aborted' | 'pvp' | 'map_changed' | 'dead'; message: string }
   | { type: 'social_notice'; ok: boolean; text: string }
+  | { type: 'force_save'; reason?: string }
   | { type: 'pong'; t: number; serverTime: number };

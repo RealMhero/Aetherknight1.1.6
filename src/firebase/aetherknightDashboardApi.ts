@@ -10,6 +10,7 @@
  * - Never exposes API URLs, Worker names, endpoints, or database filenames in user-facing messages.
  */
 
+import { buildGameServerUrl } from '../config/gameServerConfig';
 import { SAVE_API_KEY, SAVE_API_URL } from '../config/saveApiConfig';
 import { isAdminEmail, type CharacterClass } from '../game/mapData';
 import { containsForbiddenGmName, isSuperGmEmail } from '../shared/moderation';
@@ -1140,7 +1141,7 @@ async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayer
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = controller ? window.setTimeout(() => controller.abort(), 3_500) : null;
   try {
-    const res = await fetch(`https://ws.aetherknight.online/health?_ts=${Date.now()}`, {
+    const res = await fetch(buildGameServerUrl(`/health?_ts=${Date.now()}`), {
       method: 'GET',
       mode: 'cors',
       credentials: 'omit',

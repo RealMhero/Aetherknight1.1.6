@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { buildGameServerUrl } from '../../config/gameServerConfig';
 import { isConnected as isMultiplayerConnected } from '../../network/multiplayerClient';
 
 export interface PingBadgeProps {
@@ -36,7 +37,7 @@ export const PingBadge: React.FC<PingBadgeProps> = React.memo(({
       activeController = ctrl;
       const start = performance.now();
       try {
-        const res = await fetch('https://ws.aetherknight.online/health', {
+        const res = await fetch(buildGameServerUrl('/health'), {
           method: 'GET',
           mode: 'cors',
           credentials: 'omit',

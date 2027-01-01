@@ -7,9 +7,11 @@
  * `SAVE_API_KEY`, `AK_API_KEY`, `VITE_AK_API_KEY`) — never hardcoded in source.
  */
 
+import { buildGameServerUrl } from './gameServerConfig';
+
 export const DEFAULT_SAVE_API_URL = 'https://aetherknight-save.sova2519.workers.dev';
 export const DEFAULT_SAVE_API_KEY = '';
-export const SAVE_API_PROXY_BASE = '/api/save-proxy';
+export const SAVE_API_PROXY_BASE = buildGameServerUrl('/api/save-proxy');
 
 function readEnvVar(...names: string[]): string {
   const viteEnv =

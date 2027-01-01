@@ -3,6 +3,7 @@ import fs from 'fs';
 import http from 'http';
 import nodemailer from 'nodemailer';
 import path from 'path';
+import readline from 'readline';
 import { fileURLToPath } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -717,6 +718,7 @@ let nextDropSeq = 1;
 let nextChatSeq = 1;
 let nextSocialSeq = 1;
 let nextTradeSeq = 1;
+let serverMaintenanceMode = false;
 
 function sendToClient(ws: WebSocket, msg: ServerToClientMessage): void {
   if (ws.readyState === WebSocket.OPEN) {
@@ -2769,9 +2771,22 @@ async function startServer(): Promise<void> {
     const onlinePlayers = Array.from(clients.values()).filter(
       (c) => Boolean(c.player) && c.ws.readyState === WebSocket.OPEN,
     ).length;
+    if (serverMaintenanceMode) {
+      res.status(503).json({
+        ok: false,
+        status: 'maintenance',
+        maintenance: true,
+        online: 0,
+        onlinePlayers: 0,
+        maps: mapInstances.size,
+        serverTime: Date.now(),
+      });
+      return;
+    }
     res.json({
       ok: true,
       status: 'ok',
+      maintenance: false,
       online: onlinePlayers,
       onlinePlayers,
       maps: mapInstances.size,
@@ -3258,6 +3273,19 @@ async function startServer(): Promise<void> {
       }
 
       if (msg.type === 'join_world') {
+        if (serverMaintenanceMode) {
+          sendToClient(ws, {
+            type: 'social_notice',
+            ok: false,
+            text: 'เซิร์ฟเวอร์กำลังปิดปรับปรุงชั่วคราว กรุณาลองใหม่ภายหลัง',
+          });
+          try {
+            ws.close(4001, 'Server maintenance');
+          } catch {
+            // ignore close error
+          }
+          return;
+        }
         const identity = extractClientIdentity(msg.player ?? {});
         if (identity.accountUid) conn.accountUid = identity.accountUid;
         if (identity.slotId) conn.slotId = identity.slotId;
@@ -4853,8 +4881,340 @@ async function startServer(): Promise<void> {
 
   setInterval(stepServerWorld, SIM_DT_MS);
 
+  const disconnectClientFromConsole = (target: ClientConn, reasonText: string, closeCode = 4000) => {
+    const targetId = target.id;
+    const prevPlayer = target.player;
+    if (target.tradeId) {
+      cancelActiveTradeForClient(target, 'disconnected', 'คู่ค้าถูกตัดการเชื่อมต่อ ระบบยกเลิกการเทรดอัตโนมัติแล้ว');
+    } else {
+      purgePendingTradeInvitesForClient(targetId);
+    }
+    if (target.pvpMatchId) {
+      const match = pvpMatches.get(target.pvpMatchId);
+      if (match) {
+        const winnerId = match.playerA === targetId ? match.playerB : match.playerA;
+        endPvpMatch(match.id, winnerId, 'disconnect');
+      }
+    }
+    const prevInstanceKey = prevPlayer ? getClientInstanceKey(target, prevPlayer.mapId) : 'public';
+    if (target.partyId) {
+      markPlayerOfflineInParty(target);
+    }
+    if (target.guildId) {
+      const gId = target.guildId;
+      target.guildId = undefined;
+      clients.delete(targetId);
+      syncGuildToMembers(gId);
+    } else {
+      clients.delete(targetId);
+    }
+    if (prevPlayer) {
+      broadcastToInstance(prevPlayer.mapId, prevInstanceKey, { type: 'player_left', playerId: targetId });
+    }
+    try {
+      sendToClient(target.ws, { type: 'social_notice', ok: false, text: reasonText });
+    } catch {
+      // ignore send error
+    }
+    try {
+      target.ws.close(closeCode, reasonText.slice(0, 100));
+    } catch {
+      try {
+        target.ws.terminate();
+      } catch {
+        // ignore terminate error
+      }
+    }
+  };
+
+  const forceSpawnBossInInstance = (inst: ServerMapInstance): boolean => {
+    const b = inst.bossMonster;
+    if (!b) return false;
+    inst.bossRespawnTimer = BOSS_RESPAWN_SEC;
+    b.x = b.homeX;
+    b.z = b.homeZ;
+    b.y = b.biome === 'pharaoh_temple' ? b.homeY : groundHeightAt(b.x, b.z, b.biome);
+    b.hp = b.maxHp;
+    b.state = 'patrol';
+    b.stateTimer = 0;
+    b.targetPlayerId = null;
+    b.attackCooldown = 0.6;
+    b.knockX = 0;
+    b.knockZ = 0;
+    b.patrolTargetX = b.homeX;
+    b.patrolTargetZ = b.homeZ;
+    b.patrolPauseTimer = 0.9;
+    b.patrolWalkTimer = 0;
+    b.patrolBlockedTime = 0;
+    broadcastToMap(inst.mapData.mapId, {
+      type: 'monster_respawn',
+      mapId: inst.mapData.mapId,
+      monster: toNetworkMonster(b),
+    });
+    emitSystemChat(
+      `[Console] บอส ${b.stats.name} (Lv.${b.stats.level}) ปรากฏตัวใน "${inst.mapData.name}" แล้ว!`,
+      inst.mapData.mapId,
+    );
+    return true;
+  };
+
+  const printConsoleHelp = () => {
+    console.log(
+      [
+        '=== AetherKnight XVer Server Console Commands ===',
+        '  help                      - แสดงรายการคำสั่งทั้งหมด',
+        '  status                    - ดูสถานะเซิร์ฟเวอร์ ออนไลน์ แมพ ปาร์ตี้ กิลด์ และ RAM',
+        '  players                   - ดูรายชื่อผู้เล่นออนไลน์ทั้งหมด (ID, ชื่อ, เลเวล, แมพ, UID)',
+        '  maps                      - ดูรายชื่อ mapId ทั้งหมดและสถานะบอส',
+        '  say <ข้อความ>             - ประกาศข้อความระบบเข้าแชทเกมถึงทุกคน',
+        '  kick <ชื่อ|id|uid> [เหตุผล] - เตะผู้เล่นออกจากเซิร์ฟเวอร์ทันที',
+        '  spawnboss [mapId|all]     - เรียก/รีเซ็ตบอสทันทีในแมพที่ระบุ (หรือ all)',
+        '  maintenance <on|off|status> - เปิด/ปิดโหมดปิดปรับปรุงเซิร์ฟเวอร์',
+        '  saveall                   - สั่งให้ผู้เล่นออนไลน์ทุกคนซิงก์เซฟทันที (Worker/Firestore)',
+        '  stop                      - บันทึกและปิดเซิร์ฟเวอร์อย่างปลอดภัย',
+        '=================================================',
+      ].join('\n'),
+    );
+  };
+
+  let shuttingDown = false;
+  const runConsoleCommand = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    const normalizedLine = line.startsWith('/') ? line.slice(1).trim() : line;
+    if (!normalizedLine) return;
+
+    const firstSpace = normalizedLine.search(/\s/);
+    const cmd = (firstSpace === -1 ? normalizedLine : normalizedLine.slice(0, firstSpace)).toLowerCase();
+    const rest = firstSpace === -1 ? '' : normalizedLine.slice(firstSpace + 1).trim();
+
+    if (cmd === 'help' || cmd === '?') {
+      printConsoleHelp();
+      return;
+    }
+
+    if (cmd === 'status') {
+      const joined = Array.from(clients.values()).filter(
+        (c) => Boolean(c.player) && c.ws.readyState === WebSocket.OPEN,
+      );
+      const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+      const upSec = Math.floor(process.uptime());
+      console.log(
+        `[Console] Status=${serverMaintenanceMode ? 'MAINTENANCE' : 'ONLINE'} | Online=${joined.length} (Sockets=${clients.size}) | Maps=${mapInstances.size} | Parties=${parties.size} | Guilds=${guilds.size} | Uptime=${upSec}s | RAM=${rssMb}MB`,
+      );
+      return;
+    }
+
+    if (cmd === 'players' || cmd === 'list') {
+      const joined = Array.from(clients.values()).filter((c) => Boolean(c.player));
+      if (joined.length === 0) {
+        console.log('[Console] ไม่มีผู้เล่นออนไลน์อยู่ในขณะนี้');
+        return;
+      }
+      console.log(`[Console] ผู้เล่นออนไลน์ (${joined.length} คน):`);
+      for (const c of joined) {
+        const p = c.player!;
+        console.log(
+          `  - [${c.id}] ${p.name} (Lv.${p.level} ${p.characterClass ?? 'knight'}) | map=${p.mapId} | uid=${c.accountUid ?? '-'} | guild=${p.guildName ?? '-'}`,
+        );
+      }
+      return;
+    }
+
+    if (cmd === 'maps') {
+      console.log(`[Console] รายชื่อแมพ (${mapInstances.size} แมพ):`);
+      for (const [mId, inst] of mapInstances.entries()) {
+        const bossStatus = inst.bossMonster
+          ? `${inst.bossMonster.stats.name} (${inst.bossMonster.state === 'dead' ? `ตาย เหลือ ${Math.ceil(inst.bossRespawnTimer)}s` : `HP ${Math.round(inst.bossMonster.hp)}/${inst.bossMonster.maxHp}`})`
+          : 'ไม่มีบอส';
+        console.log(`  - ${mId} (${inst.mapData.name}) | ${bossStatus}`);
+      }
+      return;
+    }
+
+    if (cmd === 'say' || cmd === 'announce' || cmd === 'bc') {
+      if (!rest) {
+        console.log('[Console] วิธีใช้: say <ข้อความที่ต้องการประกาศ>');
+        return;
+      }
+      emitSystemChat(`[ประกาศจากระบบ] ${rest}`);
+      console.log(`[Console] ประกาศเข้าแชทเกมแล้ว: "${rest}"`);
+      return;
+    }
+
+    if (cmd === 'kick') {
+      if (!rest) {
+        console.log('[Console] วิธีใช้: kick <ชื่อตัวละคร|connId|uid> [เหตุผล]');
+        return;
+      }
+      const spIdx = rest.search(/\s/);
+      const targetQuery = (spIdx === -1 ? rest : rest.slice(0, spIdx)).trim();
+      const reason =
+        (spIdx === -1 ? '' : rest.slice(spIdx + 1).trim()) ||
+        'ถูกผู้ดูแลระบบตัดการเชื่อมต่อออกจากเซิร์ฟเวอร์';
+      const queryLower = targetQuery.toLowerCase();
+
+      const allConns = Array.from(clients.values());
+      const exactMatches = allConns.filter(
+        (c) =>
+          c.id.toLowerCase() === queryLower ||
+          (c.accountUid && c.accountUid.toLowerCase() === queryLower) ||
+          (c.player?.name && c.player.name.toLowerCase() === queryLower),
+      );
+      const matches =
+        exactMatches.length > 0
+          ? exactMatches
+          : allConns.filter(
+              (c) => c.player?.name && c.player.name.toLowerCase().includes(queryLower),
+            );
+
+      if (matches.length === 0) {
+        console.log(`[Console] ไม่พบผู้เล่น "${targetQuery}" ที่ออนไลน์อยู่`);
+        return;
+      }
+      if (matches.length > 1 && exactMatches.length === 0) {
+        console.log(
+          `[Console] พบชื่อใกล้เคียงหลายรายการ: ${matches.map((m) => `${m.player?.name ?? m.id}(${m.id})`).join(', ')} — กรุณาระบุชื่อให้ชัดเจนหรือใช้ connId`,
+        );
+        return;
+      }
+      for (const target of matches) {
+        const label = target.player ? `${target.player.name} (${target.id})` : target.id;
+        disconnectClientFromConsole(target, reason, 4002);
+        console.log(`[Console] เตะผู้เล่น ${label} สำเร็จ (${reason})`);
+      }
+      return;
+    }
+
+    if (cmd === 'spawnboss') {
+      if (!rest) {
+        console.log('[Console] วิธีใช้: spawnboss <mapId|all> (พิมพ์ "maps" เพื่อดู mapId ทั้งหมด)');
+        return;
+      }
+      if (rest.toLowerCase() === 'all') {
+        let count = 0;
+        for (const inst of mapInstances.values()) {
+          if (forceSpawnBossInInstance(inst)) count++;
+        }
+        console.log(`[Console] รีสปอนบอสสำเร็จทั้งหมด ${count} แมพ`);
+        return;
+      }
+      const inst =
+        mapInstances.get(rest) ??
+        Array.from(mapInstances.values()).find(
+          (v) => v.mapData.mapId.toLowerCase() === rest.toLowerCase(),
+        );
+      if (!inst) {
+        console.log(`[Console] ไม่พบแมพ "${rest}" — พิมพ์ "maps" เพื่อดูรายชื่อ mapId`);
+        return;
+      }
+      if (!inst.bossMonster) {
+        console.log(`[Console] แมพ "${inst.mapData.mapId}" ไม่มีบอสให้สปอน`);
+        return;
+      }
+      forceSpawnBossInInstance(inst);
+      console.log(
+        `[Console] เสกบอส ${inst.bossMonster.stats.name} ในแมพ ${inst.mapData.mapId} สำเร็จ`,
+      );
+      return;
+    }
+
+    if (cmd === 'maintenance' || cmd === 'maint') {
+      const arg = rest.toLowerCase();
+      if (!arg || arg === 'status') {
+        console.log(
+          `[Console] โหมดปิดปรับปรุง (Maintenance): ${serverMaintenanceMode ? 'ON (เปิดอยู่)' : 'OFF (ปิดอยู่)'}`,
+        );
+        return;
+      }
+      if (arg === 'on' || arg === 'true' || arg === '1') {
+        serverMaintenanceMode = true;
+        emitSystemChat('เซิร์ฟเวอร์กำลังเข้าสู่โหมดปิดปรับปรุง กรุณาออกจากเกมชั่วคราว');
+        broadcastToAll({ type: 'force_save', reason: 'maintenance' });
+        const count = clients.size;
+        setTimeout(() => {
+          for (const c of Array.from(clients.values())) {
+            disconnectClientFromConsole(c, 'เซิร์ฟเวอร์ปิดปรับปรุงชั่วคราว', 4001);
+          }
+          console.log(`[Console] เปิดโหมด Maintenance แล้ว (ตัดการเชื่อมต่อ ${count} ซ็อกเก็ต)`);
+        }, 400);
+        return;
+      }
+      if (arg === 'off' || arg === 'false' || arg === '0') {
+        serverMaintenanceMode = false;
+        console.log('[Console] ปิดโหมด Maintenance แล้ว — เซิร์ฟเวอร์กลับมา ONLINE พร้อมรับผู้เล่น');
+        return;
+      }
+      console.log('[Console] วิธีใช้: maintenance <on|off|status>');
+      return;
+    }
+
+    if (cmd === 'saveall') {
+      const activeSockets = Array.from(clients.values()).filter(
+        (c) => Boolean(c.player) && c.ws.readyState === WebSocket.OPEN,
+      ).length;
+      broadcastToAll({ type: 'force_save', reason: 'console_saveall' });
+      emitSystemChat('ระบบกำลังบันทึกข้อมูลตัวละครทั้งหมด...');
+      console.log(
+        `[Console] ส่งคำสั่ง saveall ไปยังผู้เล่นออนไลน์ ${activeSockets} คน (บันทึกลง Save Worker + Firestore) แล้ว`,
+      );
+      return;
+    }
+
+    if (cmd === 'stop' || cmd === 'quit' || cmd === 'exit') {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      console.log('[Console] กำลังสั่งบันทึกข้อมูลผู้เล่นและปิดเซิร์ฟเวอร์อย่างปลอดภัย...');
+      emitSystemChat('เซิร์ฟเวอร์กำลังปิดทำการชั่วคราว กำลังบันทึกข้อมูล...');
+      broadcastToAll({ type: 'force_save', reason: 'server_shutdown' });
+      setTimeout(() => {
+        clearInterval(heartbeatInterval);
+        for (const c of Array.from(clients.values())) {
+          try {
+            c.ws.close(1001, 'Server shutting down');
+          } catch {
+            // ignore close error
+          }
+        }
+        wss.close(() => {
+          server.close(() => {
+            console.log('[Console] ปิดเซิร์ฟเวอร์เรียบร้อยแล้ว');
+            process.exit(0);
+          });
+        });
+        setTimeout(() => process.exit(0), 2500).unref();
+      }, 600);
+      return;
+    }
+
+    console.log(`[Console] ไม่รู้จักคำสั่ง "${cmd}" — พิมพ์ "help" เพื่อดูคำสั่งทั้งหมด`);
+  };
+
+  if (process.stdin && !process.stdin.destroyed) {
+    try {
+      const rl = readline.createInterface({
+        input: process.stdin,
+        terminal: Boolean(process.stdin.isTTY),
+      });
+      rl.on('line', (line) => {
+        try {
+          runConsoleCommand(line);
+        } catch (cmdErr) {
+          console.error('[Console] Command error:', cmdErr);
+        }
+      });
+      rl.on('close', () => {
+        // Keep server running even when stdin closes (e.g., background/nohup)
+      });
+    } catch {
+      // Ignore stdin attach errors in restricted environments
+    }
+  }
+
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Aetherknight Server] Running on http://0.0.0.0:${PORT} (ws path /ws)`);
+    console.log(
+      `[Aetherknight Server] Running on http://0.0.0.0:${PORT} (ws path /ws) — Type "help" for XVer console commands`,
+    );
   });
 }
 

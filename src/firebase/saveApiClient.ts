@@ -65,8 +65,8 @@ async function ensureSameOriginProxyAvailable(): Promise<boolean> {
     try {
       const res = await fetch(`${SAVE_API_PROXY_BASE}/config`, {
         method: 'GET',
-        mode: 'same-origin',
-        credentials: 'same-origin',
+        mode: 'cors',
+        credentials: 'omit',
         cache: 'no-store',
         ...(controller ? { signal: controller.signal } : {}),
       });
@@ -285,8 +285,9 @@ async function performSaveApiLoadRequest(
 
     const res = await fetch(url, {
       method: 'GET',
-      mode: isProxy ? 'same-origin' : 'cors',
-      credentials: isProxy ? 'same-origin' : 'omit',
+      mode: 'cors',
+      credentials: 'omit',
+      cache: 'no-store',
       headers,
       ...(controller ? { signal: controller.signal } : {}),
     });
@@ -460,8 +461,8 @@ async function performSaveApiPostRequest(
 
     const res = await fetch(url, {
       method: 'POST',
-      mode: isProxy ? 'same-origin' : 'cors',
-      credentials: isProxy ? 'same-origin' : 'omit',
+      mode: 'cors',
+      credentials: 'omit',
       headers,
       body: JSON.stringify(payload),
       ...(controller ? { signal: controller.signal } : {}),
@@ -632,8 +633,8 @@ export function sendSaveApiKeepalive(
     };
     return fetch(url, {
       method: 'POST',
-      mode: isProxy ? 'same-origin' : 'cors',
-      credentials: isProxy ? 'same-origin' : 'omit',
+      mode: 'cors',
+      credentials: 'omit',
       headers,
       body,
       ...(canKeepalive ? { keepalive: true } : {}),

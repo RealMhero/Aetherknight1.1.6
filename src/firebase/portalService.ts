@@ -23,6 +23,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
+import { buildGameServerUrl } from '../config/gameServerConfig';
 import { WEBSITE_THEME } from '../config/websiteTheme';
 import { PATCH_VERSION } from '../game/assetDownloader';
 import type { CharacterClass, CharacterSlotId, PlayerSaveData } from '../game/mapData';
@@ -414,7 +415,7 @@ export async function fetchLiveServerHealth(): Promise<{
 }> {
   const wsConnected = isMultiplayerConnected();
   try {
-    const healthResp = await fetch('https://ws.aetherknight.online/health', {
+    const healthResp = await fetch(buildGameServerUrl('/health'), {
       method: 'GET',
       mode: 'cors',
       credentials: 'omit',
@@ -1197,7 +1198,7 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
   const wsConnected = isMultiplayerConnected();
   let realOnlinePlayers = wsConnected ? 1 : 0;
   try {
-    const healthResp = await fetch('https://ws.aetherknight.online/health', {
+    const healthResp = await fetch(buildGameServerUrl('/health'), {
       method: 'GET',
       mode: 'cors',
       credentials: 'omit',

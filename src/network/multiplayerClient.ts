@@ -1,3 +1,4 @@
+import { GAME_SERVER_WS_URL } from '../config/gameServerConfig.ts';
 import type { CharacterClass } from '../game/mapData.ts';
 import type { ArmorSetTier, EquippedGearMap } from '../game/progression.ts';
 import type {
@@ -14,7 +15,7 @@ export type ServerMessageListener = (msg: ServerToClientMessage) => void;
 export type ConnectionStateListener = (connected: boolean, selfId: string | null) => void;
 export type PingListener = (pingMs: number | null) => void;
 
-export const MULTIPLAYER_WS_URL = 'wss://ws.aetherknight.online/ws';
+export const MULTIPLAYER_WS_URL = GAME_SERVER_WS_URL;
 export const WS_DISCONNECT_OFFLINE_MS = 5_000;
 
 const VALID_ARMOR_SETS: ReadonlySet<ArmorSetTier> = new Set([
@@ -311,10 +312,19 @@ export function getDisconnectedDurationMs(): number {
   return Math.max(0, Date.now() - lastDisconnectedAt);
 }
 
+const globalForceSaveListeners = new Set<(reason?: string) => void>();
+
 export function subscribeConnectionState(listener: (connected: boolean) => void): () => void {
   globalConnListeners.add(listener);
   return () => {
     globalConnListeners.delete(listener);
+  };
+}
+
+export function subscribeForceSave(listener: (reason?: string) => void): () => void {
+  globalForceSaveListeners.add(listener);
+  return () => {
+    globalForceSaveListeners.delete(listener);
   };
 }
 
@@ -516,6 +526,16 @@ export class MultiplayerClient {
           }
         }
         normalized = { type: 'chat_message', message };
+      } else if (raw.type === 'force_save') {
+        const reason = readNonEmptyString(raw.reason) || undefined;
+        normalized = { type: 'force_save', ...(reason ? { reason } : {}) };
+        for (const listener of globalForceSaveListeners) {
+          try {
+            listener(reason);
+          } catch {
+            // Ignore subscriber errors
+          }
+        }
       } else {
         normalized = raw as unknown as ServerToClientMessage;
       }

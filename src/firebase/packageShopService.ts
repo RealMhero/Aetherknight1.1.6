@@ -8,6 +8,7 @@
  *   applied to the player's character and persisted to Save API / localStorage.
  */
 
+import { buildGameServerUrl } from '../config/gameServerConfig';
 import type { CashPotionId } from '../game/inventory';
 
 export const DEFAULT_TOPUP_WORKER_URL = 'https://aetherknight-topup.sova2519.workers.dev';
@@ -205,8 +206,10 @@ export async function hydratePackageShopRuntimeConfig(): Promise<boolean> {
   }
   runtimeHydratePromise = (async () => {
     try {
-      const res = await fetch('/api/shop-config', {
+      const res = await fetch(buildGameServerUrl('/api/shop-config'), {
         method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
         cache: 'no-store',
       });
       if (!res.ok) return;
