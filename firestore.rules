@@ -78,30 +78,35 @@ service cloud.firestore {
 
     function isValidUserAccountCreate(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'cash', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'resetEpoch', 'cash', 'createdAt', 'updatedAt']) &&
         data.uid == userId &&
         data.uid == request.auth.uid &&
         data.email is string && data.email.size() <= 320 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
         (!('activeSlotId' in data) || isValidSlotId(data.activeSlotId)) &&
         (!('legacyMigrated' in data) || data.legacyMigrated is bool) &&
+        (!('resetEpoch' in data) || (data.resetEpoch is number && data.resetEpoch >= 0 && data.resetEpoch <= 10000)) &&
         (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
         (!('createdAt' in data) || data.createdAt == request.time) &&
         data.updatedAt == request.time;
     }
 
     function isValidUserAccountUpdate(data, prev, userId) {
-      return data.keys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'cash', 'createdAt', 'updatedAt']) &&
+      let d = data.diff(prev);
+      let allowed = ['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'resetEpoch', 'cash', 'createdAt', 'updatedAt'];
+      return data.keys().hasOnly(allowed) &&
         data.email is string && data.email.size() <= 320 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
         (!('uid' in data) || data.uid == userId) &&
         (!('activeSlotId' in data) || isValidSlotId(data.activeSlotId)) &&
         (!('legacyMigrated' in data) || data.legacyMigrated is bool) &&
+        (!('resetEpoch' in data) || (data.resetEpoch is number && data.resetEpoch >= 0 && data.resetEpoch <= 10000)) &&
         (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
         (!('createdAt' in data) || data.createdAt is timestamp) &&
         (!('createdAt' in prev) || !(prev.createdAt is timestamp) || data.createdAt == prev.createdAt) &&
         data.updatedAt == request.time &&
-        data.diff(prev).affectedKeys().hasOnly(['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'cash', 'createdAt', 'updatedAt']);
+        d.addedKeys().hasOnly(allowed) &&
+        d.changedKeys().hasOnly(allowed);
     }
 
     function isValidCharacterNameDoc(data) {
@@ -155,7 +160,7 @@ service cloud.firestore {
     }
 
     function isValidCashPotions(m) {
-      return m is map && m.size() <= 9 && m.keys().toSet().hasOnly([
+      return m is map && m.size() <= 9 && m.keys().hasOnly([
         'cash_exp_x2_1h', 'cash_exp_x5_10m', 'cash_guild_exp_x2_1h',
         'cash_speed_10_10m', 'cash_atk_spd_10_10m',
         'cash_atk_def_lv1_10m', 'cash_atk_def_lv2_10m', 'cash_atk_def_lv3_10m',
@@ -164,7 +169,7 @@ service cloud.firestore {
     }
 
     function isValidUtilityScrolls(m) {
-      return m is map && m.size() <= 7 && m.keys().toSet().hasOnly([
+      return m is map && m.size() <= 7 && m.keys().hasOnly([
         'option_reset_scroll', 'stat_reset_scroll', 'location_save_scroll',
         'location_warp_scroll', 'upgrade_protect_scroll', 'upgrade_chance_scroll',
         'option_seal_scroll'
@@ -186,7 +191,7 @@ service cloud.firestore {
     function isValidActiveBuffs(buffs) {
       return buffs is map &&
         buffs.size() <= 5 &&
-        buffs.keys().toSet().hasOnly(['lv5', 'lv45', 'lv45CooldownSec', 'lv45CooldownUntilMs', 'cashPotions']) &&
+        buffs.keys().hasOnly(['lv5', 'lv45', 'lv45CooldownSec', 'lv45CooldownUntilMs', 'cashPotions']) &&
         (!('lv5' in buffs) || (
           buffs.lv5 is map &&
           buffs.lv5.size() >= 3 && buffs.lv5.size() <= 4 &&
@@ -284,7 +289,7 @@ service cloud.firestore {
 
     function isValidCharacterSlotUpdate(data, prev, userId, slotId) {
       let d = data.diff(prev);
-      let changed = d.affectedKeys();
+      let changed = d.addedKeys().union(d.changedKeys());
       let removed = d.removedKeys();
       return changed.hasOnly([
           'userId', 'slotId', 'characterClass', 'displayName', 'characterNameLocked',
@@ -481,7 +486,7 @@ service cloud.firestore {
         allow update: if isOwner(userId) &&
           isValidSlotId(slotId) &&
           isValidCharacterSlotUpdate(incoming(), existing(), userId, slotId);
-        allow delete: if isOwner(userId) && isValidSlotId(slotId);
+        allow delete: if (isOwner(userId) || isVerifiedAdmin()) && isValidSlotId(slotId);
       }
 
       match /rewards/{rewardId} {
@@ -577,7 +582,7 @@ service cloud.firestore {
     // 4. Unique Character Name Locks (non-PII uniqueness registry)
     match /characterNames/{nameKey} {
       allow get: if isSignedIn() && isValidNameKey(nameKey);
-      allow list: if false;
+      allow list: if isVerifiedAdmin();
       allow create: if isSignedIn() &&
         isValidNameKey(nameKey) &&
         isValidCharacterNameDoc(incoming()) &&
@@ -588,16 +593,16 @@ service cloud.firestore {
         existing().ownerUid == request.auth.uid &&
         incoming().ownerUid == existing().ownerUid &&
         (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt']);
-      allow delete: if isSignedIn() &&
-        isValidNameKey(nameKey) &&
-        existing().ownerUid == request.auth.uid;
+        incoming().diff(existing()).addedKeys().hasOnly(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt']) &&
+        incoming().diff(existing()).changedKeys().hasOnly(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt']);
+      allow delete: if isValidNameKey(nameKey) &&
+        (isVerifiedAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
     }
 
     // 4b. Unique Guild Name Locks (non-PII global guild name registry)
     match /guildNames/{nameKey} {
       allow get: if isSignedIn() && isValidNameKey(nameKey);
-      allow list: if false;
+      allow list: if isVerifiedAdmin();
       allow create: if isSignedIn() &&
         isValidNameKey(nameKey) &&
         isValidGuildNameDoc(incoming()) &&
@@ -609,9 +614,8 @@ service cloud.firestore {
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['guildId', 'guildName', 'updatedAt']);
-      allow delete: if isSignedIn() &&
-        isValidNameKey(nameKey) &&
-        existing().ownerUid == request.auth.uid;
+      allow delete: if isValidNameKey(nameKey) &&
+        (isVerifiedAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
     }
 
     // 4c. Persistent Shared Guild Documents
@@ -647,9 +651,8 @@ service cloud.firestore {
             incoming().totalPoints == existing().totalPoints &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'pendingInviteUids', 'members', 'updatedAt']))
         );
-      allow delete: if isSignedIn() &&
-        isValidId(guildId) &&
-        existing().leaderUid == request.auth.uid;
+      allow delete: if isValidId(guildId) &&
+        (isVerifiedAdmin() || (isSignedIn() && existing().leaderUid == request.auth.uid));
     }
 
     // 4c-pub. Public Non-PII Guild Rankings & Member Roster Display
@@ -730,7 +733,7 @@ service cloud.firestore {
       allow update: if isOwner(userId) &&
         isValidLegacyPlayerSave(incoming(), userId) &&
         incoming().userId == existing().userId;
-      allow delete: if false;
+      allow delete: if (isOwner(userId) || isVerifiedAdmin()) && isValidId(userId);
     }
 
     // 6. World Maps (Publicly readable per mapId, verified admin write only)

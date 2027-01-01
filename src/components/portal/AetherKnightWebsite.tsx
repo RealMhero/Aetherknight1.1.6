@@ -124,6 +124,7 @@ export interface AetherKnightWebsiteProps {
     characterName: string;
   }) => Promise<TopUpOrderRecord>;
   onSeedPortalAsAdmin: () => Promise<string>;
+  onWipeAllCharactersAsAdmin?: () => Promise<string>;
   characterSlots?: PlayerSaveData[];
   onRedeemCodeSuccess?: (result: RedeemCodeResult) => Promise<RedeemCodeResult | void> | RedeemCodeResult | void;
   pendingWorkerRewards?: WorkerRewardGrantPayload[];
@@ -350,6 +351,7 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
   onSignOut,
   onConfirmTopUp,
   onSeedPortalAsAdmin,
+  onWipeAllCharactersAsAdmin,
   characterSlots = [],
   onRedeemCodeSuccess,
   pendingWorkerRewards = [],
@@ -450,6 +452,9 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
   // Admin portal seeding state
   const [seedingPortal, setSeedingPortal] = useState(false);
   const [seedNotice, setSeedNotice] = useState<string | null>(null);
+  const [wipeConfirmOpen, setWipeConfirmOpen] = useState(false);
+  const [wipingAllCharacters, setWipingAllCharacters] = useState(false);
+  const [wipeNotice, setWipeNotice] = useState<string | null>(null);
 
   const [apiOverview, setApiOverview] = useState<DashboardServerOverview>(
     () => createEmptyLeaderboardData().overview,
@@ -766,6 +771,21 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
       setSeedNotice(err instanceof Error ? err.message : 'ไม่สามารถซิงค์ข้อมูลขึ้นฐานข้อมูลได้');
     } finally {
       setSeedingPortal(false);
+    }
+  };
+
+  const handleAdminWipeAll = async () => {
+    if (!onWipeAllCharactersAsAdmin || wipingAllCharacters) return;
+    setWipingAllCharacters(true);
+    setWipeNotice(null);
+    try {
+      const msg = await onWipeAllCharactersAsAdmin();
+      setWipeNotice(msg);
+      setWipeConfirmOpen(false);
+    } catch (err) {
+      setWipeNotice(err instanceof Error ? err.message : 'ไม่สามารถล้างข้อมูลตัวละครเก่าได้');
+    } finally {
+      setWipingAllCharacters(false);
     }
   };
 
@@ -2127,11 +2147,11 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
                 )}
 
                 {isAdmin && (
-                  <div className="border-t border-[#c59b4d]/20 pt-3">
+                  <div className="space-y-2 border-t border-[#c59b4d]/20 pt-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        disabled={seedingPortal}
+                        disabled={seedingPortal || wipingAllCharacters}
                         onClick={() => void handleAdminSeed()}
                         className="inline-flex items-center gap-1.5 rounded-[4px] border border-[#c59b4d]/45 bg-[#1a1610] px-3 py-1.5 text-xs font-bold text-[#e7cf98] transition hover:border-[#e0b868] disabled:opacity-50"
                       >
@@ -2142,8 +2162,52 @@ export const AetherKnightWebsite: React.FC<AetherKnightWebsiteProps> = ({
                         )}
                         <span>อัปเดตข้อมูลเว็บ &amp; ล้าง GM ออกจากอันดับ (Admin)</span>
                       </button>
-                      {seedNotice && <span className="text-xs text-emerald-300">{seedNotice}</span>}
+
+                      {onWipeAllCharactersAsAdmin && !wipeConfirmOpen && (
+                        <button
+                          type="button"
+                          disabled={wipingAllCharacters || seedingPortal}
+                          onClick={() => {
+                            setWipeNotice(null);
+                            setWipeConfirmOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-[4px] border border-rose-500/45 bg-rose-950/60 px-3 py-1.5 text-xs font-bold text-rose-200 transition hover:border-rose-400 hover:bg-rose-900/70 disabled:opacity-50"
+                        >
+                          <Skull className="h-3.5 w-3.5" />
+                          <span>ล้างตัวละครเก่าทั้งหมด เริ่มต้นใหม่ (Admin)</span>
+                        </button>
+                      )}
                     </div>
+
+                    {wipeConfirmOpen && onWipeAllCharactersAsAdmin && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-rose-500/50 bg-rose-950/70 px-3 py-2 text-xs text-rose-100">
+                        <span>
+                          ยืนยันลบตัวละครเก่า ชื่อตัวละคร อันดับ และกิลด์ทั้งหมดบนฐานข้อมูล? (ยอด Cash คงเดิม)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={wipingAllCharacters}
+                            onClick={() => setWipeConfirmOpen(false)}
+                            className="rounded border border-white/20 bg-black/30 px-2.5 py-1 font-semibold text-white/85 hover:bg-black/50 disabled:opacity-50"
+                          >
+                            ยกเลิก
+                          </button>
+                          <button
+                            type="button"
+                            disabled={wipingAllCharacters}
+                            onClick={() => void handleAdminWipeAll()}
+                            className="inline-flex items-center gap-1 rounded border border-rose-400/70 bg-rose-600 px-3 py-1 font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                          >
+                            {wipingAllCharacters && <Loader2 className="h-3 w-3 animate-spin" />}
+                            <span>ยืนยันล้างทั้งหมด</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {seedNotice && <p className="text-xs text-emerald-300">{seedNotice}</p>}
+                    {wipeNotice && <p className="text-xs text-amber-300">{wipeNotice}</p>}
                   </div>
                 )}
               </div>

@@ -7,6 +7,7 @@ import { CHARACTER_SLOT_IDS, type CharacterSlotId } from '../game/mapData';
 
 export interface RemoteAccountSaveBlob {
   version: 1;
+  resetEpoch?: number;
   uid: string;
   activeSlotId: CharacterSlotId | null;
   slots: Partial<Record<CharacterSlotId, Record<string, unknown>>>;
@@ -159,8 +160,13 @@ function unwrapRemoteSaveBlob(
       ? obj.deletedSlotIds.filter(isValidSlotId)
       : undefined;
     const activeSlotId = isValidSlotId(obj.activeSlotId) ? obj.activeSlotId : null;
+    const resetEpoch =
+      typeof obj.resetEpoch === 'number' && Number.isFinite(obj.resetEpoch)
+        ? Math.max(0, Math.floor(obj.resetEpoch))
+        : undefined;
     const blob: RemoteAccountSaveBlob = {
       version: 1,
+      ...(resetEpoch !== undefined ? { resetEpoch } : {}),
       uid,
       activeSlotId,
       slots: normalizedSlots,
@@ -168,7 +174,10 @@ function unwrapRemoteSaveBlob(
       updatedAt: resolvedUpdatedAt || Date.now(),
     };
     return {
-      found: Object.keys(normalizedSlots).length > 0 || Boolean(deletedSlotIds && deletedSlotIds.length > 0),
+      found:
+        Object.keys(normalizedSlots).length > 0 ||
+        Boolean(deletedSlotIds && deletedSlotIds.length > 0) ||
+        resetEpoch !== undefined,
       blob,
       updatedAt: blob.updatedAt,
     };
@@ -261,6 +270,10 @@ export function getCachedRemoteAccountBlob(uid: string): RemoteAccountSaveBlob |
 
 export function setCachedRemoteAccountBlob(uid: string, blob: RemoteAccountSaveBlob): void {
   cachedAccountBlobs.set(uid, blob);
+}
+
+export function clearCachedRemoteAccountBlob(uid: string): void {
+  cachedAccountBlobs.delete(uid);
 }
 
 export async function isSaveApiAvailable(): Promise<boolean> {

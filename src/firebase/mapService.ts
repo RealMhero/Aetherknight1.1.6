@@ -108,6 +108,7 @@ import {
   USE_REALTIME_DATABASE,
 } from './client';
 import {
+  clearCachedRemoteAccountBlob,
   getCachedRemoteAccountBlob,
   isSaveApiAvailable,
   loadFromSaveApi,
@@ -856,12 +857,96 @@ export function computePlayerSaveDigest(snap: PlayerSaveData): string {
   return `${snap.slotId ?? ''}|${snap.characterClass}|${snap.displayName}|${snap.characterNameLocked ? 1 : 0}|${snap.guildId ?? ''}|${snap.guildName ?? ''}|${snap.guildRole ?? 'none'}|${snap.level}|${snap.exp}|${snap.monstersSlain}|${snap.bossesSlain}|${snap.manaHits}|${snap.highestDamage}|${snap.gold}|${snap.cash ?? 0}|${cashPotionsDigest}|${utilityScrollsDigest}|${savedLocationsDigest}|${sealedScrollsDigest}|${snap.hpPotions}|${snap.expPotions}|${snap.divineElixirs}|${snap.warpScrolls}|${snap.transformScrolls ?? 0}|${snap.dungeonTickets ?? 0}|${snap.transformRemainingSec ?? 0}|${snap.transformCooldownSec ?? 0}|${activeBuffsDigest}|${snap.transformUnlocked ? 1 : 0}|${snap.transformQuestStatus ?? 'not_started'}|${snap.transformQuestKills ?? 0}|${rewardsDigest}|${skillsDigest}|${snap.manaShards}|${snap.ancientKeys}|${snap.magicScrolls}|${snap.beastTrophies}|${snap.bossCores}|${snap.crystalSeals}|${snap.upgradeStonesNormal}|${snap.upgradeStonesHigh}|${snap.upgradeStonesSuper}|${snap.miningGloves}|${snap.miningGloveDurability}|${setsDigest}|${snap.equippedSet}|${snap.armorEquipped}|${snap.weaponMode}|${snap.isTransformed ? 1 : 0}|${prefsDigest}|${gearDigest}|${piecesDigest}|${upgradesDigest}|${optionsDigest}|${gearItemsDigest}|${equippedIdsDigest}|${allocDigest}|${snap.lastMapId}|${snap.lastPosX}|${snap.lastPosY ?? 0}|${snap.lastPosZ}|${snap.lastYaw}|${snap.playerHp}`;
 }
 
+export const CHARACTER_RESET_EPOCH = 3;
+
 const LOCAL_SAVE_PREFIX = 'aetherknight_player_save_v1_';
 const GUEST_UID_KEY = 'aetherknight_guest_uid_v1';
 const GUEST_NAME_KEY = 'aetherknight_guest_name_v1';
-const SEASON_WIPE_STORY_MARKER = 'aetherknight_season_wipe_v2_done';
+const SEASON_WIPE_STORY_MARKER = 'aetherknight_season_wipe_v3_done';
+const FRESH_RESET_EPOCH_STORAGE_PREFIX = 'aetherknight_fresh_reset_epoch_v3_';
 const STORY_QUEST_PREFIX = 'aetherknight_story_v1_';
 const SOCIAL_STORAGE_PREFIX = 'aetherknight_social_';
+
+function hasLocalFreshResetEpoch(uid: string): boolean {
+  if (typeof window === 'undefined' || !uid) return false;
+  try {
+    return window.localStorage.getItem(`${FRESH_RESET_EPOCH_STORAGE_PREFIX}${uid}`) === String(CHARACTER_RESET_EPOCH);
+  } catch {
+    return false;
+  }
+}
+
+function markLocalFreshResetEpoch(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    window.localStorage.setItem(`${FRESH_RESET_EPOCH_STORAGE_PREFIX}${uid}`, String(CHARACTER_RESET_EPOCH));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearAllAccountLocalStorageCaches(uid: string): void {
+  if (typeof window === 'undefined' || !uid) return;
+  clearCachedRemoteAccountBlob(uid);
+  for (const key of Array.from(lastSyncedServerData.keys())) {
+    if (key.startsWith(`${uid}:`)) {
+      lastSyncedServerData.delete(key);
+    }
+  }
+  const storages: Array<Storage | undefined> = [window.localStorage, window.sessionStorage];
+  const uidPrefixes = [
+    `${LOCAL_SAVE_PREFIX}${uid}`,
+    `aetherknight_save_${uid}_`,
+    `aetherknight_recovery_v1_${uid}_`,
+    `${STORY_QUEST_PREFIX}${uid}__`,
+    `${SOCIAL_STORAGE_PREFIX}${uid}`,
+  ];
+  for (const storage of storages) {
+    if (!storage) continue;
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < storage.length; i++) {
+        const k = storage.key(i);
+        if (!k) continue;
+        if (k === GUEST_UID_KEY || k === GUEST_NAME_KEY || k.startsWith(SOCIAL_STORAGE_PREFIX)) {
+          keysToRemove.push(k);
+          continue;
+        }
+        if (uidPrefixes.some((prefix) => k.startsWith(prefix))) {
+          keysToRemove.push(k);
+        }
+      }
+      for (const k of keysToRemove) {
+        storage.removeItem(k);
+      }
+      const rawPending = storage.getItem(PENDING_SYNC_STORAGE_KEY);
+      if (rawPending) {
+        try {
+          const parsed = JSON.parse(rawPending) as unknown;
+          if (Array.isArray(parsed)) {
+            const kept = parsed.filter(
+              (entry) =>
+                typeof entry === 'object' &&
+                entry !== null &&
+                (entry as { uid?: unknown }).uid !== uid,
+            );
+            if (kept.length > 0) {
+              storage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(kept));
+            } else {
+              storage.removeItem(PENDING_SYNC_STORAGE_KEY);
+            }
+          } else {
+            storage.removeItem(PENDING_SYNC_STORAGE_KEY);
+          }
+        } catch {
+          storage.removeItem(PENDING_SYNC_STORAGE_KEY);
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+}
 
 export function isGmAccountEmail(email: string | null | undefined): boolean {
   return isSuperGmEmail(email) || isAdminEmail(email);
@@ -2051,7 +2136,52 @@ function withFirestoreTimeout<T>(promise: Promise<T>, ms = 2800): Promise<T> {
 interface UserAccountMeta {
   activeSlotId: CharacterSlotId | null;
   legacyMigrated: boolean;
+  resetEpoch?: number;
   cash?: number;
+}
+
+const USER_ACCOUNT_ALLOWED_KEYS = new Set<string>([
+  'uid',
+  'email',
+  'displayName',
+  'activeSlotId',
+  'legacyMigrated',
+  'resetEpoch',
+  'cash',
+  'createdAt',
+  'updatedAt',
+]);
+
+const CHARACTER_NAME_DOC_ALLOWED_KEYS = new Set<string>([
+  'ownerUid',
+  'slotId',
+  'displayName',
+  'normalizedName',
+  'createdAt',
+  'updatedAt',
+]);
+
+function hasOnlyAllowedKeys(data: Record<string, unknown>, allowed: Set<string>): boolean {
+  return Object.keys(data).every((k) => allowed.has(k));
+}
+
+function buildUserLegacyCleanupFields(existingData: Record<string, unknown>): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  for (const key of Object.keys(existingData)) {
+    if (!USER_ACCOUNT_ALLOWED_KEYS.has(key)) {
+      patch[key] = deleteField();
+    }
+  }
+  if (!('createdAt' in existingData) || !isFirestoreTimestampLike(existingData.createdAt)) {
+    patch.createdAt = serverTimestamp();
+  }
+  if (
+    'activeSlotId' in existingData &&
+    !(CHARACTER_SLOT_IDS as readonly string[]).includes(String(existingData.activeSlotId ?? ''))
+  ) {
+    patch.activeSlotId = deleteField();
+  }
+  return patch;
 }
 
 async function ensureUserAccountDoc(
@@ -2060,6 +2190,7 @@ async function ensureUserAccountDoc(
   throwOnError = false,
   markLegacyMigrated = false,
   initialCash?: number,
+  extraOpts?: { resetEpoch?: number; clearActiveSlot?: boolean },
 ): Promise<UserAccountMeta> {
   const uid = user.uid;
   if (!MAP_ID_PATTERN.test(uid)) {
@@ -2072,19 +2203,25 @@ async function ensureUserAccountDoc(
     typeof initialCash === 'number' && Number.isFinite(initialCash)
       ? clampInt(initialCash, 0, 0, 100_000_000)
       : undefined;
+  const targetResetEpoch =
+    typeof extraOpts?.resetEpoch === 'number' && Number.isFinite(extraOpts.resetEpoch)
+      ? clampInt(extraOpts.resetEpoch, 0, 0, 10_000)
+      : undefined;
 
   if (USE_REALTIME_DATABASE && rtdb) {
     try {
       const snap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, userPath)), 6000);
       if (!snap.exists()) {
         const resolvedCash = clampedInitialCash ?? 0;
+        const resolvedEpoch = targetResetEpoch ?? CHARACTER_RESET_EPOCH;
         await withFirestoreTimeout(
           rtdbSet(rtdbRef(rtdb, userPath), {
             uid,
             email,
             displayName: cleanName,
             cash: resolvedCash,
-            ...(activeSlotId ? { activeSlotId } : {}),
+            resetEpoch: resolvedEpoch,
+            ...(activeSlotId && !extraOpts?.clearActiveSlot ? { activeSlotId } : {}),
             ...(markLegacyMigrated ? { legacyMigrated: true } : {}),
             createdAt: rtdbServerTimestamp(),
             updatedAt: rtdbServerTimestamp(),
@@ -2092,37 +2229,55 @@ async function ensureUserAccountDoc(
           6000,
         );
         return {
-          activeSlotId: activeSlotId ?? null,
+          activeSlotId: extraOpts?.clearActiveSlot ? null : (activeSlotId ?? null),
           legacyMigrated: Boolean(markLegacyMigrated),
+          resetEpoch: resolvedEpoch,
           cash: resolvedCash,
         };
       }
       const cur = snap.val() as Record<string, unknown>;
       const existingActiveSlot = sanitizeSlotId(cur.activeSlotId) ?? null;
       const existingMigrated = Boolean(cur.legacyMigrated);
+      const existingEpoch =
+        typeof cur.resetEpoch === 'number' && Number.isFinite(cur.resetEpoch)
+          ? clampInt(cur.resetEpoch, 0, 0, 10_000)
+          : 0;
       const existingCash =
         typeof cur.cash === 'number' && Number.isFinite(cur.cash)
           ? clampInt(cur.cash, 0, 0, 100_000_000)
           : undefined;
       const resolvedCash = existingCash ?? clampedInitialCash;
-      if (activeSlotId || (markLegacyMigrated && !existingMigrated) || (existingCash === undefined && clampedInitialCash !== undefined)) {
-        await withFirestoreTimeout(
-          rtdbSet(rtdbRef(rtdb, userPath), {
-            ...cur,
-            uid,
-            email,
-            displayName: cleanName,
-            ...(resolvedCash !== undefined ? { cash: resolvedCash } : {}),
-            ...(activeSlotId ? { activeSlotId } : existingActiveSlot ? { activeSlotId: existingActiveSlot } : {}),
-            ...(markLegacyMigrated || existingMigrated ? { legacyMigrated: true } : {}),
-            updatedAt: rtdbServerTimestamp(),
-          }),
-          6000,
-        );
+      const nextEpoch = targetResetEpoch !== undefined ? Math.max(existingEpoch, targetResetEpoch) : existingEpoch;
+      if (
+        extraOpts?.clearActiveSlot ||
+        activeSlotId ||
+        (markLegacyMigrated && !existingMigrated) ||
+        (existingCash === undefined && clampedInitialCash !== undefined) ||
+        nextEpoch !== existingEpoch
+      ) {
+        const nextRecord: Record<string, unknown> = {
+          ...cur,
+          uid,
+          email,
+          displayName: cleanName,
+          resetEpoch: nextEpoch,
+          ...(resolvedCash !== undefined ? { cash: resolvedCash } : {}),
+          ...(markLegacyMigrated || existingMigrated ? { legacyMigrated: true } : {}),
+          updatedAt: rtdbServerTimestamp(),
+        };
+        if (extraOpts?.clearActiveSlot) {
+          delete nextRecord.activeSlotId;
+        } else if (activeSlotId) {
+          nextRecord.activeSlotId = activeSlotId;
+        } else if (existingActiveSlot) {
+          nextRecord.activeSlotId = existingActiveSlot;
+        }
+        await withFirestoreTimeout(rtdbSet(rtdbRef(rtdb, userPath), nextRecord), 6000);
       }
       return {
-        activeSlotId: activeSlotId ?? existingActiveSlot,
+        activeSlotId: extraOpts?.clearActiveSlot ? null : (activeSlotId ?? existingActiveSlot),
         legacyMigrated: existingMigrated || Boolean(markLegacyMigrated),
+        resetEpoch: nextEpoch,
         ...(resolvedCash !== undefined ? { cash: resolvedCash } : {}),
       };
     } catch (err) {
@@ -2139,12 +2294,14 @@ async function ensureUserAccountDoc(
     const snap = await withFirestoreTimeout(getDocFromServer(userDocRef), 6000);
     if (!snap.exists()) {
       const resolvedCash = clampedInitialCash ?? 0;
+      const resolvedEpoch = targetResetEpoch ?? CHARACTER_RESET_EPOCH;
       const userPayload = {
         uid,
         email,
         displayName: cleanName,
         cash: resolvedCash,
-        ...(activeSlotId ? { activeSlotId } : {}),
+        resetEpoch: resolvedEpoch,
+        ...(activeSlotId && !extraOpts?.clearActiveSlot ? { activeSlotId } : {}),
         ...(markLegacyMigrated ? { legacyMigrated: true } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -2183,49 +2340,63 @@ async function ensureUserAccountDoc(
         await withFirestoreTimeout(setDoc(userDocRef, userPayload), 6000);
       }
       return {
-        activeSlotId: activeSlotId ?? null,
+        activeSlotId: extraOpts?.clearActiveSlot ? null : (activeSlotId ?? null),
         legacyMigrated: Boolean(markLegacyMigrated),
+        resetEpoch: resolvedEpoch,
         cash: resolvedCash,
       };
     }
     const existingData = snap.data() as Record<string, unknown>;
     const existingActiveSlot = sanitizeSlotId(existingData.activeSlotId) ?? null;
     const existingMigrated = Boolean(existingData.legacyMigrated);
+    const existingEpoch =
+      typeof existingData.resetEpoch === 'number' && Number.isFinite(existingData.resetEpoch)
+        ? clampInt(existingData.resetEpoch, 0, 0, 10_000)
+        : 0;
+    const nextEpoch =
+      targetResetEpoch !== undefined ? Math.max(existingEpoch, targetResetEpoch) : existingEpoch;
     const existingCash =
       typeof existingData.cash === 'number' && Number.isFinite(existingData.cash)
         ? clampInt(existingData.cash, 0, 0, 100_000_000)
         : undefined;
     const resolvedCash = existingCash ?? clampedInitialCash;
     const needsCashInit = existingCash === undefined && clampedInitialCash !== undefined;
+    const cleanupPatch = buildUserLegacyCleanupFields(existingData);
     const needsUpdate =
-      Boolean(activeSlotId && activeSlotId !== existingActiveSlot) ||
+      Boolean(extraOpts?.clearActiveSlot && existingActiveSlot) ||
+      Boolean(!extraOpts?.clearActiveSlot && activeSlotId && activeSlotId !== existingActiveSlot) ||
       Boolean(markLegacyMigrated && !existingMigrated) ||
+      (targetResetEpoch !== undefined && nextEpoch !== existingEpoch) ||
       needsCashInit ||
       !existingData.uid ||
-      !existingData.createdAt;
+      Object.keys(cleanupPatch).length > 0;
     if (needsUpdate) {
       try {
-        await withFirestoreTimeout(
-          updateDoc(userDocRef, {
-            ...(!existingData.uid ? { uid } : {}),
-            ...(!existingData.createdAt ? { createdAt: serverTimestamp() } : {}),
-            email,
-            displayName: cleanName,
-            ...(needsCashInit ? { cash: resolvedCash } : {}),
-            ...(activeSlotId ? { activeSlotId } : {}),
-            ...(markLegacyMigrated ? { legacyMigrated: true } : {}),
-            updatedAt: serverTimestamp(),
-          }),
-          6000,
-        );
+        const updatePayload: Record<string, unknown> = {
+          ...cleanupPatch,
+          ...(!existingData.uid ? { uid } : {}),
+          email,
+          displayName: cleanName,
+          ...(needsCashInit ? { cash: resolvedCash } : {}),
+          ...(extraOpts?.clearActiveSlot
+            ? { activeSlotId: deleteField() }
+            : activeSlotId
+              ? { activeSlotId }
+              : {}),
+          ...(markLegacyMigrated ? { legacyMigrated: true } : {}),
+          ...(targetResetEpoch !== undefined ? { resetEpoch: nextEpoch } : {}),
+          updatedAt: serverTimestamp(),
+        };
+        await withFirestoreTimeout(updateDoc(userDocRef, updatePayload), 6000);
       } catch (updateErr) {
         if (throwOnError) throw updateErr;
         console.warn('ensureUserAccountDoc metadata update skipped:', updateErr);
       }
     }
     return {
-      activeSlotId: activeSlotId ?? existingActiveSlot,
+      activeSlotId: extraOpts?.clearActiveSlot ? null : (activeSlotId ?? existingActiveSlot),
       legacyMigrated: existingMigrated || Boolean(markLegacyMigrated),
+      resetEpoch: nextEpoch,
       ...(resolvedCash !== undefined ? { cash: resolvedCash } : {}),
     };
   } catch (err) {
@@ -2672,6 +2843,7 @@ function buildRemoteAccountBlobForMutation(
   const deletedList = Array.from(deletedSet);
   return {
     version: 1,
+    resetEpoch: CHARACTER_RESET_EPOCH,
     uid,
     activeSlotId: resolvedActive,
     slots: nextSlots,
@@ -2699,6 +2871,180 @@ function stableJson(val: unknown): string {
   }
 }
 
+export async function wipeAccountCharactersForFreshStart(
+  user: User,
+  options?: {
+    remoteBlob?: RemoteAccountSaveBlob | null;
+    saveApiConfigured?: boolean;
+  },
+): Promise<{ cash: number }> {
+  const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const uid = activeUser.uid;
+  if (!MAP_ID_PATTERN.test(uid)) {
+    throw new Error('รหัสผู้ใช้ไม่ถูกต้อง');
+  }
+
+  let preservedCash = clampInt(readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
+  const candidateNames = new Set<string>();
+  const leaderGuildsToDelete = new Map<string, string>();
+
+  const collectFromRawRecord = (raw: unknown): void => {
+    if (!raw || typeof raw !== 'object') return;
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.displayName === 'string' && rec.displayName.trim()) {
+      candidateNames.add(rec.displayName.trim());
+    }
+    if (typeof rec.cash === 'number' && Number.isFinite(rec.cash)) {
+      preservedCash = Math.max(preservedCash, clampInt(rec.cash, 0, 0, 100_000_000));
+    }
+    if (
+      rec.guildRole === 'leader' &&
+      typeof rec.guildId === 'string' &&
+      MAP_ID_PATTERN.test(rec.guildId)
+    ) {
+      leaderGuildsToDelete.set(rec.guildId, typeof rec.guildName === 'string' ? rec.guildName : '');
+    }
+  };
+
+  if (options?.remoteBlob?.slots) {
+    for (const slotId of CHARACTER_SLOT_IDS) {
+      collectFromRawRecord(options.remoteBlob.slots[slotId]);
+    }
+  }
+  const localSlots = readLocalCharacterSlots(uid, true);
+  for (const slotId of CHARACTER_SLOT_IDS) {
+    collectFromRawRecord(localSlots[slotId]);
+  }
+
+  if (USE_REALTIME_DATABASE && rtdb) {
+    for (const slotId of CHARACTER_SLOT_IDS) {
+      const slotSnap = await withFirestoreTimeout(
+        rtdbGet(rtdbRef(rtdb, `users/${uid}/characters/${slotId}`)),
+        5000,
+      ).catch(() => null);
+      if (slotSnap?.exists()) {
+        collectFromRawRecord(slotSnap.val());
+        await withFirestoreTimeout(
+          rtdbRemove(rtdbRef(rtdb, `users/${uid}/characters/${slotId}`)),
+          5000,
+        ).catch(() => undefined);
+      }
+    }
+    for (const name of candidateNames) {
+      const nameKey = encodeCharacterNameKey(name);
+      const nameSnap = await withFirestoreTimeout(
+        rtdbGet(rtdbRef(rtdb, `characterNames/${nameKey}`)),
+        5000,
+      ).catch(() => null);
+      if (nameSnap?.exists() && (nameSnap.val() as { ownerUid?: string })?.ownerUid === uid) {
+        await withFirestoreTimeout(
+          rtdbRemove(rtdbRef(rtdb, `characterNames/${nameKey}`)),
+          5000,
+        ).catch(() => undefined);
+      }
+    }
+    await ensureUserAccountDoc(activeUser, undefined, false, true, preservedCash, {
+      resetEpoch: CHARACTER_RESET_EPOCH,
+      clearActiveSlot: true,
+    });
+  } else {
+    try {
+      const userSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000).catch(
+        () => null,
+      );
+      if (userSnap?.exists()) {
+        const d = userSnap.data() as Record<string, unknown>;
+        if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
+          preservedCash = clampInt(d.cash, 0, 0, 100_000_000);
+        }
+      }
+
+      const charsColRef = collection(db, 'users', uid, 'characters');
+      const colSnap = await withFirestoreTimeout(getDocsFromServer(charsColRef), 8000).catch(() => null);
+      const docIdsToDelete = new Set<string>(CHARACTER_SLOT_IDS);
+      if (colSnap) {
+        colSnap.forEach((docSnap) => {
+          docIdsToDelete.add(docSnap.id);
+          collectFromRawRecord(docSnap.data());
+        });
+      }
+
+      const legacyRootSnap = await withFirestoreTimeout(
+        getDocFromServer(doc(db, 'playerSaves', uid)),
+        6000,
+      ).catch(() => null);
+      if (legacyRootSnap?.exists()) {
+        collectFromRawRecord(legacyRootSnap.data());
+      }
+
+      for (const docId of docIdsToDelete) {
+        await withFirestoreTimeout(
+          deleteDoc(doc(db, 'users', uid, 'characters', docId)),
+          6000,
+        ).catch(() => undefined);
+      }
+      if (legacyRootSnap?.exists()) {
+        await withFirestoreTimeout(deleteDoc(doc(db, 'playerSaves', uid)), 6000).catch(() => undefined);
+      }
+      for (const slotId of CHARACTER_SLOT_IDS) {
+        await removeLeaderboardSlot(activeUser, slotId).catch(() => undefined);
+      }
+      for (const name of candidateNames) {
+        const nameKey = encodeCharacterNameKey(name);
+        const nameRef = doc(db, 'characterNames', nameKey);
+        const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000).catch(() => null);
+        if (nameSnap?.exists() && (nameSnap.data() as { ownerUid?: string })?.ownerUid === uid) {
+          await withFirestoreTimeout(deleteDoc(nameRef), 5000).catch(() => undefined);
+        }
+      }
+      for (const [guildId, guildName] of leaderGuildsToDelete.entries()) {
+        await withFirestoreTimeout(deleteDoc(doc(db, 'guilds', guildId)), 5000).catch(() => undefined);
+        await withFirestoreTimeout(deleteDoc(doc(db, 'guildRankings', guildId)), 5000).catch(() => undefined);
+        if (guildName) {
+          const gKey = encodeGuildNameKey(guildName);
+          const gNameRef = doc(db, 'guildNames', gKey);
+          const gNameSnap = await withFirestoreTimeout(getDocFromServer(gNameRef), 5000).catch(() => null);
+          if (gNameSnap?.exists() && (gNameSnap.data() as { ownerUid?: string })?.ownerUid === uid) {
+            await withFirestoreTimeout(deleteDoc(gNameRef), 5000).catch(() => undefined);
+          }
+        }
+      }
+
+      await ensureUserAccountDoc(activeUser, undefined, false, true, preservedCash, {
+        resetEpoch: CHARACTER_RESET_EPOCH,
+        clearActiveSlot: true,
+      });
+    } catch (wipeErr) {
+      console.warn('[FreshReset] Firestore cleanup partial notice:', wipeErr);
+    }
+  }
+
+  const saveApiConfigured = options?.saveApiConfigured ?? (await isSaveApiAvailable().catch(() => false));
+  if (saveApiConfigured) {
+    const nowMs = Date.now();
+    const emptyBlob: RemoteAccountSaveBlob = {
+      version: 1,
+      resetEpoch: CHARACTER_RESET_EPOCH,
+      uid,
+      activeSlotId: null,
+      slots: {},
+      deletedSlotIds: [...CHARACTER_SLOT_IDS],
+      updatedAt: nowMs,
+    };
+    await saveToSaveApi(uid, emptyBlob, nowMs).catch((err) => {
+      console.warn('[FreshReset] Save API clear skipped (using epoch marker + Firestore):', err);
+    });
+  }
+
+  clearAllAccountLocalStorageCaches(uid);
+  lastSyncedAccountCash.set(uid, preservedCash);
+  if (isGmAccountEmail(activeUser.email)) {
+    writeLocalAccountCash(uid, preservedCash);
+  }
+  markLocalFreshResetEpoch(uid);
+  return { cash: preservedCash };
+}
+
 export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterSlotsLoadResult> {
   const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const uid = activeUser.uid;
@@ -2711,200 +3057,150 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
   const slots: CharacterSlotsMap = {};
   const usedLocalNewerSlots: CharacterSlotId[] = [];
 
-  // Purge stale browser storage for non-GM users on every load
+  // Purge stale browser storage caches on load
   if (!preserveGmAccount) {
     purgeLegacyPlayerStorageCaches(null);
   }
 
-  // Primary backend: XVer Cloud Save API (`GET ${SAVE_API_URL}/load/${uid}` + `x-api-key`)
-  // while keeping Firestore `users/{uid}.cash` authoritative for PromptPay top-ups.
+  let saveApiProbe: Awaited<ReturnType<typeof loadFromSaveApi>> | null = null;
   try {
-    const saveApiProbe = await loadFromSaveApi(uid);
-    if (saveApiProbe.configured) {
-      let activeSlotFromAccount: CharacterSlotId | null = null;
-      let accountCashFromAccount: number | null = null;
-      let accountDocReadOk = false;
+    saveApiProbe = await loadFromSaveApi(uid);
+  } catch (err) {
+    const errDetail = err instanceof Error ? err.message : String(err ?? 'Unknown Save API error');
+    console.warn(
+      `[SaveAPI] Load failed — falling back to Firebase Firestore (users/${uid}/characters):`,
+      errDetail,
+    );
+    saveApiProbe = null;
+  }
 
-      if (USE_REALTIME_DATABASE && rtdb) {
-        const meta = await ensureUserAccountDoc(activeUser).catch(
-          (): UserAccountMeta => ({ activeSlotId: null, legacyMigrated: false }),
-        );
+  let activeSlotFromAccount: CharacterSlotId | null = null;
+  let accountCashFromAccount: number | null = null;
+  let accountResetEpoch = 0;
+  let accountDocExists = false;
+  let accountDocReadOk = false;
+
+  if (USE_REALTIME_DATABASE && rtdb) {
+    const meta = await ensureUserAccountDoc(activeUser).catch(
+      (): UserAccountMeta => ({ activeSlotId: null, legacyMigrated: false, resetEpoch: 0 }),
+    );
+    accountDocReadOk = true;
+    accountDocExists = true;
+    activeSlotFromAccount = meta.activeSlotId;
+    accountResetEpoch = meta.resetEpoch ?? 0;
+    if (typeof meta.cash === 'number' && Number.isFinite(meta.cash)) {
+      accountCashFromAccount = clampInt(meta.cash, 0, 0, 100_000_000);
+      lastSyncedAccountCash.set(uid, accountCashFromAccount);
+    }
+  } else {
+    await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000)
+      .then((snap) => {
         accountDocReadOk = true;
-        activeSlotFromAccount = meta.activeSlotId;
-        if (typeof meta.cash === 'number' && Number.isFinite(meta.cash)) {
-          accountCashFromAccount = clampInt(meta.cash, 0, 0, 100_000_000);
-          lastSyncedAccountCash.set(uid, accountCashFromAccount);
-        }
-      } else {
-        await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000)
-          .then((snap) => {
-            accountDocReadOk = true;
-            if (snap.exists()) {
-              const d = snap.data() as Record<string, unknown>;
-              activeSlotFromAccount = sanitizeSlotId(d.activeSlotId) ?? null;
-              if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
-                accountCashFromAccount = clampInt(d.cash, 0, 0, 100_000_000);
-                lastSyncedAccountCash.set(uid, accountCashFromAccount);
-              }
-            }
-          })
-          .catch(() => undefined);
-      }
-
-      const deletedSet = new Set<CharacterSlotId>(saveApiProbe.blob?.deletedSlotIds ?? []);
-
-      if (saveApiProbe.found && saveApiProbe.blob) {
-        for (const slotId of CHARACTER_SLOT_IDS) {
-          const raw = saveApiProbe.blob.slots[slotId];
-          if (raw && typeof raw === 'object') {
-            const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
-            lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
-            const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || saveApiProbe.updatedAt;
-            const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
-            const strictSlotSave: PlayerSaveData = {
-              ...parsed,
-              userId: uid,
-              slotId,
-              ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
-            };
-            const localMeta = preserveGmAccount
-              ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
-              : null;
-            if (
-              localMeta &&
-              localMeta.save.characterClass === strictSlotSave.characterClass &&
-              localMeta.updatedAt > serverUpdatedAt + 1000
-            ) {
-              const mergedNewer: PlayerSaveData = {
-                ...localMeta.save,
-                userId: uid,
-                slotId,
-                characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
-                displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
-                saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
-                updatedAt: localMeta.updatedAt,
-              };
-              slots[slotId] = mergedNewer;
-              usedLocalNewerSlots.push(slotId);
-              enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
-            } else {
-              slots[slotId] = strictSlotSave;
-              writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
-              removePendingSyncEntry(uid, slotId);
-              void syncCharacterToLeaderboard(activeUser, strictSlotSave);
-            }
-          } else {
-            const localMeta = preserveGmAccount
-              ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
-              : null;
-            const hasPending = preserveGmAccount
-              ? readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId)
-              : false;
-            if (localMeta && hasPending && !deletedSet.has(slotId)) {
-              slots[slotId] = localMeta.save;
-              usedLocalNewerSlots.push(slotId);
-            } else {
-              removeLocalCharacterSlot(uid, slotId, !preserveGmAccount);
-            }
+        if (snap.exists()) {
+          accountDocExists = true;
+          const d = snap.data() as Record<string, unknown>;
+          activeSlotFromAccount = sanitizeSlotId(d.activeSlotId) ?? null;
+          accountResetEpoch =
+            typeof d.resetEpoch === 'number' && Number.isFinite(d.resetEpoch)
+              ? clampInt(d.resetEpoch, 0, 0, 10_000)
+              : 0;
+          if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
+            accountCashFromAccount = clampInt(d.cash, 0, 0, 100_000_000);
+            lastSyncedAccountCash.set(uid, accountCashFromAccount);
           }
         }
-      } else if (preserveGmAccount) {
-        // GM account preservation: recover local pending slots or perform 1-time Firestore legacy read so GM never loses data
-        const localSlots = readLocalCharacterSlots(uid, true);
-        for (const slotId of CHARACTER_SLOT_IDS) {
-          if (localSlots[slotId] && !deletedSet.has(slotId)) {
-            slots[slotId] = localSlots[slotId];
-          }
-        }
+      })
+      .catch(() => undefined);
+  }
 
-        if (Object.keys(slots).length === 0 && !USE_REALTIME_DATABASE) {
-          try {
-            const legacyCharsSnap = await withFirestoreTimeout(
-              getDocsFromServer(collection(db, 'users', uid, 'characters')),
-              8000,
-            );
-            legacyCharsSnap.forEach((docSnap) => {
-              if ((CHARACTER_SLOT_IDS as readonly string[]).includes(docSnap.id)) {
-                const slotId = docSnap.id as CharacterSlotId;
-                if (deletedSet.has(slotId)) return;
-                const raw = docSnap.data() as Record<string, unknown>;
-                const parsed = parsePlayerSaveDoc(uid, { ...raw, userId: uid, slotId }, fallbackName, allowGm);
-                const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt) || Date.now();
-                slots[slotId] = { ...parsed, userId: uid, slotId, updatedAt: serverUpdatedAt };
-                lastSyncedServerData.set(`${uid}:${slotId}`, { ...raw, userId: uid, slotId });
-              }
-            });
-            if (Object.keys(slots).length === 0) {
-              const legacyRoot = await withFirestoreTimeout(getDocFromServer(doc(db, 'playerSaves', uid)), 6000).catch(() => null);
-              if (legacyRoot && legacyRoot.exists()) {
-                const legacyRaw = legacyRoot.data() as Record<string, unknown>;
-                const parsed = parsePlayerSaveDoc(uid, { ...legacyRaw, userId: uid, slotId: 'slot_1' }, fallbackName, allowGm);
-                slots.slot_1 = { ...parsed, userId: uid, slotId: 'slot_1', updatedAt: Date.now() };
-              }
-            }
-          } catch {
-            // Firestore legacy check is strictly best-effort
-          }
-        }
+  const saveWorkerNeedsWipe = Boolean(
+    saveApiProbe?.found && (saveApiProbe.blob?.resetEpoch ?? 0) < CHARACTER_RESET_EPOCH,
+  );
+  const accountNeedsWipe = accountDocReadOk
+    ? !accountDocExists
+      ? !hasLocalFreshResetEpoch(uid)
+      : accountResetEpoch < CHARACTER_RESET_EPOCH
+    : !hasLocalFreshResetEpoch(uid);
 
-        // If GM characters were rescued, seed them up to the Save API once
-        const rescuedSlots = CHARACTER_SLOT_IDS.filter((id) => Boolean(slots[id]));
-        if (rescuedSlots.length > 0) {
-          const seedNow = Date.now();
-          const seedSlotRecords: Partial<Record<CharacterSlotId, Record<string, unknown>>> = {};
-          for (const id of rescuedSlots) {
-            const s = slots[id]!;
-            seedSlotRecords[id] = {
-              userId: uid,
-              slotId: id,
-              characterClass: sanitizeCharacterClass(s.characterClass),
-              ...buildMutableCharacterFields(activeUser, s),
-              updatedAt: extractSaveEpochMs(s.updatedAt) || seedNow,
-            };
-          }
-          const seedBlob: RemoteAccountSaveBlob = {
-            version: 1,
-            uid,
-            activeSlotId: activeSlotFromAccount ?? rescuedSlots[0],
-            slots: seedSlotRecords,
-            updatedAt: seedNow,
+  if (saveWorkerNeedsWipe || accountNeedsWipe) {
+    const wipeRes = await wipeAccountCharactersForFreshStart(activeUser, {
+      remoteBlob: saveApiProbe?.blob ?? null,
+      saveApiConfigured: Boolean(saveApiProbe?.configured),
+    });
+    activeSlotFromAccount = null;
+    accountCashFromAccount = wipeRes.cash;
+    accountResetEpoch = CHARACTER_RESET_EPOCH;
+    if (saveApiProbe?.configured) {
+      saveApiProbe = {
+        configured: true,
+        found: false,
+        blob: null,
+        updatedAt: Date.now(),
+      };
+    }
+  } else {
+    markLocalFreshResetEpoch(uid);
+  }
+
+  const deletedSet = new Set<CharacterSlotId>(saveApiProbe?.blob?.deletedSlotIds ?? []);
+
+  // Primary backend: Save Worker (`GET ${SAVE_API_URL}/load/${uid}`) when it actually holds epoch-valid slots
+  if (saveApiProbe?.configured && saveApiProbe.found && saveApiProbe.blob) {
+    for (const slotId of CHARACTER_SLOT_IDS) {
+      const raw = saveApiProbe.blob.slots[slotId];
+      if (raw && typeof raw === 'object') {
+        const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
+        lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
+        const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || saveApiProbe.updatedAt;
+        const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
+        const strictSlotSave: PlayerSaveData = {
+          ...parsed,
+          userId: uid,
+          slotId,
+          ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+        };
+        const localMeta = preserveGmAccount
+          ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
+          : null;
+        if (
+          localMeta &&
+          localMeta.save.characterClass === strictSlotSave.characterClass &&
+          localMeta.updatedAt > serverUpdatedAt + 1000
+        ) {
+          const mergedNewer: PlayerSaveData = {
+            ...localMeta.save,
+            userId: uid,
+            slotId,
+            characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
+            displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
+            saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
+            updatedAt: localMeta.updatedAt,
           };
-          setCachedRemoteAccountBlob(uid, seedBlob);
-          try {
-            await saveToSaveApi(uid, seedBlob, seedNow);
-            for (const id of rescuedSlots) {
-              removePendingSyncEntry(uid, id);
-            }
-          } catch (seedErr) {
-            console.warn('[SaveAPI] Initial seed upload failed, queued locally:', seedErr);
-            enqueuePendingSync(uid, rescuedSlots[0], slots[rescuedSlots[0]]!, seedNow, 'offline', undefined, true);
-          }
+          slots[slotId] = mergedNewer;
+          usedLocalNewerSlots.push(slotId);
+          enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
+        } else {
+          slots[slotId] = strictSlotSave;
+          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+          removePendingSyncEntry(uid, slotId);
+          void syncCharacterToLeaderboard(activeUser, strictSlotSave);
         }
       } else {
-        // Non-GM account after season wipe: start cleanly from 0 (never resurrect from localStorage or legacy Firestore collections)
-        for (const slotId of CHARACTER_SLOT_IDS) {
-          removeLocalCharacterSlot(uid, slotId, true);
-        }
+        removeLocalCharacterSlot(uid, slotId, !preserveGmAccount);
       }
+    }
 
+    if (Object.keys(slots).length > 0) {
       clearStoryQuestsForMissingSlots(uid, slots);
-
-      // Inject canonical PromptPay Cash from Firestore `users/{uid}.cash` (NEVER overridden by localStorage/Save API cache)
-      const legacySlotCashSum = clampInt(
-        CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0),
-        0,
-        0,
-        100_000_000,
-      );
       const resolvedAccountCash =
         accountCashFromAccount !== null
           ? accountCashFromAccount
-          : accountDocReadOk
-            ? legacySlotCashSum
-            : preserveGmAccount
-              ? (readLocalAccountCash(uid) ?? legacySlotCashSum)
-              : legacySlotCashSum;
-
+          : clampInt(
+              CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0),
+              0,
+              0,
+              100_000_000,
+            );
       if (preserveGmAccount) {
         writeLocalAccountCash(uid, resolvedAccountCash);
       }
@@ -2921,9 +3217,8 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
           }
         }
       }
-
       const resolvedActiveSlot =
-        (saveApiProbe.blob?.activeSlotId && slots[saveApiProbe.blob.activeSlotId]
+        (saveApiProbe.blob.activeSlotId && slots[saveApiProbe.blob.activeSlotId]
           ? saveApiProbe.blob.activeSlotId
           : null) ??
         (activeSlotFromAccount && slots[activeSlotFromAccount] ? activeSlotFromAccount : null) ??
@@ -2936,15 +3231,9 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
         usedLocalNewerSlots,
       };
     }
-  } catch (err) {
-    const errDetail = err instanceof Error ? err.message : String(err ?? 'Unknown Save API error');
-    console.warn(
-      `[SaveAPI] Load failed — falling back to Firebase Firestore (users/${uid}/characters):`,
-      errDetail,
-    );
-    // Fall through to the Firebase Firestore / RTDB loader below.
   }
 
+  // Fallback / Firestore source (covers Save Worker 404 when characters were created/saved directly on Firestore)
   try {
     if (USE_REALTIME_DATABASE && rtdb) {
       const activeRtdb = rtdb;
@@ -2960,6 +3249,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
         ),
       ]);
       CHARACTER_SLOT_IDS.forEach((slotId, index) => {
+        if (deletedSet.has(slotId)) return;
         const snap = slotSnaps[index];
         if (snap && snap.exists()) {
           const raw: Record<string, unknown> = { ...(snap.val() as Record<string, unknown>), userId: uid, slotId };
@@ -2972,51 +3262,21 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
             slotId,
             ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
           };
-          const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
-          if (
-            localMeta &&
-            localMeta.save.characterClass === strictSlotSave.characterClass &&
-            localMeta.updatedAt > serverUpdatedAt + 1000
-          ) {
-            const mergedNewer: PlayerSaveData = {
-              ...localMeta.save,
-              userId: uid,
-              slotId,
-              characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
-              displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
-              updatedAt: localMeta.updatedAt,
-            };
-            slots[slotId] = mergedNewer;
-            usedLocalNewerSlots.push(slotId);
-            enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
-          } else {
-            slots[slotId] = strictSlotSave;
-            writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
-            removePendingSyncEntry(uid, slotId);
-          }
+          slots[slotId] = strictSlotSave;
+          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+          removePendingSyncEntry(uid, slotId);
         } else {
           removeLocalCharacterSlot(uid, slotId);
         }
       });
-      let resolvedAccountCash: number;
-      if (typeof accountMeta.cash === 'number' && Number.isFinite(accountMeta.cash)) {
-        resolvedAccountCash = clampInt(accountMeta.cash, 0, 0, 100_000_000);
-        lastSyncedAccountCash.set(uid, resolvedAccountCash);
-      } else {
-        const legacySum = CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0);
-        resolvedAccountCash = clampInt(legacySum, 0, 0, 100_000_000);
-        void ensureUserAccountDoc(activeUser, accountMeta.activeSlotId ?? undefined, false, true, resolvedAccountCash);
-      }
+      const resolvedAccountCash =
+        typeof accountMeta.cash === 'number' && Number.isFinite(accountMeta.cash)
+          ? clampInt(accountMeta.cash, 0, 0, 100_000_000)
+          : clampInt(accountCashFromAccount ?? 0, 0, 0, 100_000_000);
       writeLocalAccountCash(uid, resolvedAccountCash);
       for (const slotId of CHARACTER_SLOT_IDS) {
         if (slots[slotId]) {
           slots[slotId] = { ...slots[slotId]!, cash: resolvedAccountCash };
-          writeLocalCharacterSlot(
-            uid,
-            slotId,
-            slots[slotId]!,
-            extractSaveEpochMs(slots[slotId]!.updatedAt) || Date.now(),
-          );
         }
       }
       const resolvedActiveSlot =
@@ -3030,29 +3290,6 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
         usedLocalNewerSlots,
       };
     }
-
-    // Read account metadata and character subcollection in parallel so account doc stalls never hide characters.
-    let activeSlotFromAccount: CharacterSlotId | null = null;
-    let legacyMigratedFromAccount = false;
-    let accountDocReadOk = false;
-    let accountCashFromAccount: number | null = null;
-
-    const accountMetaPromise = withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000)
-      .then((snap) => {
-        accountDocReadOk = true;
-        if (snap.exists()) {
-          const d = snap.data() as Record<string, unknown>;
-          activeSlotFromAccount = sanitizeSlotId(d.activeSlotId) ?? null;
-          legacyMigratedFromAccount = Boolean(d.legacyMigrated);
-          if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
-            accountCashFromAccount = clampInt(d.cash, 0, 0, 100_000_000);
-            lastSyncedAccountCash.set(uid, accountCashFromAccount);
-          }
-        }
-      })
-      .catch(() => {
-        // Non-blocking: ensureUserAccountDoc will run after characters load
-      });
 
     const charsColRef = collection(db, 'users', uid, 'characters');
     const fetchedRawByDocId = new Map<string, Record<string, unknown>>();
@@ -3100,7 +3337,6 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
           await loadViaDeterministicSlots();
         }
       } else {
-        // Transient cold-start timeout fallback: try deterministic slot reads once, then cached getDocs
         try {
           await loadViaDeterministicSlots();
         } catch (secondErr) {
@@ -3117,13 +3353,10 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       }
     }
 
-    await accountMetaPromise;
-
-    // 1) Map canonical slot_1..slot_4 documents first and compare updatedAt with localStorage
-    const extraOrphanDocs: Array<{ docId: string; raw: Record<string, unknown> }> = [];
     fetchedRawByDocId.forEach((raw, docId) => {
       if ((CHARACTER_SLOT_IDS as readonly string[]).includes(docId)) {
         const slotId = docId as CharacterSlotId;
+        if (deletedSet.has(slotId)) return;
         lastSyncedServerData.set(`${uid}:${slotId}`, raw);
         const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
         const parsed = parsePlayerSaveDoc(
@@ -3138,7 +3371,9 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
           slotId,
           ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
         };
-        const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
+        const localMeta = preserveGmAccount
+          ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
+          : null;
         if (
           localMeta &&
           localMeta.save.characterClass === strictSlotSave.characterClass &&
@@ -3162,113 +3397,26 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
           removePendingSyncEntry(uid, slotId);
           void syncCharacterToLeaderboard(activeUser, strictSlotSave);
         }
-      } else {
-        extraOrphanDocs.push({ docId, raw });
       }
     });
 
-    // 2) Rescue any non-canonical document sitting inside users/{uid}/characters into the first free slot
-    for (const orphan of extraOrphanDocs) {
-      const targetSlot =
-        (sanitizeSlotId(orphan.raw.slotId) && !slots[sanitizeSlotId(orphan.raw.slotId)!]
-          ? sanitizeSlotId(orphan.raw.slotId)
-          : null) ?? CHARACTER_SLOT_IDS.find((id) => !slots[id]);
-      if (!targetSlot) break;
-      const parsed = parsePlayerSaveDoc(
-        uid,
-        { ...orphan.raw, userId: uid, slotId: targetSlot },
-        fallbackName,
-        allowGm,
-      );
-      const rescuedSave: PlayerSaveData = { ...parsed, userId: uid, slotId: targetSlot };
-      slots[targetSlot] = rescuedSave;
-      writeLocalCharacterSlot(uid, targetSlot, rescuedSave);
-      console.warn(
-        `[loadCharacterSlotsWithMeta] Rescued non-canonical character doc "${orphan.docId}" into ${targetSlot} for uid ${uid}`,
-      );
-    }
-
-    // 3) Only clear stale local cache entries when we got a verified server response (and not queued)
     if (serverReadSucceeded) {
       CHARACTER_SLOT_IDS.forEach((slotId) => {
         if (!slots[slotId]) {
           removeLocalCharacterSlot(uid, slotId, false);
         }
       });
-    } else {
-      // Merge any local slots when serverReadSucceeded === false (e.g. Firestore offline cache only)
+    } else if (preserveGmAccount) {
       const localSlots = readLocalCharacterSlots(uid, allowGm);
       for (const slotId of CHARACTER_SLOT_IDS) {
-        if (!slots[slotId] && localSlots[slotId]) {
+        if (!slots[slotId] && localSlots[slotId] && !deletedSet.has(slotId)) {
           slots[slotId] = localSlots[slotId];
         }
       }
     }
 
-    const occupiedSlotIds = CHARACTER_SLOT_IDS.filter((id) => Boolean(slots[id]));
-    let legacyCheckedWithoutError = false;
+    clearStoryQuestsForMissingSlots(uid, slots);
 
-    if (occupiedSlotIds.length === 0 && serverReadSucceeded) {
-      // ALWAYS check legacy playerSaves/{uid} whenever all 4 slots are empty (even if legacyMigrated was already true)
-      try {
-        const legacySnap = await withFirestoreTimeout(
-          getDocFromServer(doc(db, 'playerSaves', uid)),
-          7000,
-        );
-        legacyCheckedWithoutError = true;
-        if (legacySnap.exists()) {
-          const legacyRaw = legacySnap.data() as Record<string, unknown>;
-          const legacyClass = sanitizeCharacterClass(legacyRaw.characterClass);
-          const parsedLegacy = parsePlayerSaveDoc(
-            uid,
-            { ...legacyRaw, userId: uid, slotId: 'slot_1', characterClass: legacyClass },
-            fallbackName,
-            allowGm,
-          );
-          const strictLegacy: PlayerSaveData = {
-            ...parsedLegacy,
-            userId: uid,
-            slotId: 'slot_1',
-            characterClass: legacyClass,
-          };
-          const mutable = buildMutableCharacterFields(activeUser, strictLegacy);
-          await ensureUserAccountDoc(
-            activeUser,
-            'slot_1',
-            false,
-            true,
-            accountCashFromAccount ?? strictLegacy.cash ?? 0,
-          );
-          const slot1Ref = doc(db, 'users', uid, 'characters', 'slot_1');
-          const slot1Fresh = await withFirestoreTimeout(getDocFromServer(slot1Ref), 6000).catch(() => null);
-          if (!slot1Fresh || !slot1Fresh.exists()) {
-            await withFirestoreTimeout(
-              setDoc(slot1Ref, {
-                userId: uid,
-                slotId: 'slot_1',
-                characterClass: legacyClass,
-                ...mutable,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              }),
-              7000,
-            );
-          }
-          slots.slot_1 = strictLegacy;
-          writeLocalCharacterSlot(uid, 'slot_1', strictLegacy);
-        }
-      } catch (legacyErr) {
-        console.warn('Legacy playerSaves recovery check notice:', legacyErr);
-      }
-
-      if (legacyCheckedWithoutError && !slots.slot_1) {
-        console.info(
-          `[loadCharacterSlotsWithMeta] Verified 0 characters in users/${uid}/characters and playerSaves/${uid} (email: ${activeUser.email ?? 'unknown'})`,
-        );
-      }
-    }
-
-    // 4) Resolve canonical account-wide shared Cash wallet (users/{uid}.cash — NEVER overridden by localStorage)
     const legacySlotCashSum = clampInt(
       CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0),
       0,
@@ -3297,15 +3445,15 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
       }
     }
 
-    if (accountDocReadOk && (accountCashFromAccount === null || !legacyMigratedFromAccount)) {
-      const nextMarkLegacy = occupiedSlotIds.length > 0 || Boolean(slots.slot_1);
+    if (accountDocReadOk && (accountCashFromAccount === null || accountResetEpoch < CHARACTER_RESET_EPOCH)) {
       const nextSlotHint = !activeSlotFromAccount && slots.slot_1 ? 'slot_1' : undefined;
       void ensureUserAccountDoc(
         activeUser,
         nextSlotHint,
         false,
-        nextMarkLegacy,
+        true,
         accountCashFromAccount === null ? resolvedAccountCash : undefined,
+        { resetEpoch: CHARACTER_RESET_EPOCH },
       );
     }
 
@@ -3656,39 +3804,44 @@ export async function createCharacterSlot(
   const useSaveApi = await isSaveApiAvailable();
   if (useSaveApi) {
     const existingRemote = await loadFromSaveApi(uid).catch(() => null);
-    if (existingRemote?.found && existingRemote.blob?.slots[slotId]) {
+    if (
+      existingRemote?.found &&
+      (existingRemote.blob?.resetEpoch ?? 0) >= CHARACTER_RESET_EPOCH &&
+      existingRemote.blob?.slots[slotId]
+    ) {
       throw new Error('สล็อตตัวละครนี้ถูกใช้งานแล้ว');
     }
-    const accountMeta = await ensureUserAccountDoc(activeUser, slotId, false, true).catch(
-      (): UserAccountMeta => ({ activeSlotId: slotId, legacyMigrated: true }),
+    const accountMeta = await ensureUserAccountDoc(activeUser, slotId, false, true, undefined, {
+      resetEpoch: CHARACTER_RESET_EPOCH,
+    }).catch(
+      (): UserAccountMeta => ({
+        activeSlotId: slotId,
+        legacyMigrated: true,
+        resetEpoch: CHARACTER_RESET_EPOCH,
+      }),
     );
     const accountCash = clampInt(accountMeta.cash ?? readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
     starter.cash = accountCash;
     mutable.cash = accountCash;
     writeLocalAccountCash(uid, accountCash);
 
-    // Best-effort global character name lock check on Firestore without failing if quota is hit
+    // Check name uniqueness BEFORE writing to Save Worker (only write name lock AFTER Save Worker succeeds)
+    let ownNameDocExists = false;
+    let ownNameDocClean = false;
     if (!USE_REALTIME_DATABASE) {
       const nameRef = doc(db, 'characterNames', nameKey);
       try {
         const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000);
         if (nameSnap.exists()) {
-          const ownerData = nameSnap.data() as { ownerUid?: string; slotId?: string };
+          const ownerData = nameSnap.data() as Record<string, unknown>;
           if (ownerData.ownerUid !== uid) {
             throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
           }
+          ownNameDocExists = true;
+          ownNameDocClean =
+            hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
+            isFirestoreTimestampLike(ownerData.createdAt);
         }
-        await withFirestoreTimeout(
-          setDoc(nameRef, {
-            ownerUid: uid,
-            slotId,
-            displayName: nameCheck.cleanName,
-            normalizedName,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }),
-          5000,
-        ).catch(() => undefined);
       } catch (nameErr) {
         if (nameErr instanceof Error && nameErr.message.includes('ถูกใช้งานแล้ว')) {
           throw nameErr;
@@ -3707,6 +3860,36 @@ export async function createCharacterSlot(
     );
     try {
       await saveToSaveApi(uid, blob, createdAtMs);
+      if (!USE_REALTIME_DATABASE) {
+        const nameRef = doc(db, 'characterNames', nameKey);
+        if (ownNameDocExists && ownNameDocClean) {
+          await withFirestoreTimeout(
+            updateDoc(nameRef, {
+              ownerUid: uid,
+              slotId,
+              displayName: nameCheck.cleanName,
+              normalizedName,
+              updatedAt: serverTimestamp(),
+            }),
+            5000,
+          ).catch(() => undefined);
+        } else {
+          if (ownNameDocExists) {
+            await withFirestoreTimeout(deleteDoc(nameRef), 5000).catch(() => undefined);
+          }
+          await withFirestoreTimeout(
+            setDoc(nameRef, {
+              ownerUid: uid,
+              slotId,
+              displayName: nameCheck.cleanName,
+              normalizedName,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            5000,
+          ).catch(() => undefined);
+        }
+      }
       lastSyncedServerData.set(`${uid}:${slotId}`, {
         userId: uid,
         slotId,
@@ -3715,6 +3898,7 @@ export async function createCharacterSlot(
         updatedAt: createdAtMs,
       });
       lastSyncedAccountCash.set(uid, accountCash);
+      markLocalFreshResetEpoch(uid);
       clearPendingRegistrationName(activeUser.email);
       writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
       void syncCharacterToLeaderboard(activeUser, createdSave);
@@ -3731,7 +3915,9 @@ export async function createCharacterSlot(
 
   try {
     if (USE_REALTIME_DATABASE && rtdb) {
-      const accountMeta = await ensureUserAccountDoc(activeUser, slotId, true);
+      const accountMeta = await ensureUserAccountDoc(activeUser, slotId, true, true, undefined, {
+        resetEpoch: CHARACTER_RESET_EPOCH,
+      });
       const accountCash = clampInt(accountMeta.cash ?? readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
       starter.cash = accountCash;
       mutable.cash = accountCash;
@@ -3792,33 +3978,11 @@ export async function createCharacterSlot(
 
             let nameHandled = false;
             if (nameSnap.exists()) {
-              const ownerData = nameSnap.data() as {
-                ownerUid?: string;
-                slotId?: string;
-                createdAt?: unknown;
-              };
+              const ownerData = nameSnap.data() as Record<string, unknown>;
               if (ownerData.ownerUid !== uid) {
                 throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
               }
-              if (ownerData.slotId === slotId) {
-                if (ownerData.createdAt !== undefined) {
-                  lastOp = OperationType.UPDATE;
-                  lastPath = namePath;
-                  tx.update(nameRef, {
-						ownerUid: uid,
-						slotId,
-						displayName: nameCheck.cleanName,
-						normalizedName,
-						updatedAt: serverTimestamp(),
-					});
-                  nameHandled = true;
-                } else {
-                  lastOp = OperationType.DELETE;
-                  lastPath = namePath;
-                  tx.delete(nameRef);
-                  return 'orphan_cleaned';
-                }
-              } else {
+              if (ownerData.slotId !== slotId) {
                 const ownerSlotId = sanitizeSlotId(ownerData.slotId);
                 if (ownerSlotId) {
                   lastOp = OperationType.GET;
@@ -3830,23 +3994,26 @@ export async function createCharacterSlot(
                     );
                   }
                 }
-                if (ownerData.createdAt !== undefined) {
-                  lastOp = OperationType.UPDATE;
-                  lastPath = namePath;
-                  tx.update(nameRef, {
-						ownerUid: uid,
-						slotId,
-						displayName: nameCheck.cleanName,
-						normalizedName,
-						updatedAt: serverTimestamp(),
-					});
-                  nameHandled = true;
-                } else {
-                  lastOp = OperationType.DELETE;
-                  lastPath = namePath;
-                  tx.delete(nameRef);
-                  return 'orphan_cleaned';
-                }
+              }
+              const nameDocClean =
+                hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
+                isFirestoreTimestampLike(ownerData.createdAt);
+              if (nameDocClean) {
+                lastOp = OperationType.UPDATE;
+                lastPath = namePath;
+                tx.update(nameRef, {
+                  ownerUid: uid,
+                  slotId,
+                  displayName: nameCheck.cleanName,
+                  normalizedName,
+                  updatedAt: serverTimestamp(),
+                });
+                nameHandled = true;
+              } else {
+                lastOp = OperationType.DELETE;
+                lastPath = namePath;
+                tx.delete(nameRef);
+                return 'orphan_cleaned';
               }
             }
 
@@ -3861,13 +4028,37 @@ export async function createCharacterSlot(
                 cash: accountCash,
                 activeSlotId: slotId,
                 legacyMigrated: true,
+                resetEpoch: CHARACTER_RESET_EPOCH,
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
               });
             } else {
-              const rawCash = userSnap.data()?.cash;
+              const existingUserData = userSnap.data() as Record<string, unknown>;
+              const rawCash = existingUserData.cash;
               if (typeof rawCash === 'number' && Number.isFinite(rawCash)) {
                 accountCash = clampInt(rawCash, 0, 0, 100_000_000);
+              }
+              const userCleanup = buildUserLegacyCleanupFields(existingUserData);
+              const existingEpoch =
+                typeof existingUserData.resetEpoch === 'number' ? existingUserData.resetEpoch : 0;
+              if (
+                Object.keys(userCleanup).length > 0 ||
+                existingUserData.activeSlotId !== slotId ||
+                !existingUserData.uid ||
+                existingEpoch < CHARACTER_RESET_EPOCH
+              ) {
+                lastOp = OperationType.UPDATE;
+                lastPath = `users/${uid}`;
+                tx.update(userRef, {
+                  ...userCleanup,
+                  ...(!existingUserData.uid ? { uid } : {}),
+                  email: accountEmail,
+                  displayName: accountDisplayName,
+                  activeSlotId: slotId,
+                  legacyMigrated: true,
+                  resetEpoch: Math.max(existingEpoch, CHARACTER_RESET_EPOCH),
+                  updatedAt: serverTimestamp(),
+                });
               }
             }
             starter.cash = accountCash;
@@ -3902,7 +4093,9 @@ export async function createCharacterSlot(
         );
 
       const attemptCreateSequential = async (): Promise<void> => {
-        const accountMeta = await ensureUserAccountDoc(activeUser, slotId, false, true);
+        const accountMeta = await ensureUserAccountDoc(activeUser, slotId, true, true, undefined, {
+          resetEpoch: CHARACTER_RESET_EPOCH,
+        });
         const accountCash = clampInt(accountMeta.cash ?? readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
         starter.cash = accountCash;
         mutable.cash = accountCash;
@@ -3938,11 +4131,7 @@ export async function createCharacterSlot(
         let createdNewNameDoc = false;
         let nameOp: OperationType = OperationType.CREATE;
         if (nameSnap.exists()) {
-          const ownerData = nameSnap.data() as {
-            ownerUid?: string;
-            slotId?: string;
-            createdAt?: unknown;
-          };
+          const ownerData = nameSnap.data() as Record<string, unknown>;
           if (ownerData.ownerUid !== uid) {
             throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
           }
@@ -3963,7 +4152,10 @@ export async function createCharacterSlot(
               }
             }
           }
-          if (ownerData.createdAt !== undefined) {
+          const nameDocClean =
+            hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
+            isFirestoreTimestampLike(ownerData.createdAt);
+          if (nameDocClean) {
             nameOp = OperationType.UPDATE;
             lastOp = OperationType.UPDATE;
             lastPath = namePath;
@@ -4136,6 +4328,7 @@ export async function createCharacterSlot(
   });
   lastSyncedAccountCash.set(uid, clampInt(createdSave.cash, 0, 0, 100_000_000));
 
+  markLocalFreshResetEpoch(uid);
   clearPendingRegistrationName(activeUser.email);
   writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
   void setActiveCharacterSlot(activeUser, slotId).catch(() => undefined);

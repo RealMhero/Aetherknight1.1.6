@@ -1553,6 +1553,87 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
   }
 }
 
+export async function wipeAllOldCharacterDataAsAdmin(user: User): Promise<string> {
+  if (!isAdminEmail(user.email)) {
+    throw new Error('เฉพาะบัญชี Admin เท่านั้นที่สามารถล้างข้อมูลตัวละครทั้งหมดได้');
+  }
+
+  let deletedSlots = 0;
+  let deletedNames = 0;
+  let deletedLeaderboards = 0;
+  let deletedGuilds = 0;
+  let deletedLegacy = 0;
+
+  let activeBatch = writeBatch(db);
+  let opCount = 0;
+  const flushIfNeeded = async (force = false) => {
+    if (opCount === 0) return;
+    if (force || opCount >= 350) {
+      await activeBatch.commit();
+      activeBatch = writeBatch(db);
+      opCount = 0;
+    }
+  };
+
+  const deleteAllDocsInCollection = async (colPath: string): Promise<number> => {
+    let total = 0;
+    let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (true) {
+      const q = cursor
+        ? query(collection(db, colPath), orderBy(documentId()), startAfter(cursor), limit(200))
+        : query(collection(db, colPath), orderBy(documentId()), limit(200));
+      const snap = await getDocs(q);
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        activeBatch.delete(d.ref);
+        opCount += 1;
+        total += 1;
+        await flushIfNeeded();
+      }
+      if (snap.docs.length < 200) break;
+      cursor = snap.docs[snap.docs.length - 1];
+    }
+    return total;
+  };
+
+  try {
+    let userCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    while (true) {
+      const uQuery = userCursor
+        ? query(collection(db, 'users'), orderBy(documentId()), startAfter(userCursor), limit(150))
+        : query(collection(db, 'users'), orderBy(documentId()), limit(150));
+      const usersSnap = await getDocs(uQuery);
+      if (usersSnap.empty) break;
+      for (const uDoc of usersSnap.docs) {
+        const charsSnap = await getDocs(collection(db, 'users', uDoc.id, 'characters'));
+        for (const cDoc of charsSnap.docs) {
+          activeBatch.delete(cDoc.ref);
+          opCount += 1;
+          deletedSlots += 1;
+          await flushIfNeeded();
+        }
+      }
+      if (usersSnap.docs.length < 150) break;
+      userCursor = usersSnap.docs[usersSnap.docs.length - 1];
+    }
+
+    deletedNames += await deleteAllDocsInCollection('characterNames');
+    deletedLeaderboards += await deleteAllDocsInCollection('leaderboard');
+    deletedGuilds += await deleteAllDocsInCollection('guilds');
+    await deleteAllDocsInCollection('guildNames');
+    await deleteAllDocsInCollection('guildRankings');
+    deletedLegacy += await deleteAllDocsInCollection('playerSaves');
+
+    await flushIfNeeded(true);
+    return `ล้างข้อมูลตัวละครเดิมทั้งหมดเรียบร้อย (สล็อต ${deletedSlots} · ชื่อตัวละคร ${deletedNames} · อันดับ ${deletedLeaderboards} · กิลด์ ${deletedGuilds} · เซฟเก่า ${deletedLegacy})`;
+  } catch (err) {
+    if (isFirebasePermissionError(err)) {
+      console.warn('[portalService] wipeAllOldCharacterDataAsAdmin permission error:', err);
+    }
+    throw new Error(formatFirestoreSaveError(err, 'ล้างข้อมูลตัวละครเก่าไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'));
+  }
+}
+
 export async function fetchUserTopUpHistory(user: User): Promise<{
   orders: TopUpOrderRecord[];
   totalPoints: number;

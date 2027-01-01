@@ -18,6 +18,7 @@ import {
   TOPUP_ENABLED,
   type TopUpOrderRecord,
   type TopUpPackageId,
+  wipeAllOldCharacterDataAsAdmin,
 } from './firebase/portalService';
 
 async function importWithRetry<T>(loader: () => Promise<T>, attempts = 4): Promise<T> {
@@ -123,6 +124,7 @@ import {
   setActiveCharacterSlot,
   subscribeToRtdbConnection,
   subscribeToWorldMap,
+  wipeAccountCharactersForFreshStart,
   writeLocalCharacterSlot,
 } from './firebase/mapService';
 import {
@@ -1770,6 +1772,25 @@ export function App() {
     const msg = await seedPortalCollectionsAsAdmin(activeUser);
     return msg;
   }, [user]);
+
+  const handleWipeAllCharactersAsAdmin = useCallback(async () => {
+    const activeUser = auth.currentUser ?? user;
+    if (!activeUser) {
+      throw new Error('กรุณาเข้าสู่ระบบด้วยบัญชี Admin ก่อน');
+    }
+    cancelPendingFlush();
+    appliedSessionKeyRef.current = null;
+    await wipeAccountCharactersForFreshStart(activeUser);
+    const msg = await wipeAllOldCharacterDataAsAdmin(activeUser);
+    characterSlotsRef.current = {};
+    setCharacterSlots({});
+    setSelectedSlotId(null);
+    selectedSlotIdRef.current = null;
+    setPlayerSave(null);
+    playerSaveRef.current = null;
+    setCloudLoadSettledUid(activeUser.uid);
+    return msg;
+  }, [cancelPendingFlush, user]);
 
   const cancelExitCountdown = useCallback(() => {
     exitCountdownTokenRef.current += 1;
@@ -4830,6 +4851,7 @@ export function App() {
           onSignOut={handleSignOut}
           onConfirmTopUp={handleConfirmTopUp}
           onSeedPortalAsAdmin={handleSeedPortalAsAdmin}
+          onWipeAllCharactersAsAdmin={handleWipeAllCharactersAsAdmin}
           characterSlots={Object.values(characterSlots).filter((s): s is PlayerSaveData => Boolean(s))}
           onRedeemCodeSuccess={handleRedeemCodeSuccess}
           pendingWorkerRewards={pendingWorkerRewards}

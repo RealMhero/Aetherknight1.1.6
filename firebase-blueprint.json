@@ -33,6 +33,12 @@
           "type": "boolean",
           "description": "Marks whether legacy single-character migration has already run or been superseded."
         },
+        "resetEpoch": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Fresh-start character wipe epoch completed for this account."
+        },
         "cash": {
           "type": "integer",
           "minimum": 0,
