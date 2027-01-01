@@ -43,7 +43,7 @@ import {
   sanitizeWorldMapData,
   type WorldMapData,
 } from '../game/mapData';
-import { sanitizePlayerPreferences } from '../game/settings';
+import { sanitizePlayerPreferences, shouldUseLowMemoryAssetMode } from '../game/settings';
 import {
   DEFAULT_INVENTORY,
   getActiveBuffsSignature,
@@ -2448,6 +2448,7 @@ export async function saveAccountCash(user: User, cash: number): Promise<void> {
         if (isFirebasePermissionError(err)) {
           await activeUser.getIdToken(true).catch(() => undefined);
           try {
+            await ensureUserAccountDoc(activeUser, undefined, false, false, clampedCash);
             await withFirestoreTimeout(
               updateDoc(userDocRef, {
                 cash: clampedCash,
@@ -4534,8 +4535,8 @@ export async function lockCharacterSlotName(
           } else {
             const existingUserData = userSnap.data() as Record<string, unknown>;
             tx.update(userRef, {
+              ...buildUserLegacyCleanupFields(existingUserData),
               ...(!existingUserData.uid ? { uid } : {}),
-              ...(!existingUserData.createdAt ? { createdAt: serverTimestamp() } : {}),
               email: accountEmail,
               displayName: accountDisplayName,
               activeSlotId: slotId,
@@ -6284,7 +6285,6 @@ export async function preloadUiAndMediaAssets(
   onProgress?: (pct: number, label: string, done?: number, total?: number) => void,
   forceReload = false,
 ): Promise<void> {
-  const { shouldUseLowMemoryAssetMode } = await import('../game/settings');
   const lowMem = shouldUseLowMemoryAssetMode();
   let done = 0;
   let cursor = 0;
