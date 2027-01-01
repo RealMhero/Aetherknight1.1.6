@@ -21,6 +21,7 @@ import {
 import { doc, getDocFromServer, getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore';
 import { get, getDatabase, ref } from 'firebase/database';
 import { isSuperGmEmail, validateCharacterName } from '../shared/moderation';
+import { clearCachedXverIdToken } from './xverCharacterApi';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -564,5 +565,6 @@ export async function sendPasswordReset(email: string): Promise<void> {
 
 export async function signOutAccount(): Promise<void> {
   pendingRegistration = null;
+  clearCachedXverIdToken();
   await signOut(auth);
 }

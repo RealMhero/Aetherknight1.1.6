@@ -1,9 +1,11 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import nodemailer from 'nodemailer';
 import path from 'path';
 import readline from 'readline';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
@@ -48,7 +50,12 @@ import {
   type RemotePlayerSummary,
   type ServerToClientMessage,
 } from './src/shared/multiplayer.ts';
-import { censorChatMessage, sanitizeSafeCharacterName } from './src/shared/moderation.ts';
+import {
+  censorChatMessage,
+  isSuperGmEmail,
+  sanitizeSafeCharacterName,
+  validateCharacterName,
+} from './src/shared/moderation.ts';
 import {
   MAX_GUILD_MEMBERS,
   MAX_GUILD_LEVEL,
@@ -3104,6 +3111,907 @@ async function startServer(): Promise<void> {
     res.setHeader('Expires', '0');
   };
 
+  // --- Clean XVer SQLite Character Database (./data/aetherknight.db) ---
+  const VALID_SLOT_IDS = new Set(['slot_1', 'slot_2', 'slot_3', 'slot_4']);
+  const VALID_CHARACTER_CLASSES = new Set(['knight', 'elf', 'mage', 'assassin']);
+  const FIREBASE_CERTS_URL =
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+  const readFirebaseProjectId = (): string => {
+    const envPid = (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+    if (envPid) return envPid;
+    try {
+      const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: unknown };
+        if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+          return parsed.projectId.trim();
+        }
+      }
+    } catch {
+      // Ignore config read error
+    }
+    return '';
+  };
+  const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+  if (!FIREBASE_PROJECT_ID) {
+    console.warn(
+      '[SQLite Auth] FIREBASE_PROJECT_ID is not set and firebase-applet-config.json was not found; /api/characters will reject requests until configured.',
+    );
+  }
+
+  let cachedFirebaseCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+  let certsFetchPromise: Promise<Record<string, string>> | null = null;
+
+  const fetchFirebasePublicCerts = async (forceRefresh = false): Promise<Record<string, string>> => {
+    const now = Date.now();
+    if (!forceRefresh && cachedFirebaseCerts && cachedFirebaseCerts.expiresAt > now) {
+      return cachedFirebaseCerts.certs;
+    }
+    if (certsFetchPromise) return certsFetchPromise;
+    certsFetchPromise = (async () => {
+      try {
+        const res = await fetch(FIREBASE_CERTS_URL, {
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) {
+          throw new Error(`Failed to fetch Firebase public certs (HTTP ${res.status})`);
+        }
+        const certs = (await res.json()) as Record<string, string>;
+        const cacheControl = res.headers.get('cache-control') || '';
+        const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+        const ttlSec = maxAgeMatch ? Math.min(21600, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
+        cachedFirebaseCerts = { certs, expiresAt: Date.now() + ttlSec * 1000 };
+        return certs;
+      } finally {
+        certsFetchPromise = null;
+      }
+    })();
+    return certsFetchPromise;
+  };
+
+  interface VerifiedFirebaseUser {
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+    name: string;
+  }
+
+  const decodeBase64UrlJson = <T,>(segment: string): T => {
+    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (padded.length % 4)) % 4;
+    const raw = Buffer.from(padded + '='.repeat(padLen), 'base64').toString('utf8');
+    return JSON.parse(raw) as T;
+  };
+
+  const verifyFirebaseIdToken = async (token: string): Promise<VerifiedFirebaseUser> => {
+    if (!FIREBASE_PROJECT_ID) {
+      throw new Error('Server Firebase project ID is not configured');
+    }
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      throw new Error('Malformed JWT');
+    }
+    const [headerB64, payloadB64, signatureB64] = parts;
+    const header = decodeBase64UrlJson<{ alg?: unknown; kid?: unknown }>(headerB64);
+    if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+      throw new Error('Invalid JWT header');
+    }
+    let certs = await fetchFirebasePublicCerts(false);
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      certs = await fetchFirebasePublicCerts(true);
+      certPem = certs[header.kid];
+    }
+    if (!certPem) {
+      throw new Error('Unknown JWT signing key');
+    }
+    const signatureBytes = Buffer.from(
+      signatureB64.replace(/-/g, '+').replace(/_/g, '/'),
+      'base64',
+    );
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    if (!verifier.verify(certPem, signatureBytes)) {
+      throw new Error('Invalid JWT signature');
+    }
+
+    const payload = decodeBase64UrlJson<Record<string, unknown>>(payloadB64);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+    if (payload.aud !== FIREBASE_PROJECT_ID) {
+      throw new Error('Invalid JWT audience');
+    }
+    if (payload.iss !== expectedIss) {
+      throw new Error('Invalid JWT issuer');
+    }
+    if (typeof payload.sub !== 'string' || !payload.sub || payload.sub.length > 128) {
+      throw new Error('Invalid JWT subject');
+    }
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec - 5) {
+      throw new Error('JWT expired');
+    }
+    if (typeof payload.iat !== 'number' || payload.iat > nowSec + 60) {
+      throw new Error('Invalid JWT issued-at');
+    }
+    if (
+      payload.auth_time !== undefined &&
+      (typeof payload.auth_time !== 'number' || payload.auth_time > nowSec + 60)
+    ) {
+      throw new Error('Invalid JWT auth_time');
+    }
+
+    return {
+      uid: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email.slice(0, 320) : '',
+      emailVerified: payload.email_verified === true,
+      name: typeof payload.name === 'string' ? payload.name.slice(0, 64) : '',
+    };
+  };
+
+  type AuthedRequest = express.Request & { authUser?: VerifiedFirebaseUser };
+
+  const requireFirebaseAuth: express.RequestHandler = async (req, res, next) => {
+    const rawAuth = typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    const match = rawAuth.match(/^Bearer\s+(.+)$/i);
+    if (!match || !match[1]) {
+      res.status(401).json({ ok: false, code: 'missing_token', error: 'กรุณาเข้าสู่ระบบก่อนดำเนินการ (missing Bearer token)' });
+      return;
+    }
+    try {
+      (req as AuthedRequest).authUser = await verifyFirebaseIdToken(match[1].trim());
+      next();
+    } catch {
+      res.status(401).json({ ok: false, code: 'invalid_token', error: 'โทเค็นการเข้าสู่ระบบไม่ถูกต้องหรือหมดอายุ กรุณาลองเข้าสู่ระบบใหม่' });
+    }
+  };
+
+  const defaultSqlitePath = path.resolve(process.cwd(), 'data', 'aetherknight.db');
+  const envSqlitePath = (process.env.SQLITE_DB_PATH || '').trim();
+  const SQLITE_DB_PATH = envSqlitePath ? path.resolve(envSqlitePath) : defaultSqlitePath;
+  const SQLITE_BACKUP_DIR = path.resolve(path.dirname(SQLITE_DB_PATH), 'backups');
+  fs.mkdirSync(path.dirname(SQLITE_DB_PATH), { recursive: true });
+  fs.mkdirSync(SQLITE_BACKUP_DIR, { recursive: true });
+
+  const sqliteDb = new DatabaseSync(SQLITE_DB_PATH);
+  sqliteDb.exec('PRAGMA journal_mode = WAL;');
+  sqliteDb.exec('PRAGMA foreign_keys = ON;');
+  sqliteDb.exec('PRAGMA busy_timeout = 5000;');
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      uid TEXT PRIMARY KEY,
+      email TEXT NOT NULL DEFAULT '',
+      display_name TEXT NOT NULL DEFAULT '',
+      active_slot_id TEXT,
+      cash INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS characters (
+      uid TEXT NOT NULL,
+      slot_id TEXT NOT NULL CHECK(slot_id IN ('slot_1', 'slot_2', 'slot_3', 'slot_4')),
+      character_class TEXT NOT NULL CHECK(character_class IN ('knight', 'elf', 'mage', 'assassin')),
+      display_name TEXT NOT NULL,
+      character_name_locked INTEGER NOT NULL DEFAULT 1,
+      level INTEGER NOT NULL DEFAULT 1,
+      save_revision INTEGER NOT NULL DEFAULT 0,
+      data_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (uid, slot_id),
+      FOREIGN KEY (uid) REFERENCES users(uid) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS character_names (
+      normalized_name TEXT PRIMARY KEY,
+      name_key TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      owner_uid TEXT NOT NULL,
+      slot_id TEXT NOT NULL CHECK(slot_id IN ('slot_1', 'slot_2', 'slot_3', 'slot_4')),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (owner_uid) REFERENCES users(uid) ON DELETE CASCADE
+    );
+  `);
+
+  const normalizeDbCharName = (raw: string): string =>
+    raw.replace(/\s+/g, ' ').trim().toLowerCase();
+
+  const encodeDbNameKey = (raw: string): string => {
+    const normalized = normalizeDbCharName(raw);
+    const buf = Buffer.from(normalized, 'utf8');
+    return `n_${buf.toString('hex')}`;
+  };
+
+  const clampDbInt = (val: unknown, fallback: number, min: number, max: number): number => {
+    const n = typeof val === 'number' ? val : Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+
+  const runSqliteTx = <T,>(fn: () => T): T => {
+    sqliteDb.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      sqliteDb.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        sqliteDb.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+  };
+
+  interface DbUserRow {
+    uid: string;
+    email: string;
+    display_name: string;
+    active_slot_id: string | null;
+    cash: number;
+    created_at: number;
+    updated_at: number;
+  }
+
+  interface DbCharacterRow {
+    uid: string;
+    slot_id: string;
+    character_class: string;
+    display_name: string;
+    character_name_locked: number;
+    level: number;
+    save_revision: number;
+    data_json: string;
+    created_at: number;
+    updated_at: number;
+  }
+
+  interface DbNameRow {
+    normalized_name: string;
+    name_key: string;
+    display_name: string;
+    owner_uid: string;
+    slot_id: string;
+    created_at: number;
+    updated_at: number;
+  }
+
+  const stmtGetUser = sqliteDb.prepare('SELECT * FROM users WHERE uid = ?');
+  const stmtUpsertUser = sqliteDb.prepare(`
+    INSERT INTO users (uid, email, display_name, active_slot_id, cash, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(uid) DO UPDATE SET
+      email = CASE WHEN excluded.email <> '' THEN excluded.email ELSE users.email END,
+      display_name = CASE WHEN excluded.display_name <> '' THEN excluded.display_name ELSE users.display_name END,
+      updated_at = excluded.updated_at
+  `);
+  const stmtUpdateUserActiveSlot = sqliteDb.prepare(
+    'UPDATE users SET active_slot_id = ?, updated_at = ? WHERE uid = ?',
+  );
+  const stmtUpdateUserCash = sqliteDb.prepare(
+    'UPDATE users SET cash = ?, updated_at = ? WHERE uid = ?',
+  );
+  const stmtListUserCharacters = sqliteDb.prepare(
+    'SELECT * FROM characters WHERE uid = ? ORDER BY slot_id ASC',
+  );
+  const stmtGetCharacter = sqliteDb.prepare(
+    'SELECT * FROM characters WHERE uid = ? AND slot_id = ?',
+  );
+  const stmtInsertCharacter = sqliteDb.prepare(`
+    INSERT INTO characters (
+      uid, slot_id, character_class, display_name, character_name_locked,
+      level, save_revision, data_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtUpdateCharacter = sqliteDb.prepare(`
+    UPDATE characters SET
+      display_name = ?,
+      character_name_locked = ?,
+      level = ?,
+      save_revision = ?,
+      data_json = ?,
+      updated_at = ?
+    WHERE uid = ? AND slot_id = ?
+  `);
+  const stmtDeleteCharacter = sqliteDb.prepare(
+    'DELETE FROM characters WHERE uid = ? AND slot_id = ?',
+  );
+  const stmtDeleteAllUserCharacters = sqliteDb.prepare(
+    'DELETE FROM characters WHERE uid = ?',
+  );
+  const stmtGetNameByNormalized = sqliteDb.prepare(
+    'SELECT * FROM character_names WHERE normalized_name = ?',
+  );
+  const stmtUpsertName = sqliteDb.prepare(`
+    INSERT INTO character_names (normalized_name, name_key, display_name, owner_uid, slot_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(normalized_name) DO UPDATE SET
+      name_key = excluded.name_key,
+      display_name = excluded.display_name,
+      owner_uid = excluded.owner_uid,
+      slot_id = excluded.slot_id,
+      updated_at = excluded.updated_at
+  `);
+  const stmtDeleteNamesByOwnerSlot = sqliteDb.prepare(
+    'DELETE FROM character_names WHERE owner_uid = ? AND slot_id = ?',
+  );
+  const stmtDeleteAllNamesByOwner = sqliteDb.prepare(
+    'DELETE FROM character_names WHERE owner_uid = ?',
+  );
+  const stmtDeleteNameByNormalized = sqliteDb.prepare(
+    'DELETE FROM character_names WHERE normalized_name = ?',
+  );
+  const stmtCountUsers = sqliteDb.prepare('SELECT COUNT(*) AS cnt FROM users');
+  const stmtCountCharacters = sqliteDb.prepare('SELECT COUNT(*) AS cnt FROM characters');
+  const stmtCountNames = sqliteDb.prepare('SELECT COUNT(*) AS cnt FROM character_names');
+
+  const ensureDbUser = (authUser: VerifiedFirebaseUser, nowMs: number): DbUserRow => {
+    const safeName = sanitizeSafeCharacterName(
+      authUser.name || authUser.email.split('@')[0] || 'Knight',
+      'Knight',
+      48,
+      { allowGm: isSuperGmEmail(authUser.email) },
+    );
+    stmtUpsertUser.run(authUser.uid, authUser.email, safeName, null, 0, nowMs, nowMs);
+    return stmtGetUser.get(authUser.uid) as unknown as DbUserRow;
+  };
+
+  const parseCharacterRow = (row: DbCharacterRow, cashFallback: number): Record<string, unknown> => {
+    let parsed: Record<string, unknown> = {};
+    try {
+      const raw = JSON.parse(row.data_json);
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        parsed = raw as Record<string, unknown>;
+      }
+    } catch {
+      parsed = {};
+    }
+    return {
+      ...parsed,
+      userId: row.uid,
+      slotId: row.slot_id,
+      characterClass: row.character_class,
+      displayName: row.display_name,
+      characterNameLocked: Boolean(row.character_name_locked),
+      level: row.level,
+      cash: cashFallback,
+      saveRevision: row.save_revision,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  };
+
+  const getSqliteCounts = () => {
+    const users = Number((stmtCountUsers.get() as { cnt?: number } | undefined)?.cnt ?? 0);
+    const characters = Number((stmtCountCharacters.get() as { cnt?: number } | undefined)?.cnt ?? 0);
+    const names = Number((stmtCountNames.get() as { cnt?: number } | undefined)?.cnt ?? 0);
+    return { users, characters, names };
+  };
+
+  const backupSqliteDatabase = (requestedName?: string): { backupPath: string; sizeBytes: number; counts: ReturnType<typeof getSqliteCounts> } => {
+    fs.mkdirSync(SQLITE_BACKUP_DIR, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const cleanInput = (requestedName || '').trim();
+    const safeFileName = cleanInput
+      ? `${cleanInput.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/\.db$/i, '')}.db`
+      : `aetherknight-${stamp}.db`;
+    const resolvedTarget = path.resolve(SQLITE_BACKUP_DIR, safeFileName);
+    if (!resolvedTarget.startsWith(SQLITE_BACKUP_DIR + path.sep)) {
+      throw new Error('Invalid backup file path');
+    }
+    if (fs.existsSync(resolvedTarget)) {
+      fs.unlinkSync(resolvedTarget);
+    }
+    const escapedTarget = resolvedTarget.replace(/'/g, "''");
+    try {
+      sqliteDb.exec(`VACUUM INTO '${escapedTarget}'`);
+    } catch {
+      sqliteDb.exec('PRAGMA wal_checkpoint(FULL);');
+      fs.copyFileSync(SQLITE_DB_PATH, resolvedTarget);
+    }
+    const stat = fs.statSync(resolvedTarget);
+    return { backupPath: resolvedTarget, sizeBytes: stat.size, counts: getSqliteCounts() };
+  };
+
+  class HttpApiError extends Error {
+    readonly status: number;
+    readonly code: string;
+    constructor(status: number, code: string, message: string) {
+      super(message);
+      this.status = status;
+      this.code = code;
+    }
+  }
+
+  console.log(`[SQLite] Initialized clean database at ${SQLITE_DB_PATH}`);
+
+  // GET /api/characters — Load all slots (1-4) and account metadata for signed-in user
+  app.get('/api/characters', requireFirebaseAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = (req as AuthedRequest).authUser!;
+    const nowMs = Date.now();
+    try {
+      const userRow = ensureDbUser(authUser, nowMs);
+      const charRows = stmtListUserCharacters.all(authUser.uid) as unknown as DbCharacterRow[];
+      const slots: Record<string, Record<string, unknown>> = {};
+      for (const row of charRows) {
+        if (VALID_SLOT_IDS.has(row.slot_id)) {
+          slots[row.slot_id] = parseCharacterRow(row, userRow.cash);
+        }
+      }
+      const activeSlotId =
+        userRow.active_slot_id && slots[userRow.active_slot_id]
+          ? userRow.active_slot_id
+          : (Object.keys(slots)[0] ?? null);
+      res.json({
+        ok: true,
+        user: {
+          uid: userRow.uid,
+          email: userRow.email,
+          displayName: userRow.display_name,
+          activeSlotId,
+          cash: userRow.cash,
+        },
+        slots,
+        activeSlotId,
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      console.error('[SQLite] GET /api/characters error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถอ่านข้อมูลตัวละครจากฐานข้อมูลได้' });
+    }
+  });
+
+  // GET /api/characters/check-name?name=...
+  app.get('/api/characters/check-name', requireFirebaseAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = (req as AuthedRequest).authUser!;
+    const rawName = typeof req.query.name === 'string' ? req.query.name : '';
+    const check = validateCharacterName(rawName, {
+      minLength: 2,
+      maxLength: 24,
+      allowGm: isSuperGmEmail(authUser.email),
+    });
+    if (!check.ok) {
+      res.json({ ok: true, available: false, reason: check.reason });
+      return;
+    }
+    const normalized = normalizeDbCharName(check.cleanName);
+    const existing = stmtGetNameByNormalized.get(normalized) as unknown as DbNameRow | undefined;
+    if (existing) {
+      if (existing.owner_uid === authUser.uid) {
+        const ownChar = stmtGetCharacter.get(authUser.uid, existing.slot_id) as unknown as DbCharacterRow | undefined;
+        if (!ownChar) {
+          res.json({ ok: true, available: true, cleanName: check.cleanName });
+          return;
+        }
+      }
+      res.json({
+        ok: true,
+        available: false,
+        cleanName: check.cleanName,
+        reason: `ชื่อตัวละคร "${check.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
+      });
+      return;
+    }
+    res.json({ ok: true, available: true, cleanName: check.cleanName });
+  });
+
+  // PUT /api/characters/meta/active-slot
+  app.put('/api/characters/meta/active-slot', requireFirebaseAuth, (req, res) => {
+    const authUser = (req as AuthedRequest).authUser!;
+    const slotId = typeof req.body?.slotId === 'string' ? req.body.slotId : '';
+    if (!VALID_SLOT_IDS.has(slotId)) {
+      res.status(400).json({ ok: false, code: 'invalid_slot', error: 'สล็อตตัวละครไม่ถูกต้อง' });
+      return;
+    }
+    const nowMs = Date.now();
+    try {
+      ensureDbUser(authUser, nowMs);
+      stmtUpdateUserActiveSlot.run(slotId, nowMs, authUser.uid);
+      res.json({ ok: true, activeSlotId: slotId, serverTime: nowMs });
+    } catch (err) {
+      console.error('[SQLite] PUT /api/characters/meta/active-slot error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถอัปเดตสล็อตที่เลือกได้' });
+    }
+  });
+
+  // PUT /api/characters/meta/cash
+  app.put('/api/characters/meta/cash', requireFirebaseAuth, (req, res) => {
+    const authUser = (req as AuthedRequest).authUser!;
+    const rawCash = req.body?.cash;
+    if (typeof rawCash !== 'number' || !Number.isFinite(rawCash)) {
+      res.status(400).json({ ok: false, code: 'invalid_cash', error: 'จำนวน Cash ไม่ถูกต้อง' });
+      return;
+    }
+    const clampedCash = clampDbInt(rawCash, 0, 0, 100_000_000);
+    const nowMs = Date.now();
+    try {
+      runSqliteTx(() => {
+        ensureDbUser(authUser, nowMs);
+        stmtUpdateUserCash.run(clampedCash, nowMs, authUser.uid);
+      });
+      res.json({ ok: true, cash: clampedCash, serverTime: nowMs });
+    } catch (err) {
+      console.error('[SQLite] PUT /api/characters/meta/cash error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถบันทึกยอด Cash ได้' });
+    }
+  });
+
+  // POST /api/characters/wipe — Clear all characters & reserved names for signed-in account (preserving cash)
+  app.post('/api/characters/wipe', requireFirebaseAuth, (req, res) => {
+    const authUser = (req as AuthedRequest).authUser!;
+    const nowMs = Date.now();
+    try {
+      const result = runSqliteTx(() => {
+        const userRow = ensureDbUser(authUser, nowMs);
+        const info = stmtDeleteAllUserCharacters.run(authUser.uid);
+        stmtDeleteAllNamesByOwner.run(authUser.uid);
+        stmtUpdateUserActiveSlot.run(null, nowMs, authUser.uid);
+        return { cash: userRow.cash, deletedCount: Number(info.changes ?? 0) };
+      });
+      res.json({ ok: true, ...result, serverTime: nowMs });
+    } catch (err) {
+      console.error('[SQLite] POST /api/characters/wipe error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถล้างข้อมูลตัวละครได้' });
+    }
+  });
+
+  // GET /api/characters/:slotId
+  app.get('/api/characters/:slotId', requireFirebaseAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const authUser = (req as AuthedRequest).authUser!;
+    const slotId = req.params.slotId;
+    if (!VALID_SLOT_IDS.has(slotId)) {
+      res.status(400).json({ ok: false, code: 'invalid_slot', error: 'สล็อตตัวละครไม่ถูกต้อง (รองรับ slot_1 ถึง slot_4)' });
+      return;
+    }
+    const nowMs = Date.now();
+    try {
+      const userRow = ensureDbUser(authUser, nowMs);
+      const row = stmtGetCharacter.get(authUser.uid, slotId) as unknown as DbCharacterRow | undefined;
+      res.json({
+        ok: true,
+        slotId,
+        character: row ? parseCharacterRow(row, userRow.cash) : null,
+        cash: userRow.cash,
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      console.error('[SQLite] GET /api/characters/:slotId error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถโหลดข้อมูลตัวละครได้' });
+    }
+  });
+
+  // POST /api/characters — Create character + reserve unique name atomically in one transaction
+  app.post('/api/characters', requireFirebaseAuth, (req, res) => {
+    const authUser = (req as AuthedRequest).authUser!;
+    const slotId = typeof req.body?.slotId === 'string' ? req.body.slotId : '';
+    const characterClass = typeof req.body?.characterClass === 'string' ? req.body.characterClass : '';
+    const rawDisplayName = typeof req.body?.displayName === 'string' ? req.body.displayName : '';
+    const rawData =
+      req.body?.data && typeof req.body.data === 'object' && !Array.isArray(req.body.data)
+        ? (req.body.data as Record<string, unknown>)
+        : {};
+
+    if (!VALID_SLOT_IDS.has(slotId)) {
+      res.status(400).json({ ok: false, code: 'invalid_slot', error: 'สล็อตตัวละครไม่ถูกต้อง (รองรับ slot_1 ถึง slot_4)' });
+      return;
+    }
+    if (!VALID_CHARACTER_CLASSES.has(characterClass)) {
+      res.status(400).json({ ok: false, code: 'invalid_class', error: 'อาชีพตัวละครไม่ถูกต้อง' });
+      return;
+    }
+    const nameCheck = validateCharacterName(rawDisplayName, {
+      minLength: 2,
+      maxLength: 24,
+      allowGm: isSuperGmEmail(authUser.email),
+    });
+    if (!nameCheck.ok) {
+      res.status(400).json({ ok: false, code: 'invalid_name', error: nameCheck.reason });
+      return;
+    }
+
+    const cleanName = nameCheck.cleanName;
+    const normalizedName = normalizeDbCharName(cleanName);
+    const nameKey = encodeDbNameKey(cleanName);
+    const nowMs = Date.now();
+
+    try {
+      const created = runSqliteTx(() => {
+        const userRow = ensureDbUser(authUser, nowMs);
+
+        const existingSlot = stmtGetCharacter.get(authUser.uid, slotId) as unknown as DbCharacterRow | undefined;
+        if (existingSlot) {
+          throw new HttpApiError(409, 'slot_occupied', 'สล็อตตัวละครนี้ถูกใช้งานแล้ว');
+        }
+
+        const existingName = stmtGetNameByNormalized.get(normalizedName) as unknown as DbNameRow | undefined;
+        if (existingName) {
+          if (existingName.owner_uid !== authUser.uid) {
+            throw new HttpApiError(
+              409,
+              'name_taken',
+              `ชื่อตัวละคร "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
+            );
+          }
+          if (existingName.slot_id !== slotId) {
+            const otherSlot = stmtGetCharacter.get(authUser.uid, existingName.slot_id) as unknown as DbCharacterRow | undefined;
+            if (otherSlot) {
+              throw new HttpApiError(
+                409,
+                'name_taken_own_slot',
+                `ชื่อตัวละคร "${cleanName}" ถูกใช้งานในสล็อตอื่นของคุณแล้ว กรุณาตั้งชื่ออื่น`,
+              );
+            }
+          }
+          stmtDeleteNameByNormalized.run(normalizedName);
+        }
+
+        // Remove any orphaned name lock previously pointing at this empty slot for this user
+        stmtDeleteNamesByOwnerSlot.run(authUser.uid, slotId);
+
+        const level = clampDbInt(rawData.level, 1, 1, 100);
+        const saveRevision = clampDbInt(rawData.saveRevision, 1, 0, 1_000_000_000);
+        const payloadObj: Record<string, unknown> = {
+          ...rawData,
+          userId: authUser.uid,
+          slotId,
+          characterClass,
+          displayName: cleanName,
+          characterNameLocked: true,
+          level,
+          cash: userRow.cash,
+          saveRevision,
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        };
+        const dataJson = JSON.stringify(payloadObj);
+        if (Buffer.byteLength(dataJson, 'utf8') > 1_000_000) {
+          throw new HttpApiError(413, 'payload_too_large', 'ขนาดข้อมูลตัวละครใหญ่เกินกำหนด');
+        }
+
+        stmtUpsertName.run(normalizedName, nameKey, cleanName, authUser.uid, slotId, nowMs, nowMs);
+        stmtInsertCharacter.run(
+          authUser.uid,
+          slotId,
+          characterClass,
+          cleanName,
+          1,
+          level,
+          saveRevision,
+          dataJson,
+          nowMs,
+          nowMs,
+        );
+        stmtUpdateUserActiveSlot.run(slotId, nowMs, authUser.uid);
+
+        return { character: payloadObj, cash: userRow.cash, revision: saveRevision };
+      });
+
+      res.status(201).json({
+        ok: true,
+        slotId,
+        character: created.character,
+        cash: created.cash,
+        revision: created.revision,
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      if (err instanceof HttpApiError) {
+        res.status(err.status).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (msg.toLowerCase().includes('unique')) {
+        res.status(409).json({
+          ok: false,
+          code: 'name_taken',
+          error: `ชื่อตัวละคร "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
+        });
+        return;
+      }
+      console.error('[SQLite] POST /api/characters error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถสร้างตัวละครบนฐานข้อมูล XVer ได้' });
+    }
+  });
+
+  // PUT /api/characters/:slotId — Save/update character (and optionally lock/update name)
+  app.put('/api/characters/:slotId', requireFirebaseAuth, (req, res) => {
+    const authUser = (req as AuthedRequest).authUser!;
+    const slotId = req.params.slotId;
+    if (!VALID_SLOT_IDS.has(slotId)) {
+      res.status(400).json({ ok: false, code: 'invalid_slot', error: 'สล็อตตัวละครไม่ถูกต้อง (รองรับ slot_1 ถึง slot_4)' });
+      return;
+    }
+    const rawData =
+      req.body?.data && typeof req.body.data === 'object' && !Array.isArray(req.body.data)
+        ? (req.body.data as Record<string, unknown>)
+        : null;
+    if (!rawData) {
+      res.status(400).json({ ok: false, code: 'invalid_payload', error: 'ข้อมูลตัวละครไม่ถูกต้อง' });
+      return;
+    }
+    const preserveServerCash = req.body?.preserveServerCash === true;
+    const lockNameRequested = req.body?.lockName === true;
+    const setActive = req.body?.setActive === true;
+    const requestedDisplayName =
+      typeof req.body?.displayName === 'string'
+        ? req.body.displayName
+        : typeof rawData.displayName === 'string'
+          ? rawData.displayName
+          : '';
+    const nowMs = Date.now();
+
+    try {
+      const updated = runSqliteTx(() => {
+        const userRow = ensureDbUser(authUser, nowMs);
+        const existing = stmtGetCharacter.get(authUser.uid, slotId) as unknown as DbCharacterRow | undefined;
+        if (!existing) {
+          throw new HttpApiError(404, 'slot_not_found', 'ไม่พบข้อมูลตัวละครในสล็อตนี้');
+        }
+
+        let nextDisplayName = existing.display_name;
+        let nextNameLocked = existing.character_name_locked;
+
+        if (lockNameRequested) {
+          const nameCheck = validateCharacterName(requestedDisplayName, {
+            minLength: 2,
+            maxLength: 24,
+            allowGm: isSuperGmEmail(authUser.email),
+          });
+          if (!nameCheck.ok) {
+            throw new HttpApiError(400, 'invalid_name', nameCheck.reason);
+          }
+          const cleanName = nameCheck.cleanName;
+          const normalizedName = normalizeDbCharName(cleanName);
+          const nameKey = encodeDbNameKey(cleanName);
+          const existingName = stmtGetNameByNormalized.get(normalizedName) as unknown as DbNameRow | undefined;
+          if (existingName) {
+            if (existingName.owner_uid !== authUser.uid) {
+              throw new HttpApiError(
+                409,
+                'name_taken',
+                `ชื่อตัวละคร "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
+              );
+            }
+            if (existingName.slot_id !== slotId) {
+              const otherSlot = stmtGetCharacter.get(authUser.uid, existingName.slot_id) as unknown as DbCharacterRow | undefined;
+              if (otherSlot) {
+                throw new HttpApiError(
+                  409,
+                  'name_taken_own_slot',
+                  `ชื่อตัวละคร "${cleanName}" ถูกใช้งานในสล็อตอื่นของคุณแล้ว กรุณาตั้งชื่ออื่น`,
+                );
+              }
+            }
+          }
+          const oldNormalized = normalizeDbCharName(existing.display_name);
+          if (oldNormalized !== normalizedName) {
+            stmtDeleteNamesByOwnerSlot.run(authUser.uid, slotId);
+          }
+          stmtUpsertName.run(normalizedName, nameKey, cleanName, authUser.uid, slotId, nowMs, nowMs);
+          nextDisplayName = cleanName;
+          nextNameLocked = 1;
+        }
+
+        let nextCash = userRow.cash;
+        if (!preserveServerCash && typeof rawData.cash === 'number' && Number.isFinite(rawData.cash)) {
+          nextCash = clampDbInt(rawData.cash, userRow.cash, 0, 100_000_000);
+          if (nextCash !== userRow.cash) {
+            stmtUpdateUserCash.run(nextCash, nowMs, authUser.uid);
+          }
+        }
+
+        let prevObj: Record<string, unknown> = {};
+        try {
+          const parsedPrev = JSON.parse(existing.data_json);
+          if (parsedPrev && typeof parsedPrev === 'object' && !Array.isArray(parsedPrev)) {
+            prevObj = parsedPrev as Record<string, unknown>;
+          }
+        } catch {
+          prevObj = {};
+        }
+
+        const nextLevel = clampDbInt(rawData.level ?? existing.level, existing.level, 1, 100);
+        const rawRev = clampDbInt(rawData.saveRevision ?? existing.save_revision, existing.save_revision, 0, 1_000_000_000);
+        const nextRevision = Math.max(existing.save_revision, rawRev);
+
+        const mergedObj: Record<string, unknown> = {
+          ...prevObj,
+          ...rawData,
+          userId: authUser.uid,
+          slotId,
+          characterClass: existing.character_class,
+          displayName: nextDisplayName,
+          characterNameLocked: Boolean(nextNameLocked),
+          level: nextLevel,
+          cash: nextCash,
+          saveRevision: nextRevision,
+          createdAt: existing.created_at,
+          updatedAt: nowMs,
+        };
+        const dataJson = JSON.stringify(mergedObj);
+        if (Buffer.byteLength(dataJson, 'utf8') > 1_000_000) {
+          throw new HttpApiError(413, 'payload_too_large', 'ขนาดข้อมูลตัวละครใหญ่เกินกำหนด');
+        }
+
+        stmtUpdateCharacter.run(
+          nextDisplayName,
+          nextNameLocked,
+          nextLevel,
+          nextRevision,
+          dataJson,
+          nowMs,
+          authUser.uid,
+          slotId,
+        );
+        if (setActive) {
+          stmtUpdateUserActiveSlot.run(slotId, nowMs, authUser.uid);
+        }
+
+        return { character: mergedObj, cash: nextCash, revision: nextRevision };
+      });
+
+      res.json({
+        ok: true,
+        slotId,
+        character: updated.character,
+        cash: updated.cash,
+        revision: updated.revision,
+        serverTime: nowMs,
+      });
+    } catch (err) {
+      if (err instanceof HttpApiError) {
+        res.status(err.status).json({ ok: false, code: err.code, error: err.message });
+        return;
+      }
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (msg.toLowerCase().includes('unique')) {
+        res.status(409).json({
+          ok: false,
+          code: 'name_taken',
+          error: `ชื่อตัวละคร "${requestedDisplayName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
+        });
+        return;
+      }
+      console.error('[SQLite] PUT /api/characters/:slotId error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถบันทึกข้อมูลตัวละครบนฐานข้อมูล XVer ได้' });
+    }
+  });
+
+  // DELETE /api/characters/:slotId — Delete character and free its reserved name atomically
+  app.delete('/api/characters/:slotId', requireFirebaseAuth, (req, res) => {
+    const authUser = (req as AuthedRequest).authUser!;
+    const slotId = req.params.slotId;
+    if (!VALID_SLOT_IDS.has(slotId)) {
+      res.status(400).json({ ok: false, code: 'invalid_slot', error: 'สล็อตตัวละครไม่ถูกต้อง (รองรับ slot_1 ถึง slot_4)' });
+      return;
+    }
+    const nowMs = Date.now();
+    try {
+      const deleted = runSqliteTx(() => {
+        const userRow = ensureDbUser(authUser, nowMs);
+        const info = stmtDeleteCharacter.run(authUser.uid, slotId);
+        stmtDeleteNamesByOwnerSlot.run(authUser.uid, slotId);
+        if (userRow.active_slot_id === slotId) {
+          const remaining = stmtListUserCharacters.all(authUser.uid) as unknown as DbCharacterRow[];
+          const fallbackSlot = remaining[0]?.slot_id ?? null;
+          stmtUpdateUserActiveSlot.run(fallbackSlot, nowMs, authUser.uid);
+        }
+        return Number(info.changes ?? 0) > 0;
+      });
+      res.json({ ok: true, slotId, deleted, serverTime: nowMs });
+    } catch (err) {
+      console.error('[SQLite] DELETE /api/characters/:slotId error:', err);
+      res.status(500).json({ ok: false, code: 'db_error', error: 'ไม่สามารถลบตัวละครบนฐานข้อมูล XVer ได้' });
+    }
+  });
+
   app.get('/api/version', (_req, res) => {
     applyNoStoreHeaders(res);
     res.json(readPublishedVersion());
@@ -4970,7 +5878,8 @@ async function startServer(): Promise<void> {
         '  kick <ชื่อ|id|uid> [เหตุผล] - เตะผู้เล่นออกจากเซิร์ฟเวอร์ทันที',
         '  spawnboss [mapId|all]     - เรียก/รีเซ็ตบอสทันทีในแมพที่ระบุ (หรือ all)',
         '  maintenance <on|off|status> - เปิด/ปิดโหมดปิดปรับปรุงเซิร์ฟเวอร์',
-        '  saveall                   - สั่งให้ผู้เล่นออนไลน์ทุกคนซิงก์เซฟทันที (Worker/Firestore)',
+        '  saveall                   - สั่งให้ผู้เล่นออนไลน์ทุกคนซิงก์เซฟทันที (XVer SQLite)',
+        '  backup [filename]         - สำรองฐานข้อมูล SQLite (./data/backups/)',
         '  stop                      - บันทึกและปิดเซิร์ฟเวอร์อย่างปลอดภัย',
         '=================================================',
       ].join('\n'),
@@ -4999,8 +5908,9 @@ async function startServer(): Promise<void> {
       );
       const rssMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
       const upSec = Math.floor(process.uptime());
+      const dbCounts = getSqliteCounts();
       console.log(
-        `[Console] Status=${serverMaintenanceMode ? 'MAINTENANCE' : 'ONLINE'} | Online=${joined.length} (Sockets=${clients.size}) | Maps=${mapInstances.size} | Parties=${parties.size} | Guilds=${guilds.size} | Uptime=${upSec}s | RAM=${rssMb}MB`,
+        `[Console] Status=${serverMaintenanceMode ? 'MAINTENANCE' : 'ONLINE'} | Online=${joined.length} (Sockets=${clients.size}) | Maps=${mapInstances.size} | Parties=${parties.size} | Guilds=${guilds.size} | DB(users=${dbCounts.users}, chars=${dbCounts.characters}, names=${dbCounts.names}) | Uptime=${upSec}s | RAM=${rssMb}MB`,
       );
       return;
     }
@@ -5156,8 +6066,20 @@ async function startServer(): Promise<void> {
       broadcastToAll({ type: 'force_save', reason: 'console_saveall' });
       emitSystemChat('ระบบกำลังบันทึกข้อมูลตัวละครทั้งหมด...');
       console.log(
-        `[Console] ส่งคำสั่ง saveall ไปยังผู้เล่นออนไลน์ ${activeSockets} คน (บันทึกลง Save Worker + Firestore) แล้ว`,
+        `[Console] ส่งคำสั่ง saveall ไปยังผู้เล่นออนไลน์ ${activeSockets} คน (บันทึกลง XVer SQLite) แล้ว`,
       );
+      return;
+    }
+
+    if (cmd === 'backup') {
+      try {
+        const result = backupSqliteDatabase(rest);
+        console.log(
+          `[Console] สำรองฐานข้อมูล SQLite สำเร็จ: ${result.backupPath} (${(result.sizeBytes / 1024).toFixed(1)} KB | users=${result.counts.users}, chars=${result.counts.characters}, names=${result.counts.names})`,
+        );
+      } catch (err) {
+        console.error('[Console] สำรองฐานข้อมูล SQLite ไม่สำเร็จ:', err);
+      }
       return;
     }
 
@@ -5178,11 +6100,23 @@ async function startServer(): Promise<void> {
         }
         wss.close(() => {
           server.close(() => {
+            try {
+              sqliteDb.close();
+            } catch {
+              // ignore sqlite close error
+            }
             console.log('[Console] ปิดเซิร์ฟเวอร์เรียบร้อยแล้ว');
             process.exit(0);
           });
         });
-        setTimeout(() => process.exit(0), 2500).unref();
+        setTimeout(() => {
+          try {
+            sqliteDb.close();
+          } catch {
+            // ignore sqlite close error
+          }
+          process.exit(0);
+        }, 2500).unref();
       }, 600);
       return;
     }
@@ -5205,6 +6139,9 @@ async function startServer(): Promise<void> {
       });
       rl.on('close', () => {
         // Keep server running even when stdin closes (e.g., background/nohup)
+      });
+      rl.on('error', () => {
+        // Ignore stdin stream errors in restricted environments
       });
     } catch {
       // Ignore stdin attach errors in restricted environments

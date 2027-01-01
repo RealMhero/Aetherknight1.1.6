@@ -108,18 +108,19 @@ import {
   USE_REALTIME_DATABASE,
 } from './client';
 import {
-  clearCachedRemoteAccountBlob,
-  getCachedRemoteAccountBlob,
-  isSaveApiAvailable,
-  loadFromSaveApi,
-  SaveApiRequestError,
-  saveToSaveApi,
-  sendSaveApiKeepalive,
-  setCachedRemoteAccountBlob,
-  type RemoteAccountSaveBlob,
-} from './saveApiClient';
-import { getDirectSaveApiConfig } from '../config/saveApiConfig';
-import { removeLeaderboardSlot, syncCharacterToLeaderboard } from './portalService';
+  buildXverSerializableSaveData,
+  xverCheckCharacterName,
+  xverCreateCharacter,
+  xverDeleteCharacter,
+  xverLoadCharacters,
+  xverLoadSingleCharacter,
+  xverSaveAccountCash,
+  xverSetActiveSlot,
+  xverUpdateCharacter,
+  xverUpdateCharacterKeepalive,
+  xverWipeCharacters,
+  XverCharacterApiError,
+} from './xverCharacterApi';
 
 export type MapLoadSource = 'firebase' | 'cache' | 'local';
 
@@ -887,7 +888,6 @@ function markLocalFreshResetEpoch(uid: string): void {
 
 export function clearAllAccountLocalStorageCaches(uid: string): void {
   if (typeof window === 'undefined' || !uid) return;
-  clearCachedRemoteAccountBlob(uid);
   for (const key of Array.from(lastSyncedServerData.keys())) {
     if (key.startsWith(`${uid}:`)) {
       lastSyncedServerData.delete(key);
@@ -1769,16 +1769,7 @@ export async function savePlayerProgress(save: PlayerSaveData): Promise<void> {
     await saveCharacterSlot(user, save.slotId, save);
     return;
   }
-
-  try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      await rtdbSet(rtdbRef(rtdb, savePath), payload);
-    } else {
-      await setDoc(doc(db, 'playerSaves', user.uid), payload);
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, savePath);
-  }
+  console.warn('[savePlayerProgress] Skipped legacy root save without valid slotId (XVer SQLite stores slot_1..slot_4 only).');
 }
 
 export type CharacterSlotsMap = Partial<Record<CharacterSlotId, PlayerSaveData>>;
@@ -2431,6 +2422,21 @@ async function ensureUserAccountDoc(
 
 const inFlightAccountCashChain = new Map<string, Promise<void>>();
 
+function formatXverCharacterError(err: unknown, fallback: string): string {
+  if (err instanceof XverCharacterApiError) {
+    return err.message || fallback;
+  }
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return msg.trim() || fallback;
+}
+
+function isTransientXverError(err: unknown): boolean {
+  if (err instanceof XverCharacterApiError) {
+    return err.status === 0 || err.status >= 500 || err.status === 429;
+  }
+  return isTransientFirestoreError(err);
+}
+
 export async function saveAccountCash(user: User, cash: number): Promise<void> {
   const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const uid = activeUser.uid;
@@ -2438,61 +2444,18 @@ export async function saveAccountCash(user: User, cash: number): Promise<void> {
   const clampedCash = clampInt(cash, 0, 0, 100_000_000);
   writeLocalAccountCash(uid, clampedCash);
 
-  const userPath = `users/${uid}`;
   const runWrite = async (): Promise<void> => {
     try {
-      if (USE_REALTIME_DATABASE && rtdb) {
-        await withFirestoreTimeout(
-          rtdbSet(rtdbRef(rtdb, `${userPath}/cash`), clampedCash),
-          6000,
-        );
-        return;
-      }
-      const userDocRef = doc(db, 'users', uid);
-      try {
-        await withFirestoreTimeout(
-          updateDoc(userDocRef, {
-            cash: clampedCash,
-            updatedAt: serverTimestamp(),
-          }),
-          8000,
-        );
-      } catch (err) {
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err
-            ? String((err as { code: unknown }).code).toLowerCase()
-            : '';
-        if (code.includes('not-found')) {
-          await ensureUserAccountDoc(activeUser, undefined, false, false, clampedCash);
-          return;
-        }
-        if (isFirebasePermissionError(err)) {
-          await activeUser.getIdToken(true).catch(() => undefined);
-          try {
-            await ensureUserAccountDoc(activeUser, undefined, false, false, clampedCash);
-            await withFirestoreTimeout(
-              updateDoc(userDocRef, {
-                cash: clampedCash,
-                updatedAt: serverTimestamp(),
-              }),
-              8000,
-            );
-            return;
-          } catch (retryErr) {
-            if (isFirebasePermissionError(retryErr)) {
-              handleFirestoreError(retryErr, OperationType.UPDATE, userPath);
-            }
-            throw retryErr;
-          }
-        }
-        throw err;
-      }
+      const res = await xverSaveAccountCash(activeUser, clampedCash);
+      const serverCash = clampInt(res.cash, clampedCash, 0, 100_000_000);
+      lastSyncedAccountCash.set(uid, serverCash);
+      writeLocalAccountCash(uid, serverCash);
     } catch (err) {
-      if (isFirestoreQuotaError(err) || isTransientFirestoreError(err)) {
-        console.warn('[saveAccountCash] Quota/Transient stall — skipping throw cleanly:', clampedCash);
+      if (isTransientXverError(err)) {
+        console.warn('[saveAccountCash] XVer server unreachable — keeping local cash cache:', clampedCash);
         return;
       }
-      throw err;
+      throw new Error(formatXverCharacterError(err, 'ไม่สามารถบันทึกยอดแคชบนเซิร์ฟเวอร์ XVer ได้'));
     }
   };
 
@@ -2784,95 +2747,7 @@ export interface CharacterSlotsLoadResult {
 const lastSyncedServerData = new Map<string, Record<string, unknown>>();
 const lastSyncedAccountCash = new Map<string, number>();
 
-function buildRemoteAccountBlobForMutation(
-  user: User,
-  uid: string,
-  allowGm: boolean,
-  mutation: {
-    slotId: CharacterSlotId;
-    save?: PlayerSaveData;
-    mutableFields?: Record<string, unknown>;
-    deleteSlot?: boolean;
-    activeSlotId?: CharacterSlotId | null;
-    preserveServerCash?: boolean;
-  },
-  nowMs: number,
-): RemoteAccountSaveBlob {
-  const prevBlob = getCachedRemoteAccountBlob(uid);
-  const nextSlots: Partial<Record<CharacterSlotId, Record<string, unknown>>> = {};
-  const deletedSet = new Set<CharacterSlotId>(prevBlob?.deletedSlotIds ?? []);
-
-  if (mutation.deleteSlot) {
-    deletedSet.add(mutation.slotId);
-  } else {
-    deletedSet.delete(mutation.slotId);
-  }
-
-  for (const id of CHARACTER_SLOT_IDS) {
-    if (id === mutation.slotId) {
-      if (!mutation.deleteSlot && mutation.save) {
-        const mutable =
-          mutation.mutableFields ?? buildMutableCharacterFields(user, mutation.save);
-        const charClass = sanitizeCharacterClass(mutation.save.characterClass);
-        const slotRecord: Record<string, unknown> = {
-          userId: uid,
-          slotId: id,
-          characterClass: charClass,
-          ...mutable,
-          updatedAt: nowMs,
-        };
-        if (mutation.preserveServerCash) {
-          const prevCash = prevBlob?.slots[id]?.cash ?? lastSyncedAccountCash.get(uid);
-          if (typeof prevCash === 'number' && Number.isFinite(prevCash)) {
-            slotRecord.cash = prevCash;
-          }
-        }
-        nextSlots[id] = slotRecord;
-      }
-      continue;
-    }
-
-    if (deletedSet.has(id)) continue;
-
-    const cachedSlot = prevBlob?.slots[id] ?? lastSyncedServerData.get(`${uid}:${id}`);
-    if (cachedSlot && typeof cachedSlot === 'object') {
-      nextSlots[id] = { ...cachedSlot, userId: uid, slotId: id };
-      continue;
-    }
-
-    const localMeta = readLocalCharacterSlotWithMeta(uid, id, allowGm);
-    if (localMeta) {
-      const localMutable = buildMutableCharacterFields(user, localMeta.save);
-      nextSlots[id] = {
-        userId: uid,
-        slotId: id,
-        characterClass: sanitizeCharacterClass(localMeta.save.characterClass),
-        ...localMutable,
-        updatedAt: localMeta.updatedAt || nowMs,
-      };
-    }
-  }
-
-  const resolvedActive: CharacterSlotId | null =
-    mutation.activeSlotId !== undefined
-      ? mutation.activeSlotId
-      : !mutation.deleteSlot
-        ? mutation.slotId
-        : (prevBlob?.activeSlotId && nextSlots[prevBlob.activeSlotId]
-            ? prevBlob.activeSlotId
-            : (CHARACTER_SLOT_IDS.find((id) => Boolean(nextSlots[id])) ?? null));
-
-  const deletedList = Array.from(deletedSet);
-  return {
-    version: 1,
-    resetEpoch: CHARACTER_RESET_EPOCH,
-    uid,
-    activeSlotId: resolvedActive,
-    slots: nextSlots,
-    ...(deletedList.length > 0 ? { deletedSlotIds: deletedList } : {}),
-    updatedAt: nowMs,
-  };
-}
+// Character persistence now uses XVer SQLite exclusively via src/firebase/xverCharacterApi.ts.
 
 function stableJson(val: unknown): string {
   const sortVal = (v: unknown): unknown => {
@@ -2895,8 +2770,8 @@ function stableJson(val: unknown): string {
 
 export async function wipeAccountCharactersForFreshStart(
   user: User,
-  options?: {
-    remoteBlob?: RemoteAccountSaveBlob | null;
+  _options?: {
+    remoteBlob?: unknown;
     saveApiConfigured?: boolean;
   },
 ): Promise<{ cash: number }> {
@@ -2907,157 +2782,16 @@ export async function wipeAccountCharactersForFreshStart(
   }
 
   let preservedCash = clampInt(readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
-  const candidateNames = new Set<string>();
-  const leaderGuildsToDelete = new Map<string, string>();
-
-  const collectFromRawRecord = (raw: unknown): void => {
-    if (!raw || typeof raw !== 'object') return;
-    const rec = raw as Record<string, unknown>;
-    if (typeof rec.displayName === 'string' && rec.displayName.trim()) {
-      candidateNames.add(rec.displayName.trim());
-    }
-    if (typeof rec.cash === 'number' && Number.isFinite(rec.cash)) {
-      preservedCash = Math.max(preservedCash, clampInt(rec.cash, 0, 0, 100_000_000));
-    }
-    if (
-      rec.guildRole === 'leader' &&
-      typeof rec.guildId === 'string' &&
-      MAP_ID_PATTERN.test(rec.guildId)
-    ) {
-      leaderGuildsToDelete.set(rec.guildId, typeof rec.guildName === 'string' ? rec.guildName : '');
-    }
-  };
-
-  if (options?.remoteBlob?.slots) {
-    for (const slotId of CHARACTER_SLOT_IDS) {
-      collectFromRawRecord(options.remoteBlob.slots[slotId]);
-    }
+  try {
+    const res = await xverWipeCharacters(activeUser);
+    preservedCash = clampInt(res.cash, preservedCash, 0, 100_000_000);
+  } catch (err) {
+    throw new Error(formatXverCharacterError(err, 'ไม่สามารถล้างข้อมูลตัวละครบนเซิร์ฟเวอร์ XVer ได้'));
   }
-  const localSlots = readLocalCharacterSlots(uid, true);
+
   for (const slotId of CHARACTER_SLOT_IDS) {
-    collectFromRawRecord(localSlots[slotId]);
+    lastSyncedServerData.delete(`${uid}:${slotId}`);
   }
-
-  if (USE_REALTIME_DATABASE && rtdb) {
-    for (const slotId of CHARACTER_SLOT_IDS) {
-      const slotSnap = await withFirestoreTimeout(
-        rtdbGet(rtdbRef(rtdb, `users/${uid}/characters/${slotId}`)),
-        5000,
-      ).catch(() => null);
-      if (slotSnap?.exists()) {
-        collectFromRawRecord(slotSnap.val());
-        await withFirestoreTimeout(
-          rtdbRemove(rtdbRef(rtdb, `users/${uid}/characters/${slotId}`)),
-          5000,
-        ).catch(() => undefined);
-      }
-    }
-    for (const name of candidateNames) {
-      const nameKey = encodeCharacterNameKey(name);
-      const nameSnap = await withFirestoreTimeout(
-        rtdbGet(rtdbRef(rtdb, `characterNames/${nameKey}`)),
-        5000,
-      ).catch(() => null);
-      if (nameSnap?.exists() && (nameSnap.val() as { ownerUid?: string })?.ownerUid === uid) {
-        await withFirestoreTimeout(
-          rtdbRemove(rtdbRef(rtdb, `characterNames/${nameKey}`)),
-          5000,
-        ).catch(() => undefined);
-      }
-    }
-    await ensureUserAccountDoc(activeUser, undefined, false, true, preservedCash, {
-      resetEpoch: CHARACTER_RESET_EPOCH,
-      clearActiveSlot: true,
-    });
-  } else {
-    try {
-      const userSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000).catch(
-        () => null,
-      );
-      if (userSnap?.exists()) {
-        const d = userSnap.data() as Record<string, unknown>;
-        if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
-          preservedCash = clampInt(d.cash, 0, 0, 100_000_000);
-        }
-      }
-
-      const charsColRef = collection(db, 'users', uid, 'characters');
-      const colSnap = await withFirestoreTimeout(getDocsFromServer(charsColRef), 8000).catch(() => null);
-      const docIdsToDelete = new Set<string>(CHARACTER_SLOT_IDS);
-      if (colSnap) {
-        colSnap.forEach((docSnap) => {
-          docIdsToDelete.add(docSnap.id);
-          collectFromRawRecord(docSnap.data());
-        });
-      }
-
-      const legacyRootSnap = await withFirestoreTimeout(
-        getDocFromServer(doc(db, 'playerSaves', uid)),
-        6000,
-      ).catch(() => null);
-      if (legacyRootSnap?.exists()) {
-        collectFromRawRecord(legacyRootSnap.data());
-      }
-
-      for (const docId of docIdsToDelete) {
-        await withFirestoreTimeout(
-          deleteDoc(doc(db, 'users', uid, 'characters', docId)),
-          6000,
-        ).catch(() => undefined);
-      }
-      if (legacyRootSnap?.exists()) {
-        await withFirestoreTimeout(deleteDoc(doc(db, 'playerSaves', uid)), 6000).catch(() => undefined);
-      }
-      for (const slotId of CHARACTER_SLOT_IDS) {
-        await removeLeaderboardSlot(activeUser, slotId).catch(() => undefined);
-      }
-      for (const name of candidateNames) {
-        const nameKey = encodeCharacterNameKey(name);
-        const nameRef = doc(db, 'characterNames', nameKey);
-        const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000).catch(() => null);
-        if (nameSnap?.exists() && (nameSnap.data() as { ownerUid?: string })?.ownerUid === uid) {
-          await withFirestoreTimeout(deleteDoc(nameRef), 5000).catch(() => undefined);
-        }
-      }
-      for (const [guildId, guildName] of leaderGuildsToDelete.entries()) {
-        await withFirestoreTimeout(deleteDoc(doc(db, 'guilds', guildId)), 5000).catch(() => undefined);
-        await withFirestoreTimeout(deleteDoc(doc(db, 'guildRankings', guildId)), 5000).catch(() => undefined);
-        if (guildName) {
-          const gKey = encodeGuildNameKey(guildName);
-          const gNameRef = doc(db, 'guildNames', gKey);
-          const gNameSnap = await withFirestoreTimeout(getDocFromServer(gNameRef), 5000).catch(() => null);
-          if (gNameSnap?.exists() && (gNameSnap.data() as { ownerUid?: string })?.ownerUid === uid) {
-            await withFirestoreTimeout(deleteDoc(gNameRef), 5000).catch(() => undefined);
-          }
-        }
-      }
-
-      await ensureUserAccountDoc(activeUser, undefined, false, true, preservedCash, {
-        resetEpoch: CHARACTER_RESET_EPOCH,
-        clearActiveSlot: true,
-      });
-    } catch (wipeErr) {
-      console.warn('[FreshReset] Firestore cleanup partial notice:', wipeErr);
-    }
-  }
-
-  const saveApiConfigured = options?.saveApiConfigured ?? (await isSaveApiAvailable().catch(() => false));
-  if (saveApiConfigured) {
-    const nowMs = Date.now();
-    const emptyBlob: RemoteAccountSaveBlob = {
-      version: 1,
-      resetEpoch: CHARACTER_RESET_EPOCH,
-      uid,
-      activeSlotId: null,
-      slots: {},
-      deletedSlotIds: [...CHARACTER_SLOT_IDS],
-      updatedAt: nowMs,
-    };
-    await saveToSaveApi(uid, emptyBlob, nowMs).catch((err) => {
-      console.warn('[FreshReset] Save API clear skipped (using epoch marker + Firestore):', err);
-    });
-  }
-
   clearAllAccountLocalStorageCaches(uid);
   lastSyncedAccountCash.set(uid, preservedCash);
   if (isGmAccountEmail(activeUser.email)) {
@@ -3079,106 +2813,28 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
   const slots: CharacterSlotsMap = {};
   const usedLocalNewerSlots: CharacterSlotId[] = [];
 
-  // Purge stale browser storage caches on load
   if (!preserveGmAccount) {
     purgeLegacyPlayerStorageCaches(null);
   }
 
-  let saveApiProbe: Awaited<ReturnType<typeof loadFromSaveApi>> | null = null;
   try {
-    saveApiProbe = await loadFromSaveApi(uid);
-  } catch (err) {
-    const errDetail = err instanceof Error ? err.message : String(err ?? 'Unknown Save API error');
-    console.warn(
-      `[SaveAPI] Load failed — falling back to Firebase Firestore (users/${uid}/characters):`,
-      errDetail,
-    );
-    saveApiProbe = null;
-  }
-
-  let activeSlotFromAccount: CharacterSlotId | null = null;
-  let accountCashFromAccount: number | null = null;
-  let accountResetEpoch = 0;
-  let accountDocExists = false;
-  let accountDocReadOk = false;
-
-  if (USE_REALTIME_DATABASE && rtdb) {
-    const meta = await ensureUserAccountDoc(activeUser).catch(
-      (): UserAccountMeta => ({ activeSlotId: null, legacyMigrated: false, resetEpoch: 0 }),
-    );
-    accountDocReadOk = true;
-    accountDocExists = true;
-    activeSlotFromAccount = meta.activeSlotId;
-    accountResetEpoch = meta.resetEpoch ?? 0;
-    if (typeof meta.cash === 'number' && Number.isFinite(meta.cash)) {
-      accountCashFromAccount = clampInt(meta.cash, 0, 0, 100_000_000);
-      lastSyncedAccountCash.set(uid, accountCashFromAccount);
-    }
-  } else {
-    await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000)
-      .then((snap) => {
-        accountDocReadOk = true;
-        if (snap.exists()) {
-          accountDocExists = true;
-          const d = snap.data() as Record<string, unknown>;
-          activeSlotFromAccount = sanitizeSlotId(d.activeSlotId) ?? null;
-          accountResetEpoch =
-            typeof d.resetEpoch === 'number' && Number.isFinite(d.resetEpoch)
-              ? clampInt(d.resetEpoch, 0, 0, 10_000)
-              : 0;
-          if (typeof d.cash === 'number' && Number.isFinite(d.cash)) {
-            accountCashFromAccount = clampInt(d.cash, 0, 0, 100_000_000);
-            lastSyncedAccountCash.set(uid, accountCashFromAccount);
-          }
-        }
-      })
-      .catch(() => undefined);
-  }
-
-  const saveWorkerNeedsWipe = Boolean(
-    saveApiProbe?.found && (saveApiProbe.blob?.resetEpoch ?? 0) < CHARACTER_RESET_EPOCH,
-  );
-  const accountNeedsWipe = accountDocReadOk
-    ? !accountDocExists
-      ? !hasLocalFreshResetEpoch(uid)
-      : accountResetEpoch < CHARACTER_RESET_EPOCH
-    : !hasLocalFreshResetEpoch(uid);
-
-  if (saveWorkerNeedsWipe || accountNeedsWipe) {
-    const wipeRes = await wipeAccountCharactersForFreshStart(activeUser, {
-      remoteBlob: saveApiProbe?.blob ?? null,
-      saveApiConfigured: Boolean(saveApiProbe?.configured),
-    });
-    activeSlotFromAccount = null;
-    accountCashFromAccount = wipeRes.cash;
-    accountResetEpoch = CHARACTER_RESET_EPOCH;
-    if (saveApiProbe?.configured) {
-      saveApiProbe = {
-        configured: true,
-        found: false,
-        blob: null,
-        updatedAt: Date.now(),
-      };
-    }
-  } else {
+    const res = await xverLoadCharacters(activeUser);
+    const serverCash = clampInt(res.user?.cash ?? 0, 0, 0, 100_000_000);
+    lastSyncedAccountCash.set(uid, serverCash);
     markLocalFreshResetEpoch(uid);
-  }
 
-  const deletedSet = new Set<CharacterSlotId>(saveApiProbe?.blob?.deletedSlotIds ?? []);
-
-  // Primary backend: Save Worker (`GET ${SAVE_API_URL}/load/${uid}`) when it actually holds epoch-valid slots
-  if (saveApiProbe?.configured && saveApiProbe.found && saveApiProbe.blob) {
     for (const slotId of CHARACTER_SLOT_IDS) {
-      const raw = saveApiProbe.blob.slots[slotId];
+      const raw = res.slots?.[slotId];
       if (raw && typeof raw === 'object') {
         const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
         lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
-        const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || saveApiProbe.updatedAt;
+        const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || res.serverTime || Date.now();
         const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
         const strictSlotSave: PlayerSaveData = {
           ...parsed,
           userId: uid,
           slotId,
+          cash: serverCash,
           ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
         };
         const localMeta = preserveGmAccount
@@ -3193,6 +2849,7 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
             ...localMeta.save,
             userId: uid,
             slotId,
+            cash: serverCash,
             characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
             displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
             saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
@@ -3203,311 +2860,41 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
           enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
         } else {
           slots[slotId] = strictSlotSave;
-          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt);
           removePendingSyncEntry(uid, slotId);
-          void syncCharacterToLeaderboard(activeUser, strictSlotSave);
         }
       } else {
+        lastSyncedServerData.delete(`${uid}:${slotId}`);
         removeLocalCharacterSlot(uid, slotId, !preserveGmAccount);
       }
     }
 
-    if (Object.keys(slots).length > 0) {
-      clearStoryQuestsForMissingSlots(uid, slots);
-      const resolvedAccountCash =
-        accountCashFromAccount !== null
-          ? accountCashFromAccount
-          : clampInt(
-              CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0),
-              0,
-              0,
-              100_000_000,
-            );
-      if (preserveGmAccount) {
-        writeLocalAccountCash(uid, resolvedAccountCash);
-      }
-      for (const slotId of CHARACTER_SLOT_IDS) {
-        if (slots[slotId]) {
-          slots[slotId] = { ...slots[slotId]!, cash: resolvedAccountCash };
-          if (preserveGmAccount) {
-            writeLocalCharacterSlot(
-              uid,
-              slotId,
-              slots[slotId]!,
-              extractSaveEpochMs(slots[slotId]!.updatedAt) || Date.now(),
-            );
-          }
-        }
-      }
-      const resolvedActiveSlot =
-        (saveApiProbe.blob.activeSlotId && slots[saveApiProbe.blob.activeSlotId]
-          ? saveApiProbe.blob.activeSlotId
-          : null) ??
-        (activeSlotFromAccount && slots[activeSlotFromAccount] ? activeSlotFromAccount : null) ??
-        (CHARACTER_SLOT_IDS.find((id) => Boolean(slots[id])) ?? null);
-
-      return {
-        slots,
-        activeSlotId: resolvedActiveSlot,
-        fromServer: true,
-        usedLocalNewerSlots,
-      };
-    }
-  }
-
-  // Fallback / Firestore source (covers Save Worker 404 when characters were created/saved directly on Firestore)
-  try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const activeRtdb = rtdb;
-      const [accountMeta, slotSnaps] = await Promise.all([
-        ensureUserAccountDoc(activeUser).catch(
-          (): UserAccountMeta => ({ activeSlotId: null, legacyMigrated: false }),
-        ),
-        withFirestoreTimeout(
-          Promise.all(
-            CHARACTER_SLOT_IDS.map((slotId) => rtdbGet(rtdbRef(activeRtdb, `users/${uid}/characters/${slotId}`))),
-          ),
-          10000,
-        ),
-      ]);
-      CHARACTER_SLOT_IDS.forEach((slotId, index) => {
-        if (deletedSet.has(slotId)) return;
-        const snap = slotSnaps[index];
-        if (snap && snap.exists()) {
-          const raw: Record<string, unknown> = { ...(snap.val() as Record<string, unknown>), userId: uid, slotId };
-          lastSyncedServerData.set(`${uid}:${slotId}`, raw);
-          const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
-          const parsed = parsePlayerSaveDoc(uid, raw, fallbackName, allowGm);
-          const strictSlotSave: PlayerSaveData = {
-            ...parsed,
-            userId: uid,
-            slotId,
-            ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
-          };
-          slots[slotId] = strictSlotSave;
-          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
-          removePendingSyncEntry(uid, slotId);
-        } else {
-          removeLocalCharacterSlot(uid, slotId);
-        }
-      });
-      const resolvedAccountCash =
-        typeof accountMeta.cash === 'number' && Number.isFinite(accountMeta.cash)
-          ? clampInt(accountMeta.cash, 0, 0, 100_000_000)
-          : clampInt(accountCashFromAccount ?? 0, 0, 0, 100_000_000);
-      writeLocalAccountCash(uid, resolvedAccountCash);
-      for (const slotId of CHARACTER_SLOT_IDS) {
-        if (slots[slotId]) {
-          slots[slotId] = { ...slots[slotId]!, cash: resolvedAccountCash };
-        }
-      }
-      const resolvedActiveSlot =
-        accountMeta.activeSlotId && slots[accountMeta.activeSlotId]
-          ? accountMeta.activeSlotId
-          : (CHARACTER_SLOT_IDS.find((id) => Boolean(slots[id])) ?? null);
-      return {
-        slots,
-        activeSlotId: resolvedActiveSlot,
-        fromServer: true,
-        usedLocalNewerSlots,
-      };
-    }
-
-    const charsColRef = collection(db, 'users', uid, 'characters');
-    const fetchedRawByDocId = new Map<string, Record<string, unknown>>();
-    let serverReadSucceeded = false;
-    let quotaHitDuringLoad = false;
-
-    const loadAllViaCollection = async (): Promise<void> => {
-      const colSnap = await withFirestoreTimeout(getDocsFromServer(charsColRef), 10000);
-      colSnap.forEach((docSnap) => {
-        fetchedRawByDocId.set(docSnap.id, docSnap.data() as Record<string, unknown>);
-      });
-      serverReadSucceeded = true;
-    };
-
-    const loadViaDeterministicSlots = async (): Promise<void> => {
-      const slotSnaps = await withFirestoreTimeout(
-        Promise.all(
-          CHARACTER_SLOT_IDS.map((slotId) =>
-            getDocFromServer(doc(db, 'users', uid, 'characters', slotId)),
-          ),
-        ),
-        10000,
-      );
-      CHARACTER_SLOT_IDS.forEach((slotId, index) => {
-        const docSnap = slotSnaps[index];
-        if (docSnap && docSnap.exists()) {
-          fetchedRawByDocId.set(slotId, docSnap.data() as Record<string, unknown>);
-        }
-      });
-      serverReadSucceeded = true;
-    };
-
-    try {
-      await loadAllViaCollection();
-    } catch (firstErr) {
-      if (isFirestoreQuotaError(firstErr)) {
-        quotaHitDuringLoad = true;
-        throw firstErr;
-      }
-      if (isFirebasePermissionError(firstErr)) {
-        await activeUser.getIdToken(true).catch(() => undefined);
-        try {
-          await loadAllViaCollection();
-        } catch {
-          await loadViaDeterministicSlots();
-        }
-      } else {
-        try {
-          await loadViaDeterministicSlots();
-        } catch (secondErr) {
-          if (isFirestoreQuotaError(secondErr)) {
-            quotaHitDuringLoad = true;
-            throw secondErr;
-          }
-          const cachedSnap = await withFirestoreTimeout(getDocs(charsColRef), 6000);
-          cachedSnap.forEach((docSnap) => {
-            fetchedRawByDocId.set(docSnap.id, docSnap.data() as Record<string, unknown>);
-          });
-          serverReadSucceeded = !cachedSnap.metadata.fromCache;
-        }
-      }
-    }
-
-    fetchedRawByDocId.forEach((raw, docId) => {
-      if ((CHARACTER_SLOT_IDS as readonly string[]).includes(docId)) {
-        const slotId = docId as CharacterSlotId;
-        if (deletedSet.has(slotId)) return;
-        lastSyncedServerData.set(`${uid}:${slotId}`, raw);
-        const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
-        const parsed = parsePlayerSaveDoc(
-          uid,
-          { ...raw, userId: uid, slotId },
-          fallbackName,
-          allowGm,
-        );
-        const strictSlotSave: PlayerSaveData = {
-          ...parsed,
-          userId: uid,
-          slotId,
-          ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
-        };
-        const localMeta = preserveGmAccount
-          ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
-          : null;
-        if (
-          localMeta &&
-          localMeta.save.characterClass === strictSlotSave.characterClass &&
-          localMeta.updatedAt > serverUpdatedAt + 1000
-        ) {
-          const mergedNewer: PlayerSaveData = {
-            ...localMeta.save,
-            userId: uid,
-            slotId,
-            characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
-            displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
-            saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
-            updatedAt: localMeta.updatedAt,
-          };
-          slots[slotId] = mergedNewer;
-          usedLocalNewerSlots.push(slotId);
-          enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
-        } else {
-          slots[slotId] = strictSlotSave;
-          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
-          removePendingSyncEntry(uid, slotId);
-          void syncCharacterToLeaderboard(activeUser, strictSlotSave);
-        }
-      }
-    });
-
-    if (serverReadSucceeded) {
-      CHARACTER_SLOT_IDS.forEach((slotId) => {
-        if (!slots[slotId]) {
-          removeLocalCharacterSlot(uid, slotId, false);
-        }
-      });
-    } else if (preserveGmAccount) {
-      const localSlots = readLocalCharacterSlots(uid, allowGm);
-      for (const slotId of CHARACTER_SLOT_IDS) {
-        if (!slots[slotId] && localSlots[slotId] && !deletedSet.has(slotId)) {
-          slots[slotId] = localSlots[slotId];
-        }
-      }
-    }
-
     clearStoryQuestsForMissingSlots(uid, slots);
-
-    const legacySlotCashSum = clampInt(
-      CHARACTER_SLOT_IDS.reduce((sum, id) => sum + (slots[id]?.cash ?? 0), 0),
-      0,
-      0,
-      100_000_000,
-    );
-    let resolvedAccountCash: number;
-    if (accountCashFromAccount !== null) {
-      resolvedAccountCash = accountCashFromAccount;
-    } else if (accountDocReadOk) {
-      resolvedAccountCash = legacySlotCashSum;
-    } else {
-      resolvedAccountCash = readLocalAccountCash(uid) ?? legacySlotCashSum;
-    }
-
-    writeLocalAccountCash(uid, resolvedAccountCash);
-    for (const slotId of CHARACTER_SLOT_IDS) {
-      if (slots[slotId]) {
-        slots[slotId] = { ...slots[slotId]!, cash: resolvedAccountCash };
-        writeLocalCharacterSlot(
-          uid,
-          slotId,
-          slots[slotId]!,
-          extractSaveEpochMs(slots[slotId]!.updatedAt) || Date.now(),
-        );
-      }
-    }
-
-    if (accountDocReadOk && (accountCashFromAccount === null || accountResetEpoch < CHARACTER_RESET_EPOCH)) {
-      const nextSlotHint = !activeSlotFromAccount && slots.slot_1 ? 'slot_1' : undefined;
-      void ensureUserAccountDoc(
-        activeUser,
-        nextSlotHint,
-        false,
-        true,
-        accountCashFromAccount === null ? resolvedAccountCash : undefined,
-        { resetEpoch: CHARACTER_RESET_EPOCH },
-      );
-    }
+    writeLocalAccountCash(uid, serverCash);
 
     const resolvedActiveSlot =
-      activeSlotFromAccount && slots[activeSlotFromAccount]
-        ? activeSlotFromAccount
-        : (CHARACTER_SLOT_IDS.find((id) => Boolean(slots[id])) ?? null);
+      (res.activeSlotId && slots[res.activeSlotId] ? res.activeSlotId : null) ??
+      (CHARACTER_SLOT_IDS.find((id) => Boolean(slots[id])) ?? null);
 
     return {
       slots,
       activeSlotId: resolvedActiveSlot,
-      fromServer: serverReadSucceeded,
-      quotaExceeded: quotaHitDuringLoad,
+      fromServer: true,
       usedLocalNewerSlots,
     };
   } catch (err) {
-    if (isFirebasePermissionError(err)) {
-      handleFirestoreError(err, OperationType.GET, `users/${uid}/characters`);
+    if (err instanceof XverCharacterApiError && err.status === 401) {
+      throw new Error(err.message);
     }
-    const quotaHit = isFirestoreQuotaError(err);
-    console.warn(
-      quotaHit
-        ? 'loadCharacterSlotsWithMeta quota exceeded fallback (using localStorage):'
-        : 'loadCharacterSlotsWithMeta offline/timeout fallback (using localStorage):',
-      err,
-    );
+    const errMsg = formatXverCharacterError(err, 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ XVer ได้ชั่วคราว');
+    console.warn('[XVer] loadCharacterSlotsWithMeta failed (using local cache):', errMsg);
     const localSlots = readLocalCharacterSlots(uid, allowGm);
     return {
       slots: localSlots,
       activeSlotId: CHARACTER_SLOT_IDS.find((id) => Boolean(localSlots[id])) ?? null,
       fromServer: false,
-      quotaExceeded: quotaHit,
+      quotaExceeded: false,
+      errorMessage: errMsg,
     };
   }
 }
@@ -3529,164 +2916,32 @@ export async function loadSingleCharacterSlot(
   const allowGm = isSuperGmEmail(activeUser.email);
   const preserveGmAccount = isGmAccountEmail(activeUser.email);
   const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
-  const slotPath = `users/${uid}/characters/${slotId}`;
 
   try {
-    const saveApiProbe = await loadFromSaveApi(uid);
-    if (saveApiProbe.configured) {
-      const cashSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 5000).catch(() => null);
-      const remoteCash =
-        cashSnap && cashSnap.exists() && typeof cashSnap.data()?.cash === 'number'
-          ? clampInt(cashSnap.data()?.cash, 0, 0, 100_000_000)
-          : null;
-      const raw = saveApiProbe.blob?.slots[slotId];
-      if (!raw || typeof raw !== 'object') {
-        const localMeta = preserveGmAccount
-          ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
-          : null;
-        const hasPending = preserveGmAccount
-          ? readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId)
-          : false;
-        if (localMeta && hasPending) {
-          const accountCash = remoteCash ?? readLocalAccountCash(uid) ?? localMeta.save.cash ?? 0;
-          return { ...localMeta.save, cash: accountCash };
-        }
-        return null;
-      }
-      const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
-      lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
-      const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || saveApiProbe.updatedAt;
-      const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
-      const accountCash =
-        remoteCash ?? (preserveGmAccount ? readLocalAccountCash(uid) : null) ?? parsed.cash ?? 0;
-      if (remoteCash !== null) {
-        lastSyncedAccountCash.set(uid, remoteCash);
-      }
-      if (preserveGmAccount) {
-        writeLocalAccountCash(uid, accountCash);
-      }
-      const strictSlotSave: PlayerSaveData = {
-        ...parsed,
-        userId: uid,
-        slotId,
-        cash: accountCash,
-        ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
-      };
+    const res = await xverLoadSingleCharacter(activeUser, slotId);
+    const accountCash = clampInt(res.cash ?? 0, 0, 0, 100_000_000);
+    lastSyncedAccountCash.set(uid, accountCash);
+    writeLocalAccountCash(uid, accountCash);
+
+    if (!res.character || typeof res.character !== 'object') {
+      lastSyncedServerData.delete(`${uid}:${slotId}`);
       const localMeta = preserveGmAccount
         ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
         : null;
-      if (
-        localMeta &&
-        localMeta.save.characterClass === strictSlotSave.characterClass &&
-        localMeta.updatedAt > serverUpdatedAt + 1000
-      ) {
-        const merged: PlayerSaveData = {
-          ...localMeta.save,
-          userId: uid,
-          slotId,
-          cash: accountCash,
-          characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
-          displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
-          saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
-          updatedAt: localMeta.updatedAt,
-        };
-        writeLocalCharacterSlot(uid, slotId, merged, localMeta.updatedAt);
-        enqueuePendingSync(uid, slotId, merged, localMeta.updatedAt, 'offline', undefined, true);
-        return merged;
+      const hasPending = preserveGmAccount
+        ? readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId)
+        : false;
+      if (localMeta && hasPending) {
+        return { ...localMeta.save, cash: accountCash };
       }
-      if (preserveGmAccount) {
-        writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
-      } else {
-        removeLocalCharacterSlot(uid, slotId, true);
-      }
-      removePendingSyncEntry(uid, slotId);
-      return strictSlotSave;
-    }
-  } catch (saveApiErr) {
-    console.warn(
-      `[SaveAPI] loadSingleCharacterSlot(${slotId}) failed — falling back to Firebase Firestore:`,
-      saveApiErr,
-    );
-    // Fall through to Firebase Firestore / RTDB loader below.
-  }
-
-  try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const [userCashSnap, snap] = await Promise.all([
-        withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, `users/${uid}/cash`)), 6000).catch(() => null),
-        withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, slotPath)), 6000),
-      ]);
-      if (!snap.exists()) {
-        removeLocalCharacterSlot(uid, slotId);
-        return null;
-      }
-      const raw: Record<string, unknown> = { ...(snap.val() as Record<string, unknown>), userId: uid, slotId };
-      lastSyncedServerData.set(`${uid}:${slotId}`, raw);
-      const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
-      const parsed = parsePlayerSaveDoc(uid, raw, fallbackName, allowGm);
-      const rawAccountCash = userCashSnap && userCashSnap.exists() ? userCashSnap.val() : null;
-      const accountCash =
-        typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)
-          ? clampInt(rawAccountCash, 0, 0, 100_000_000)
-          : (readLocalAccountCash(uid) ?? parsed.cash ?? 0);
-      if (typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)) {
-        lastSyncedAccountCash.set(uid, accountCash);
-      }
-      writeLocalAccountCash(uid, accountCash);
-
-      const strictSlotSave: PlayerSaveData = {
-        ...parsed,
-        userId: uid,
-        slotId,
-        cash: accountCash,
-        ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
-      };
-      const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
-      if (
-        localMeta &&
-        localMeta.save.characterClass === strictSlotSave.characterClass &&
-        localMeta.updatedAt > serverUpdatedAt + 1000
-      ) {
-        const merged: PlayerSaveData = {
-          ...localMeta.save,
-          userId: uid,
-          slotId,
-          cash: accountCash,
-          characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
-          displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
-          updatedAt: localMeta.updatedAt,
-        };
-        writeLocalCharacterSlot(uid, slotId, merged, localMeta.updatedAt);
-        enqueuePendingSync(uid, slotId, merged, localMeta.updatedAt, 'offline', undefined, true);
-        return merged;
-      }
-      writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
-      removePendingSyncEntry(uid, slotId);
-      return strictSlotSave;
-    }
-
-    const [accountSnap, docSnap] = await Promise.all([
-      withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid)), 6000).catch(() => null),
-      withFirestoreTimeout(getDocFromServer(doc(db, 'users', uid, 'characters', slotId)), 8000),
-    ]);
-    if (!docSnap.exists()) {
-      removeLocalCharacterSlot(uid, slotId);
+      removeLocalCharacterSlot(uid, slotId, !preserveGmAccount);
       return null;
     }
-    const raw: Record<string, unknown> = { ...(docSnap.data() as Record<string, unknown>), userId: uid, slotId };
-    lastSyncedServerData.set(`${uid}:${slotId}`, raw);
-    const serverUpdatedAt = extractSaveEpochMs(raw.updatedAt);
-    const parsed = parsePlayerSaveDoc(uid, raw, fallbackName, allowGm);
-    const rawAccountCash = accountSnap && accountSnap.exists() ? accountSnap.data()?.cash : null;
-    const accountCash =
-      typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)
-        ? clampInt(rawAccountCash, 0, 0, 100_000_000)
-        : (readLocalAccountCash(uid) ?? parsed.cash ?? 0);
-    if (typeof rawAccountCash === 'number' && Number.isFinite(rawAccountCash)) {
-      lastSyncedAccountCash.set(uid, accountCash);
-    }
-    writeLocalAccountCash(uid, accountCash);
 
+    const rawWithIds: Record<string, unknown> = { ...res.character, userId: uid, slotId };
+    lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
+    const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || res.serverTime || Date.now();
+    const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
     const strictSlotSave: PlayerSaveData = {
       ...parsed,
       userId: uid,
@@ -3694,7 +2949,9 @@ export async function loadSingleCharacterSlot(
       cash: accountCash,
       ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
     };
-    const localMeta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
+    const localMeta = preserveGmAccount
+      ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
+      : null;
     if (
       localMeta &&
       localMeta.save.characterClass === strictSlotSave.characterClass &&
@@ -3714,14 +2971,14 @@ export async function loadSingleCharacterSlot(
       enqueuePendingSync(uid, slotId, merged, localMeta.updatedAt, 'offline', undefined, true);
       return merged;
     }
-    writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt || Date.now());
+    writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt);
     removePendingSyncEntry(uid, slotId);
     return strictSlotSave;
   } catch (err) {
-    if (isFirebasePermissionError(err)) {
-      handleFirestoreError(err, OperationType.GET, slotPath);
+    if (err instanceof XverCharacterApiError && err.status === 401) {
+      throw new Error(err.message);
     }
-    console.warn(`loadSingleCharacterSlot(${slotId}) fallback to localStorage:`, err);
+    console.warn(`[XVer] loadSingleCharacterSlot(${slotId}) fallback to localStorage:`, err);
     const localSlots = readLocalCharacterSlots(uid, allowGm);
     return localSlots[slotId] ?? null;
   }
@@ -3735,7 +2992,7 @@ export async function setActiveCharacterSlot(
   if (!MAP_ID_PATTERN.test(activeUser.uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
     return;
   }
-  await ensureUserAccountDoc(activeUser, slotId, false, true);
+  await xverSetActiveSlot(activeUser, slotId);
 }
 
 function normalizeCharacterNameForKey(rawName: string): string {
@@ -3760,26 +3017,18 @@ export async function isCharacterNameAvailable(
   if (!check.ok) {
     return { available: false, reason: check.reason };
   }
-  const nameKey = encodeCharacterNameKey(check.cleanName);
-  const namePath = `characterNames/${nameKey}`;
-  try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const snap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, namePath)), 6000);
-      if (snap.exists()) {
-        return { available: false, reason: `ชื่อตัวละคร "${check.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น` };
-      }
-      return { available: true };
-    }
-    const snap = await withFirestoreTimeout(getDocFromServer(doc(db, 'characterNames', nameKey)), 8000);
-    if (snap.exists()) {
-      return { available: false, reason: `ชื่อตัวละคร "${check.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น` };
-    }
+  const activeUser = auth.currentUser;
+  if (!activeUser) {
     return { available: true };
+  }
+  try {
+    const res = await xverCheckCharacterName(activeUser, check.cleanName);
+    return {
+      available: Boolean(res.available),
+      ...(res.reason ? { reason: res.reason } : {}),
+    };
   } catch (err) {
-    if (isFirebasePermissionError(err)) {
-      handleFirestoreError(err, OperationType.GET, namePath);
-    }
-    throw err;
+    throw new Error(formatXverCharacterError(err, 'ไม่สามารถตรวจสอบชื่อตัวละครบนเซิร์ฟเวอร์ XVer ได้'));
   }
 }
 
@@ -3803,9 +3052,7 @@ export async function createCharacterSlot(
     throw new Error(nameCheck.reason);
   }
 
-  const normalizedName = normalizeCharacterNameForKey(nameCheck.cleanName);
-  const nameKey = encodeCharacterNameKey(nameCheck.cleanName);
-
+  const nowMs = Date.now();
   const starter = buildInitialGuestSave(uid, nameCheck.cleanName, characterClass, slotId);
   starter.characterNameLocked = true;
   starter.weaponMode =
@@ -3818,563 +3065,65 @@ export async function createCharacterSlot(
           : 'sword';
 
   const mutable = buildMutableCharacterFields(activeUser, starter);
-  const slotPath = `users/${uid}/characters/${slotId}`;
-
-  const accountDisplayName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
-  const accountEmail = (activeUser.email ?? '').slice(0, 320);
-
-  const useSaveApi = await isSaveApiAvailable();
-  if (useSaveApi) {
-    const existingRemote = await loadFromSaveApi(uid).catch(() => null);
-    if (
-      existingRemote?.found &&
-      (existingRemote.blob?.resetEpoch ?? 0) >= CHARACTER_RESET_EPOCH &&
-      existingRemote.blob?.slots[slotId]
-    ) {
-      throw new Error('สล็อตตัวละครนี้ถูกใช้งานแล้ว');
-    }
-    const accountMeta = await ensureUserAccountDoc(activeUser, slotId, false, true, undefined, {
-      resetEpoch: CHARACTER_RESET_EPOCH,
-    }).catch(
-      (): UserAccountMeta => ({
-        activeSlotId: slotId,
-        legacyMigrated: true,
-        resetEpoch: CHARACTER_RESET_EPOCH,
-      }),
-    );
-    const accountCash = clampInt(accountMeta.cash ?? readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
-    starter.cash = accountCash;
-    mutable.cash = accountCash;
-    writeLocalAccountCash(uid, accountCash);
-
-    // Check name uniqueness BEFORE writing to Save Worker (only write name lock AFTER Save Worker succeeds)
-    let ownNameDocExists = false;
-    let ownNameDocClean = false;
-    if (!USE_REALTIME_DATABASE) {
-      const nameRef = doc(db, 'characterNames', nameKey);
-      try {
-        const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000);
-        if (nameSnap.exists()) {
-          const ownerData = nameSnap.data() as Record<string, unknown>;
-          if (ownerData.ownerUid !== uid) {
-            throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-          }
-          ownNameDocExists = true;
-          ownNameDocClean =
-            hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
-            isFirestoreTimestampLike(ownerData.createdAt);
-        }
-      } catch (nameErr) {
-        if (nameErr instanceof Error && nameErr.message.includes('ถูกใช้งานแล้ว')) {
-          throw nameErr;
-        }
-      }
-    }
-
-    const createdAtMs = Date.now();
-    const createdSave: PlayerSaveData = { ...starter, updatedAt: createdAtMs };
-    const blob = buildRemoteAccountBlobForMutation(
-      activeUser,
-      uid,
-      allowGm,
-      { slotId, save: createdSave, mutableFields: mutable, activeSlotId: slotId },
-      createdAtMs,
-    );
-    try {
-      await saveToSaveApi(uid, blob, createdAtMs);
-      if (!USE_REALTIME_DATABASE) {
-        const nameRef = doc(db, 'characterNames', nameKey);
-        if (ownNameDocExists && ownNameDocClean) {
-          await withFirestoreTimeout(
-            updateDoc(nameRef, {
-              ownerUid: uid,
-              slotId,
-              displayName: nameCheck.cleanName,
-              normalizedName,
-              updatedAt: serverTimestamp(),
-            }),
-            5000,
-          ).catch(() => undefined);
-        } else {
-          if (ownNameDocExists) {
-            await withFirestoreTimeout(deleteDoc(nameRef), 5000).catch(() => undefined);
-          }
-          await withFirestoreTimeout(
-            setDoc(nameRef, {
-              ownerUid: uid,
-              slotId,
-              displayName: nameCheck.cleanName,
-              normalizedName,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }),
-            5000,
-          ).catch(() => undefined);
-        }
-      }
-      lastSyncedServerData.set(`${uid}:${slotId}`, {
-        userId: uid,
-        slotId,
-        characterClass,
-        ...mutable,
-        updatedAt: createdAtMs,
-      });
-      lastSyncedAccountCash.set(uid, accountCash);
-      markLocalFreshResetEpoch(uid);
-      clearPendingRegistrationName(activeUser.email);
-      writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
-      void syncCharacterToLeaderboard(activeUser, createdSave);
-      return createdSave;
-    } catch (err) {
-      const errDetail = err instanceof Error ? err.message : String(err ?? 'Save API error');
-      console.warn(
-        `[SaveAPI] createCharacterSlot(${slotId}) failed — falling back to Firebase Firestore:`,
-        errDetail,
-      );
-      // Fall through to Firebase Firestore / RTDB creation below.
-    }
-  }
-
-  try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const accountMeta = await ensureUserAccountDoc(activeUser, slotId, true, true, undefined, {
-        resetEpoch: CHARACTER_RESET_EPOCH,
-      });
-      const accountCash = clampInt(accountMeta.cash ?? readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
-      starter.cash = accountCash;
-      mutable.cash = accountCash;
-      writeLocalAccountCash(uid, accountCash);
-      const nameSnap = await withFirestoreTimeout(
-        rtdbGet(rtdbRef(rtdb, `characterNames/${nameKey}`)),
-        6000,
-      );
-      if (nameSnap.exists()) {
-        const ownerData = nameSnap.val() as { ownerUid?: string; slotId?: string };
-        if (ownerData.ownerUid !== uid || ownerData.slotId !== slotId) {
-          throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-        }
-      }
-      await withFirestoreTimeout(
-        rtdbSet(rtdbRef(rtdb, `characterNames/${nameKey}`), {
-          ownerUid: uid,
-          slotId,
-          displayName: nameCheck.cleanName,
-          normalizedName,
-          createdAt: rtdbServerTimestamp(),
-        }),
-        6000,
-      );
-      await withFirestoreTimeout(
-        rtdbSet(rtdbRef(rtdb, slotPath), {
-          userId: uid,
-          slotId,
-          characterClass,
-          ...mutable,
-          createdAt: rtdbServerTimestamp(),
-          updatedAt: rtdbServerTimestamp(),
-        }),
-        6000,
-      );
-    } else {
-      const namePath = `characterNames/${nameKey}`;
-      const userRef = doc(db, 'users', uid);
-      const nameRef = doc(db, 'characterNames', nameKey);
-      const slotRef = doc(db, 'users', uid, 'characters', slotId);
-
-      let lastOp: OperationType = OperationType.WRITE;
-      let lastPath: string = slotPath;
-
-      const attemptCreateTx = async (): Promise<'created' | 'orphan_cleaned'> =>
-        withFirestoreTimeout(
-          runTransaction(db, async (tx) => {
-            lastOp = OperationType.GET;
-            lastPath = `${namePath} & ${slotPath}`;
-            const [userSnap, nameSnap, slotSnap] = await Promise.all([
-              tx.get(userRef),
-              tx.get(nameRef),
-              tx.get(slotRef),
-            ]);
-            if (slotSnap.exists()) {
-              throw new Error('สล็อตตัวละครนี้ถูกใช้งานแล้ว');
-            }
-
-            let nameHandled = false;
-            if (nameSnap.exists()) {
-              const ownerData = nameSnap.data() as Record<string, unknown>;
-              if (ownerData.ownerUid !== uid) {
-                throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-              }
-              if (ownerData.slotId !== slotId) {
-                const ownerSlotId = sanitizeSlotId(ownerData.slotId);
-                if (ownerSlotId) {
-                  lastOp = OperationType.GET;
-                  lastPath = `users/${uid}/characters/${ownerSlotId}`;
-                  const otherSlotSnap = await tx.get(doc(db, 'users', uid, 'characters', ownerSlotId));
-                  if (otherSlotSnap.exists()) {
-                    throw new Error(
-                      `ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานในสล็อตอื่นของคุณแล้ว กรุณาตั้งชื่ออื่น`,
-                    );
-                  }
-                }
-              }
-              const nameDocClean = hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS);
-              if (nameDocClean) {
-                lastOp = OperationType.UPDATE;
-                lastPath = namePath;
-                tx.update(nameRef, {
-                  ownerUid: uid,
-                  slotId,
-                  displayName: nameCheck.cleanName,
-                  normalizedName,
-                  ...(isFirestoreTimestampLike(ownerData.createdAt) ? {} : { createdAt: serverTimestamp() }),
-                  updatedAt: serverTimestamp(),
-                });
-                nameHandled = true;
-              } else {
-                lastOp = OperationType.DELETE;
-                lastPath = namePath;
-                tx.delete(nameRef);
-                return 'orphan_cleaned';
-              }
-            }
-
-            let accountCash = clampInt(readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
-            if (!userSnap.exists()) {
-              lastOp = OperationType.CREATE;
-              lastPath = `users/${uid}`;
-              tx.set(userRef, {
-                uid,
-                email: accountEmail,
-                displayName: accountDisplayName,
-                cash: accountCash,
-                activeSlotId: slotId,
-                legacyMigrated: true,
-                resetEpoch: CHARACTER_RESET_EPOCH,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            } else {
-              const existingUserData = userSnap.data() as Record<string, unknown>;
-              const rawCash = existingUserData.cash;
-              if (typeof rawCash === 'number' && Number.isFinite(rawCash)) {
-                accountCash = clampInt(rawCash, 0, 0, 100_000_000);
-              }
-              const userCleanup = buildUserLegacyCleanupFields(existingUserData);
-              const existingEpoch =
-                typeof existingUserData.resetEpoch === 'number' && Number.isFinite(existingUserData.resetEpoch)
-                  ? clampInt(existingUserData.resetEpoch, 0, 0, 10_000)
-                  : 0;
-              if (
-                Object.keys(userCleanup).length > 0 ||
-                existingUserData.activeSlotId !== slotId ||
-                existingUserData.uid !== uid ||
-                existingEpoch < CHARACTER_RESET_EPOCH
-              ) {
-                lastOp = OperationType.UPDATE;
-                lastPath = `users/${uid}`;
-                tx.update(userRef, {
-                  ...userCleanup,
-                  ...(existingUserData.uid !== uid ? { uid } : {}),
-                  email: accountEmail,
-                  displayName: accountDisplayName,
-                  activeSlotId: slotId,
-                  legacyMigrated: true,
-                  resetEpoch: Math.max(existingEpoch, CHARACTER_RESET_EPOCH),
-                  updatedAt: serverTimestamp(),
-                });
-              }
-            }
-            starter.cash = accountCash;
-            mutable.cash = accountCash;
-            writeLocalAccountCash(uid, accountCash);
-
-            if (!nameHandled) {
-              lastOp = OperationType.CREATE;
-              lastPath = namePath;
-              tx.set(nameRef, {
-                ownerUid: uid,
-                slotId,
-                displayName: nameCheck.cleanName,
-                normalizedName,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              });
-            }
-            lastOp = OperationType.CREATE;
-            lastPath = `${slotPath} (tx:${nameHandled ? 'slot_only' : 'name_and_slot'})`;
-            tx.set(slotRef, {
-              userId: uid,
-              slotId,
-              characterClass,
-              ...mutable,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            return 'created';
-          }),
-          15000,
-        );
-
-      const attemptCreateSequential = async (): Promise<void> => {
-        const accountMeta = await ensureUserAccountDoc(activeUser, slotId, true, true, undefined, {
-          resetEpoch: CHARACTER_RESET_EPOCH,
-        });
-        const accountCash = clampInt(accountMeta.cash ?? readLocalAccountCash(uid) ?? 0, 0, 0, 100_000_000);
-        starter.cash = accountCash;
-        mutable.cash = accountCash;
-        writeLocalAccountCash(uid, accountCash);
-
-        lastOp = OperationType.GET;
-        lastPath = slotPath;
-        let slotSnap;
-        try {
-          slotSnap = await withFirestoreTimeout(getDocFromServer(slotRef), 8000);
-        } catch (err) {
-          if (isFirebasePermissionError(err)) {
-            handleFirestoreError(err, OperationType.GET, slotPath);
-          }
-          throw err;
-        }
-        if (slotSnap.exists()) {
-          throw new Error('สล็อตตัวละครนี้ถูกใช้งานแล้ว');
-        }
-
-        lastOp = OperationType.GET;
-        lastPath = namePath;
-        let nameSnap;
-        try {
-          nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 8000);
-        } catch (err) {
-          if (isFirebasePermissionError(err)) {
-            handleFirestoreError(err, OperationType.GET, namePath);
-          }
-          throw err;
-        }
-
-        let createdNewNameDoc = false;
-        let nameOp: OperationType = OperationType.CREATE;
-        if (nameSnap.exists()) {
-          const ownerData = nameSnap.data() as Record<string, unknown>;
-          if (ownerData.ownerUid !== uid) {
-            throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-          }
-          if (ownerData.slotId !== slotId) {
-            const ownerSlotId = sanitizeSlotId(ownerData.slotId);
-            if (ownerSlotId) {
-              const otherSlotPath = `users/${uid}/characters/${ownerSlotId}`;
-              lastOp = OperationType.GET;
-              lastPath = otherSlotPath;
-              const otherSlotSnap = await withFirestoreTimeout(
-                getDocFromServer(doc(db, 'users', uid, 'characters', ownerSlotId)),
-                8000,
-              );
-              if (otherSlotSnap.exists()) {
-                throw new Error(
-                  `ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานในสล็อตอื่นของคุณแล้ว กรุณาตั้งชื่ออื่น`,
-                );
-              }
-            }
-          }
-          const nameDocClean =
-            hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
-            isFirestoreTimestampLike(ownerData.createdAt);
-          if (nameDocClean) {
-            nameOp = OperationType.UPDATE;
-            lastOp = OperationType.UPDATE;
-            lastPath = namePath;
-            try {
-              await withFirestoreTimeout(
-                updateDoc(nameRef, {
-                  ownerUid: uid,
-                  slotId,
-                  displayName: nameCheck.cleanName,
-                  normalizedName,
-                  updatedAt: serverTimestamp(),
-                }),
-                8000,
-              );
-            } catch (err) {
-              if (isFirebasePermissionError(err)) {
-                handleFirestoreError(err, OperationType.UPDATE, namePath);
-              }
-              throw err;
-            }
-          } else {
-            await withFirestoreTimeout(deleteDoc(nameRef), 8000).catch(() => undefined);
-            nameOp = OperationType.CREATE;
-            lastOp = OperationType.CREATE;
-            lastPath = namePath;
-            try {
-              await withFirestoreTimeout(
-                setDoc(nameRef, {
-                  ownerUid: uid,
-                  slotId,
-                  displayName: nameCheck.cleanName,
-                  normalizedName,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                }),
-                8000,
-              );
-              createdNewNameDoc = true;
-            } catch (err) {
-              if (isFirebasePermissionError(err)) {
-                handleFirestoreError(err, OperationType.CREATE, namePath);
-              }
-              throw err;
-            }
-          }
-        } else {
-          nameOp = OperationType.CREATE;
-          lastOp = OperationType.CREATE;
-          lastPath = namePath;
-          try {
-            await withFirestoreTimeout(
-              setDoc(nameRef, {
-                ownerUid: uid,
-                slotId,
-                displayName: nameCheck.cleanName,
-                normalizedName,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              }),
-              8000,
-            );
-            createdNewNameDoc = true;
-          } catch (err) {
-            if (isFirebasePermissionError(err)) {
-              handleFirestoreError(err, nameOp, namePath);
-            }
-            throw err;
-          }
-        }
-
-        lastOp = OperationType.CREATE;
-        lastPath = slotPath;
-        try {
-          await withFirestoreTimeout(
-            setDoc(slotRef, {
-              userId: uid,
-              slotId,
-              characterClass,
-              ...mutable,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }),
-            10000,
-          );
-        } catch (err) {
-          if (createdNewNameDoc) {
-            await withFirestoreTimeout(deleteDoc(nameRef), 5000).catch(() => undefined);
-          }
-          if (isFirebasePermissionError(err)) {
-            handleFirestoreError(err, OperationType.CREATE, slotPath);
-          }
-          throw err;
-        }
-      };
-
-      const runCreateWithTokenRetry = async (): Promise<void> => {
-        await activeUser.getIdToken().catch(() => undefined);
-        try {
-          const txOutcome = await attemptCreateTx();
-          if (txOutcome === 'orphan_cleaned') {
-            await attemptCreateTx();
-          }
-        } catch (firstErr) {
-          const errCode =
-            typeof firstErr === 'object' && firstErr !== null && 'code' in firstErr
-              ? String((firstErr as { code: unknown }).code).toLowerCase()
-              : '';
-          const shouldFallback =
-            isFirebasePermissionError(firstErr) ||
-            errCode.includes('aborted') ||
-            errCode.includes('failed-precondition') ||
-            errCode.includes('unavailable') ||
-            errCode.includes('deadline-exceeded') ||
-            (firstErr instanceof Error &&
-              (firstErr.message.includes('timeout') || firstErr.message.includes('aborted')));
-          if (shouldFallback) {
-            console.warn('attemptCreateTx fallback:', lastOp, lastPath, firstErr);
-            await activeUser.getIdToken(true).catch(() => undefined);
-            await attemptCreateSequential();
-            return;
-          }
-          throw firstErr;
-        }
-      };
-
-      await runCreateWithTokenRetry();
-    }
-  } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.message.includes('ถูกใช้งานแล้ว') ||
-        err.message.includes('ถูกใช้งานในสล็อตอื่น') ||
-        err.message.includes('สล็อตตัวละครนี้'))
-    ) {
-      throw err;
-    }
-    if (isFirebasePermissionError(err)) {
-      const rawErrMsg = err instanceof Error ? err.message : String(err ?? '');
-      let hasPath = false;
-      try {
-        const parsed = JSON.parse(rawErrMsg) as { path?: unknown };
-        hasPath = typeof parsed?.path === 'string' && parsed.path.length > 0;
-      } catch {
-        hasPath = false;
-      }
-      console.error('Character create permission error:', { slotPath, uid, slotId, characterClass, rawErrMsg }, err);
-      const wrappedErr = hasPath
-        ? err
-        : new Error(
-            JSON.stringify({
-              error: `permission-denied: ${rawErrMsg}`,
-              operationType: OperationType.CREATE,
-              path: slotPath,
-            }),
-          );
-      throw new Error(
-        formatFirestoreSaveError(
-          wrappedErr,
-          'ไม่มีสิทธิ์สร้างตัวละครบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore Rules)',
-        ),
-      );
-    }
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code: unknown }).code).toLowerCase()
-        : '';
-    if (code.includes('already-exists')) {
-      throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-    }
-    console.error('Character create failed:', err);
-    throw new Error(
-      formatFirestoreSaveError(
-        err,
-        'ไม่สามารถสร้างตัวละครบนฐานข้อมูลได้ กรุณาตรวจสอบการเชื่อมต่อแล้วลองใหม่',
-      ),
-    );
-  }
-
-  const createdAtMs = Date.now();
-  const createdSave: PlayerSaveData = { ...starter, updatedAt: createdAtMs };
-  lastSyncedServerData.set(`${uid}:${slotId}`, {
+  const serializable = buildXverSerializableSaveData(mutable, {
     userId: uid,
     slotId,
     characterClass,
-    ...mutable,
-    updatedAt: createdAtMs,
+    createdAt: nowMs,
+    updatedAt: nowMs,
   });
-  lastSyncedAccountCash.set(uid, clampInt(createdSave.cash, 0, 0, 100_000_000));
 
-  markLocalFreshResetEpoch(uid);
-  clearPendingRegistrationName(activeUser.email);
-  writeLocalCharacterSlot(uid, slotId, createdSave, createdAtMs);
-  void setActiveCharacterSlot(activeUser, slotId).catch(() => undefined);
-  void syncCharacterToLeaderboard(activeUser, createdSave);
+  try {
+    const res = await xverCreateCharacter(activeUser, {
+      slotId,
+      displayName: nameCheck.cleanName,
+      characterClass,
+      data: serializable,
+    });
+    const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
+    const serverCash = clampInt(res.cash ?? 0, 0, 0, 100_000_000);
+    const rawWithIds: Record<string, unknown> = {
+      ...res.character,
+      userId: uid,
+      slotId,
+    };
+    const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || res.serverTime || nowMs;
+    const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
+    const createdSave: PlayerSaveData = {
+      ...parsed,
+      userId: uid,
+      slotId,
+      characterClass,
+      displayName: nameCheck.cleanName,
+      characterNameLocked: true,
+      cash: serverCash,
+      saveRevision: clampInt(res.revision ?? parsed.saveRevision ?? 1, 1, 0, 1_000_000_000),
+      updatedAt: serverUpdatedAt,
+    };
 
-  return createdSave;
+    lastSyncedServerData.set(`${uid}:${slotId}`, {
+      ...rawWithIds,
+      userId: uid,
+      slotId,
+      characterClass,
+      displayName: nameCheck.cleanName,
+      characterNameLocked: true,
+      cash: serverCash,
+      saveRevision: createdSave.saveRevision,
+      updatedAt: serverUpdatedAt,
+    });
+    lastSyncedAccountCash.set(uid, serverCash);
+    writeLocalAccountCash(uid, serverCash);
+    markLocalFreshResetEpoch(uid);
+    clearPendingRegistrationName(activeUser.email);
+    writeLocalCharacterSlot(uid, slotId, createdSave, serverUpdatedAt);
+    removePendingSyncEntry(uid, slotId);
+    return createdSave;
+  } catch (err) {
+    throw new Error(
+      formatXverCharacterError(err, 'ไม่สามารถสร้างตัวละครบนเซิร์ฟเวอร์ XVer ได้ กรุณาลองใหม่อีกครั้ง'),
+    );
+  }
 }
 
 export async function lockCharacterSlotName(
@@ -4395,408 +3144,70 @@ export async function lockCharacterSlotName(
   if (!nameCheck.ok) {
     throw new Error(nameCheck.reason);
   }
-  const normalizedName = normalizeCharacterNameForKey(nameCheck.cleanName);
-  const nameKey = encodeCharacterNameKey(nameCheck.cleanName);
   const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
-  const slotPath = `users/${uid}/characters/${slotId}`;
 
-  const useSaveApi = await isSaveApiAvailable();
-  if (useSaveApi) {
-    const existingRemote = await loadFromSaveApi(uid).catch(() => null);
-    const rawSlot = existingRemote?.blob?.slots[slotId];
-    const localSlot = readLocalCharacterSlots(uid, allowGm)[slotId];
-    const curSave =
-      rawSlot && typeof rawSlot === 'object'
-        ? parsePlayerSaveDoc(uid, { ...rawSlot, userId: uid, slotId }, fallbackName, allowGm)
-        : localSlot;
-    if (!curSave) {
+  try {
+    const existingRes = await xverLoadSingleCharacter(activeUser, slotId);
+    if (!existingRes.character || typeof existingRes.character !== 'object') {
       throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้');
     }
-    if (!USE_REALTIME_DATABASE) {
-      try {
-        const nameRef = doc(db, 'characterNames', nameKey);
-        const nameSnap = await withFirestoreTimeout(getDocFromServer(nameRef), 5000);
-        if (nameSnap.exists()) {
-          const ownerData = nameSnap.data() as Record<string, unknown>;
-          if (ownerData.ownerUid !== uid) {
-            throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-          }
-          const isClean =
-            hasOnlyAllowedKeys(ownerData, CHARACTER_NAME_DOC_ALLOWED_KEYS) &&
-            isFirestoreTimestampLike(ownerData.createdAt);
-          if (isClean) {
-            await withFirestoreTimeout(
-              updateDoc(nameRef, {
-                ownerUid: uid,
-                slotId,
-                displayName: nameCheck.cleanName,
-                normalizedName,
-                updatedAt: serverTimestamp(),
-              }),
-              5000,
-            ).catch(() => undefined);
-          } else {
-            await withFirestoreTimeout(deleteDoc(nameRef), 5000).catch(() => undefined);
-            await withFirestoreTimeout(
-              setDoc(nameRef, {
-                ownerUid: uid,
-                slotId,
-                displayName: nameCheck.cleanName,
-                normalizedName,
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              }),
-              5000,
-            ).catch(() => undefined);
-          }
-        } else {
-          await withFirestoreTimeout(
-            setDoc(nameRef, {
-              ownerUid: uid,
-              slotId,
-              displayName: nameCheck.cleanName,
-              normalizedName,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            }),
-            5000,
-          ).catch(() => undefined);
-        }
-      } catch (nameErr) {
-        if (nameErr instanceof Error && nameErr.message.includes('ถูกใช้งานแล้ว')) {
-          throw nameErr;
-        }
-      }
-    }
+    const curSave = parsePlayerSaveDoc(
+      uid,
+      { ...existingRes.character, userId: uid, slotId },
+      fallbackName,
+      allowGm,
+    );
+    const nowMs = Date.now();
     const updatedSave: PlayerSaveData = {
       ...curSave,
       userId: uid,
       slotId,
+      characterClass: curSave.characterClass,
       displayName: nameCheck.cleanName,
       characterNameLocked: true,
-      updatedAt: Date.now(),
+      updatedAt: nowMs,
     };
-    await saveCharacterSlot(activeUser, slotId, updatedSave);
-    return updatedSave;
-  }
-
-  try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const slotSnap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, slotPath)), 6000);
-      if (!slotSnap.exists()) {
-        throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้');
-      }
-      const curSave = parsePlayerSaveDoc(uid, { ...(slotSnap.val() as Record<string, unknown>), slotId }, fallbackName, allowGm);
-      const oldNameKey = curSave.displayName ? encodeCharacterNameKey(curSave.displayName) : '';
-      const nameSnap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, `characterNames/${nameKey}`)), 6000);
-      if (nameSnap.exists()) {
-        const ownerData = nameSnap.val() as { ownerUid?: string; slotId?: string };
-        if (ownerData.ownerUid !== uid || ownerData.slotId !== slotId) {
-          throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-        }
-      }
-      if (oldNameKey && oldNameKey !== nameKey) {
-        const oldNameSnap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, `characterNames/${oldNameKey}`)), 6000);
-        if (oldNameSnap.exists()) {
-          const oldOwner = oldNameSnap.val() as { ownerUid?: string; slotId?: string };
-          if (oldOwner.ownerUid === uid && (!oldOwner.slotId || oldOwner.slotId === slotId)) {
-            await withFirestoreTimeout(rtdbRemove(rtdbRef(rtdb, `characterNames/${oldNameKey}`)), 6000).catch(() => undefined);
-          }
-        }
-      }
-      await withFirestoreTimeout(
-        rtdbSet(rtdbRef(rtdb, `characterNames/${nameKey}`), {
-          ownerUid: uid,
-          slotId,
-          displayName: nameCheck.cleanName,
-          normalizedName,
-          createdAt: rtdbServerTimestamp(),
-        }),
-        6000,
-      );
-      const updatedSave: PlayerSaveData = { ...curSave, displayName: nameCheck.cleanName, characterNameLocked: true };
-      await saveCharacterSlot(activeUser, slotId, updatedSave);
-      return updatedSave;
-    }
-
-    const userRef = doc(db, 'users', uid);
-    const slotRef = doc(db, 'users', uid, 'characters', slotId);
-    const nameRef = doc(db, 'characterNames', nameKey);
-    const accountDisplayName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
-    const accountEmail = (activeUser.email ?? '').slice(0, 320);
-
-    const resolveSlotSource = (slotSnapExists: boolean, rawSlotData?: Record<string, unknown>) => {
-      if (slotSnapExists && rawSlotData) {
-        return {
-          existsOnServer: true,
-          curSave: parsePlayerSaveDoc(uid, { ...rawSlotData, slotId }, fallbackName, allowGm),
-        };
-      }
-      const localSlot = readLocalCharacterSlots(uid, allowGm)[slotId];
-      if (localSlot) {
-        return {
-          existsOnServer: false,
-          curSave: localSlot,
-        };
-      }
-      throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้');
+    const mutable = buildMutableCharacterFields(activeUser, updatedSave);
+    const serializable = buildXverSerializableSaveData(mutable, {
+      userId: uid,
+      slotId,
+      characterClass: curSave.characterClass,
+      updatedAt: nowMs,
+    });
+    const res = await xverUpdateCharacter(activeUser, slotId, {
+      data: serializable,
+      lockName: true,
+      displayName: nameCheck.cleanName,
+      setActive: true,
+    });
+    const serverCash = clampInt(res.cash ?? existingRes.cash ?? 0, 0, 0, 100_000_000);
+    const serverUpdatedAt = extractSaveEpochMs(res.character?.updatedAt) || res.serverTime || nowMs;
+    const finalSave: PlayerSaveData = {
+      ...updatedSave,
+      cash: serverCash,
+      saveRevision: clampInt(res.revision ?? updatedSave.saveRevision ?? 1, 1, 0, 1_000_000_000),
+      updatedAt: serverUpdatedAt,
     };
-
-    const attemptLockTx = async (): Promise<PlayerSaveData> => {
-      let updatedResult: PlayerSaveData | null = null;
-      await withFirestoreTimeout(
-        runTransaction(db, async (tx) => {
-          const [userSnap, slotSnap, nameSnap] = await Promise.all([
-            tx.get(userRef),
-            tx.get(slotRef),
-            tx.get(nameRef),
-          ]);
-          const resolved = resolveSlotSource(
-            slotSnap.exists(),
-            slotSnap.exists() ? (slotSnap.data() as Record<string, unknown>) : undefined,
-          );
-          const curSave = resolved.curSave;
-          const oldNameKey = curSave.displayName ? encodeCharacterNameKey(curSave.displayName) : '';
-          const oldNameRef = oldNameKey && oldNameKey !== nameKey ? doc(db, 'characterNames', oldNameKey) : null;
-          const oldNameSnap = oldNameRef ? await tx.get(oldNameRef) : null;
-
-          let nameHandled = false;
-          if (nameSnap.exists()) {
-            const ownerData = nameSnap.data() as {
-              ownerUid?: string;
-              slotId?: string;
-              createdAt?: unknown;
-            };
-            if (ownerData.ownerUid !== uid) {
-              throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-            }
-            if (ownerData.slotId !== slotId) {
-              const ownerSlotId = sanitizeSlotId(ownerData.slotId);
-              if (ownerSlotId) {
-                const otherSlotSnap = await tx.get(doc(db, 'users', uid, 'characters', ownerSlotId));
-                if (otherSlotSnap.exists()) {
-                  throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานในสล็อตอื่นของคุณแล้ว กรุณาตั้งชื่ออื่น`);
-                }
-              }
-            }
-            tx.update(nameRef, {
-              ownerUid: uid,
-              slotId,
-              displayName: nameCheck.cleanName,
-              normalizedName,
-              ...(isFirestoreTimestampLike(ownerData.createdAt) ? {} : { createdAt: serverTimestamp() }),
-              updatedAt: serverTimestamp(),
-            });
-            nameHandled = true;
-          }
-
-          if (!userSnap.exists()) {
-            tx.set(userRef, {
-              uid,
-              email: accountEmail,
-              displayName: accountDisplayName,
-              activeSlotId: slotId,
-              legacyMigrated: true,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            const existingUserData = userSnap.data() as Record<string, unknown>;
-            tx.update(userRef, {
-              ...buildUserLegacyCleanupFields(existingUserData),
-              ...(existingUserData.uid !== uid ? { uid } : {}),
-              email: accountEmail,
-              displayName: accountDisplayName,
-              activeSlotId: slotId,
-              legacyMigrated: true,
-              updatedAt: serverTimestamp(),
-            });
-          }
-
-          if (oldNameRef && oldNameSnap && oldNameSnap.exists()) {
-            const oldOwner = oldNameSnap.data() as { ownerUid?: string; slotId?: string };
-            if (oldOwner.ownerUid === uid && (!oldOwner.slotId || oldOwner.slotId === slotId)) {
-              tx.delete(oldNameRef);
-            }
-          }
-
-          if (!nameHandled) {
-            tx.set(nameRef, {
-              ownerUid: uid,
-              slotId,
-              displayName: nameCheck.cleanName,
-              normalizedName,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-
-          const updatedSave: PlayerSaveData = {
-            ...curSave,
-            userId: uid,
-            slotId,
-            characterClass: curSave.characterClass,
-            displayName: nameCheck.cleanName,
-            characterNameLocked: true,
-          };
-          const mutable = buildMutableCharacterFields(activeUser, updatedSave);
-          const existingSlotRaw = slotSnap.exists() ? (slotSnap.data() as Record<string, unknown>) : undefined;
-          const slotPayload = {
-            userId: uid,
-            slotId,
-            characterClass: curSave.characterClass,
-            ...mutable,
-            ...(existingSlotRaw ? buildLegacyCleanupFields(existingSlotRaw) : {}),
-            displayName: nameCheck.cleanName,
-            characterNameLocked: true,
-            updatedAt: serverTimestamp(),
-          };
-          if (resolved.existsOnServer) {
-            tx.update(slotRef, slotPayload);
-          } else {
-            tx.set(slotRef, {
-              ...slotPayload,
-              createdAt: serverTimestamp(),
-            });
-          }
-
-          updatedResult = updatedSave;
-        }),
-        12000,
-      );
-      if (!updatedResult) {
-        throw new Error('ไม่สามารถตั้งชื่อตัวละครได้');
-      }
-      return updatedResult;
-    };
-
-    const attemptLockSequential = async (): Promise<PlayerSaveData> => {
-      await ensureUserAccountDoc(activeUser, slotId, true, true);
-      const [slotSnap, nameSnap] = await Promise.all([
-        withFirestoreTimeout(getDocFromServer(slotRef), 8000),
-        withFirestoreTimeout(getDocFromServer(nameRef), 8000),
-      ]);
-      const resolved = resolveSlotSource(
-        slotSnap.exists(),
-        slotSnap.exists() ? (slotSnap.data() as Record<string, unknown>) : undefined,
-      );
-      const curSave = resolved.curSave;
-      const oldNameKey = curSave.displayName ? encodeCharacterNameKey(curSave.displayName) : '';
-      const oldNameRef = oldNameKey && oldNameKey !== nameKey ? doc(db, 'characterNames', oldNameKey) : null;
-      const oldNameSnap = oldNameRef ? await withFirestoreTimeout(getDocFromServer(oldNameRef), 8000) : null;
-
-      const batch = writeBatch(db);
-      if (nameSnap.exists()) {
-        const ownerData = nameSnap.data() as {
-          ownerUid?: string;
-          slotId?: string;
-          createdAt?: unknown;
-        };
-        if (ownerData.ownerUid !== uid) {
-          throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-        }
-        if (ownerData.slotId !== slotId) {
-          const ownerSlotId = sanitizeSlotId(ownerData.slotId);
-          if (ownerSlotId) {
-            const otherSlotSnap = await withFirestoreTimeout(
-              getDocFromServer(doc(db, 'users', uid, 'characters', ownerSlotId)),
-              8000,
-            );
-            if (otherSlotSnap.exists()) {
-              throw new Error(`ชื่อตัวละคร "${nameCheck.cleanName}" ถูกใช้งานในสล็อตอื่นของคุณแล้ว กรุณาตั้งชื่ออื่น`);
-            }
-          }
-        }
-        batch.update(nameRef, {
-          ownerUid: uid,
-          slotId,
-          displayName: nameCheck.cleanName,
-          normalizedName,
-          ...(isFirestoreTimestampLike(ownerData.createdAt) ? {} : { createdAt: serverTimestamp() }),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        batch.set(nameRef, {
-          ownerUid: uid,
-          slotId,
-          displayName: nameCheck.cleanName,
-          normalizedName,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      if (oldNameRef && oldNameSnap && oldNameSnap.exists()) {
-        const oldOwner = oldNameSnap.data() as { ownerUid?: string; slotId?: string };
-        if (oldOwner.ownerUid === uid && (!oldOwner.slotId || oldOwner.slotId === slotId)) {
-          batch.delete(oldNameRef);
-        }
-      }
-
-      const updatedSave: PlayerSaveData = {
-        ...curSave,
-        userId: uid,
-        slotId,
-        characterClass: curSave.characterClass,
-        displayName: nameCheck.cleanName,
-        characterNameLocked: true,
-      };
-      const mutable = buildMutableCharacterFields(activeUser, updatedSave);
-      const existingSlotRaw = slotSnap.exists() ? (slotSnap.data() as Record<string, unknown>) : undefined;
-      const slotPayload = {
-        userId: uid,
-        slotId,
-        characterClass: curSave.characterClass,
-        ...mutable,
-        ...(existingSlotRaw ? buildLegacyCleanupFields(existingSlotRaw) : {}),
-        displayName: nameCheck.cleanName,
-        characterNameLocked: true,
-        updatedAt: serverTimestamp(),
-      };
-      if (resolved.existsOnServer) {
-        batch.update(slotRef, slotPayload);
-      } else {
-        batch.set(slotRef, {
-          ...slotPayload,
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      await withFirestoreTimeout(batch.commit(), 10000);
-      return updatedSave;
-    };
-
-    await activeUser.getIdToken().catch(() => undefined);
-    let finalSave: PlayerSaveData;
-    try {
-      finalSave = await attemptLockTx();
-    } catch (firstErr) {
-      if (isFirebasePermissionError(firstErr)) {
-        await activeUser.getIdToken(true).catch(() => undefined);
-        finalSave = await attemptLockSequential();
-      } else {
-        throw firstErr;
-      }
-    }
-
-    writeLocalCharacterSlot(uid, slotId, finalSave);
+    lastSyncedServerData.set(`${uid}:${slotId}`, {
+      ...res.character,
+      userId: uid,
+      slotId,
+      characterClass: curSave.characterClass,
+      displayName: nameCheck.cleanName,
+      characterNameLocked: true,
+      cash: serverCash,
+      saveRevision: finalSave.saveRevision,
+      updatedAt: serverUpdatedAt,
+    });
+    lastSyncedAccountCash.set(uid, serverCash);
+    writeLocalAccountCash(uid, serverCash);
+    writeLocalCharacterSlot(uid, slotId, finalSave, serverUpdatedAt);
+    removePendingSyncEntry(uid, slotId);
     return finalSave;
   } catch (err) {
-    if (
-      err instanceof Error &&
-      (err.message.includes('ถูกใช้งานแล้ว') ||
-        err.message.includes('ถูกใช้งานในสล็อตอื่น') ||
-        err.message.includes('ล็อกชื่อถาวรแล้ว') ||
-        err.message.includes('ไม่พบข้อมูลตัวละคร'))
-    ) {
-      throw err;
-    }
-    if (isFirebasePermissionError(err)) {
-      throw new Error(
-        formatFirestoreSaveError(err, 'ไม่มีสิทธิ์บันทึกชื่อตัวละครบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore Rules)'),
-      );
-    }
-    throw new Error(formatFirestoreSaveError(err, 'ไม่สามารถบันทึกชื่อตัวละครได้ กรุณาลองใหม่อีกครั้ง'));
+    throw new Error(
+      formatXverCharacterError(err, 'ไม่สามารถบันทึกชื่อตัวละครบนเซิร์ฟเวอร์ XVer ได้ กรุณาลองใหม่อีกครั้ง'),
+    );
   }
 }
 
@@ -4826,7 +3237,6 @@ export async function saveCharacterSlotSmart(
       fallbackReason: 'error',
     };
   }
-  // Strict cross-slot / cross-account protection: never allow saving a different slot or account into slotId
   if (save.slotId && save.slotId !== slotId) {
     console.error('[saveCharacterSlot] Blocked cross-slot save attempt:', {
       targetSlotId: slotId,
@@ -4846,7 +3256,6 @@ export async function saveCharacterSlotSmart(
   }
 
   const slotKey = `${uid}:${slotId}`;
-  const slotPath = `users/${uid}/characters/${slotId}`;
   const characterClass = sanitizeCharacterClass(save.characterClass);
   const normalizedSave: PlayerSaveData = {
     ...save,
@@ -4864,7 +3273,7 @@ export async function saveCharacterSlotSmart(
     updatedAt: nowMs,
   };
 
-  // Layer 1 (Local-First): Always persist to aetherknight_save_${uid}_${slotId} immediately
+  // Layer 1 (Local-First): Always persist to localStorage immediately
   writeLocalCharacterSlot(uid, slotId, normalizedSave, nowMs);
 
   const runSave = async (): Promise<SaveSlotSmartResult> => {
@@ -4873,17 +3282,14 @@ export async function saveCharacterSlotSmart(
       delete mutable.cash;
     }
     let resolvedRevision = clampInt(mutable.saveRevision, 0, 0, 1_000_000_000);
-    let finalOp: OperationType = OperationType.UPDATE;
 
     const enqueueFallback = (err: unknown, reasonHint?: CloudFallbackReason): SaveSlotSmartResult => {
       const reason: CloudFallbackReason =
         reasonHint ??
-        (isFirestoreQuotaError(err)
-          ? 'quota'
-          : isTransientFirestoreError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)
-            ? 'offline'
-            : 'error');
-      const friendlyMsg = formatFirestoreSaveError(err, 'ซิงค์เซฟขึ้นคลาวด์ไม่สำเร็จ');
+        (isTransientXverError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)
+          ? 'offline'
+          : 'error');
+      const friendlyMsg = formatXverCharacterError(err, 'ซิงค์เซฟขึ้นเซิร์ฟเวอร์ XVer ไม่สำเร็จ');
       if (!options?.skipPendingQueueOnFail) {
         enqueuePendingSync(
           uid,
@@ -4895,7 +3301,7 @@ export async function saveCharacterSlotSmart(
           Boolean(options?.preserveServerCash),
         );
       }
-      console.warn(`[saveCharacterSlotSmart] Fallback (${reason}) -> queued in ${PENDING_SYNC_STORAGE_KEY} for ${slotKey}`);
+      console.warn(`[saveCharacterSlotSmart] Queued (${reason}) for XVer retry -> ${slotKey}`);
       return {
         revision: resolvedRevision,
         syncedToCloud: false,
@@ -4906,374 +3312,76 @@ export async function saveCharacterSlotSmart(
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return enqueueFallback(new Error('unavailable: browser is offline'), 'offline');
+      return enqueueFallback(new Error('browser is offline'), 'offline');
     }
 
+    const prevServer = lastSyncedServerData.get(slotKey);
+    if (prevServer && !options?.forceUpload) {
+      let changedCount = 0;
+      const serverLocked =
+        prevServer.characterNameLocked === true &&
+        typeof prevServer.displayName === 'string' &&
+        prevServer.displayName.length >= 1;
+      for (const [k, v] of Object.entries(mutable)) {
+        if (k === 'updatedAt' || k === 'saveRevision') continue;
+        if (options?.preserveServerCash && k === 'cash') continue;
+        if (serverLocked && (k === 'displayName' || k === 'characterNameLocked')) continue;
+        if (!(k in prevServer) || stableJson(prevServer[k]) !== stableJson(v)) {
+          changedCount += 1;
+          break;
+        }
+      }
+      const isQueued = readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId);
+      if (changedCount === 0 && !isQueued) {
+        const prevRev =
+          typeof prevServer.saveRevision === 'number' && Number.isFinite(prevServer.saveRevision)
+            ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
+            : resolvedRevision;
+        return {
+          revision: prevRev,
+          syncedToCloud: true,
+          skippedUnchanged: true,
+          fallbackReason: null,
+        };
+      }
+    }
+
+    const serializable = buildXverSerializableSaveData(mutable, {
+      userId: uid,
+      slotId,
+      characterClass,
+      updatedAt: nowMs,
+    });
+
     try {
-      let fellBackFromSaveApi = false;
-      const useSaveApi = await isSaveApiAvailable();
-      if (useSaveApi) {
-        const allowGm = isSuperGmEmail(activeUser.email);
-        const prevServer = lastSyncedServerData.get(slotKey);
-        if (prevServer && !options?.forceUpload) {
-          let changedCount = 0;
-          const serverLocked =
-            prevServer.characterNameLocked === true &&
-            typeof prevServer.displayName === 'string' &&
-            prevServer.displayName.length >= 1;
-          for (const [k, v] of Object.entries(mutable)) {
-            if (k === 'updatedAt' || k === 'saveRevision') continue;
-            if (options?.preserveServerCash && k === 'cash') continue;
-            if (serverLocked && (k === 'displayName' || k === 'characterNameLocked')) continue;
-            if (!(k in prevServer) || stableJson(prevServer[k]) !== stableJson(v)) {
-              changedCount += 1;
-              break;
-            }
-          }
-          const isQueued = readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId);
-          if (changedCount === 0 && !isQueued) {
-            const prevRev =
-              typeof prevServer.saveRevision === 'number' && Number.isFinite(prevServer.saveRevision)
-                ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
-                : resolvedRevision;
-            return {
-              revision: prevRev,
-              syncedToCloud: true,
-              skippedUnchanged: true,
-              fallbackReason: null,
-            };
-          }
-        }
-
-        const accountBlob = buildRemoteAccountBlobForMutation(
-          activeUser,
-          uid,
-          allowGm,
-          {
-            slotId,
-            save: normalizedSave,
-            mutableFields: mutable,
-            preserveServerCash: options?.preserveServerCash,
-          },
-          nowMs,
-        );
-
-        let saveApiSucceeded = false;
-        try {
-          await saveToSaveApi(uid, accountBlob, nowMs);
-          saveApiSucceeded = true;
-        } catch (saveApiErr) {
-          const detail = saveApiErr instanceof Error ? saveApiErr.message : String(saveApiErr ?? 'Save API error');
-          console.warn(
-            `[saveCharacterSlotSmart] Save API failed — falling back to Firebase Firestore (users/${uid}/characters/${slotId}):`,
-            detail,
-          );
-          fellBackFromSaveApi = true;
-        }
-
-        if (saveApiSucceeded) {
-          const syncedSnapshot: Record<string, unknown> = {
-            userId: uid,
-            slotId,
-            characterClass,
-            ...mutable,
-            saveRevision: resolvedRevision,
-            updatedAt: nowMs,
-          };
-          lastSyncedServerData.set(slotKey, syncedSnapshot);
-          removePendingSyncEntry(uid, slotId);
-
-          const syncedSave: PlayerSaveData = {
-            ...normalizedSave,
-            saveRevision: resolvedRevision,
-            updatedAt: nowMs,
-          };
-          writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs);
-
-          // Keep PromptPay / Account-wide Cash synchronized on Firestore only when Cash actually changed
-          const syncedCash = clampInt(syncedSave.cash, 0, 0, 100_000_000);
-          if (!options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash) {
-            await saveAccountCash(activeUser, syncedCash)
-              .then(() => {
-                lastSyncedAccountCash.set(uid, syncedCash);
-              })
-              .catch((cashErr) => {
-                console.warn('[saveCharacterSlotSmart] Account cash sync notice:', cashErr);
-              });
-          }
-          void syncCharacterToLeaderboard(activeUser, syncedSave);
-          return {
-            revision: resolvedRevision,
-            syncedToCloud: true,
-            skippedUnchanged: false,
-            fallbackReason: null,
-          };
-        }
-
-        // Continue to Firestore fallback below when fellBackFromSaveApi === true.
-        if (!fellBackFromSaveApi) {
-          return enqueueFallback(new Error('Save API unavailable'), 'offline');
-        }
-      }
-
-      if (USE_REALTIME_DATABASE && rtdb) {
-        const syncedCash = clampInt(normalizedSave.cash, 0, 0, 100_000_000);
-        const shouldSyncCash = !options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash;
-        await Promise.all([
-          withFirestoreTimeout(
-            rtdbSet(rtdbRef(rtdb, slotPath), {
-              userId: uid,
-              slotId,
-              characterClass,
-              ...mutable,
-              createdAt: rtdbServerTimestamp(),
-            }),
-            14000,
-          ),
-          ...(shouldSyncCash ? [saveAccountCash(activeUser, syncedCash)] : []),
-        ]);
-        if (shouldSyncCash) lastSyncedAccountCash.set(uid, syncedCash);
-        lastSyncedServerData.set(slotKey, { userId: uid, slotId, characterClass, ...mutable, updatedAt: nowMs });
-        removePendingSyncEntry(uid, slotId);
-        return { revision: resolvedRevision, syncedToCloud: true, skippedUnchanged: false, fallbackReason: null };
-      }
-
-      const slotRef = doc(db, 'users', uid, 'characters', slotId);
-      const guardedUpdatePayload: Record<string, unknown> = {
+      const res = await xverUpdateCharacter(activeUser, slotId, {
+        data: serializable,
+        preserveServerCash: Boolean(options?.preserveServerCash),
+      });
+      resolvedRevision = clampInt(res.revision ?? resolvedRevision, resolvedRevision, 0, 1_000_000_000);
+      const serverCash = clampInt(res.cash ?? normalizedSave.cash ?? 0, 0, 0, 100_000_000);
+      const syncedSnapshot: Record<string, unknown> = {
+        ...res.character,
         userId: uid,
         slotId,
         characterClass,
-        ...mutable,
-      };
-
-      // Build minimal delta patch against last synced Firestore snapshot so unchanged fields (gearItems, etc.) aren't re-sent
-      let payloadForAttempt: Record<string, unknown> = guardedUpdatePayload;
-      const prevServer = lastSyncedServerData.get(slotKey);
-      if (prevServer && !fellBackFromSaveApi) {
-        const cleanupPatch = buildLegacyCleanupFields(prevServer);
-        const deltaPatch: Record<string, unknown> = {
-          ...cleanupPatch,
-        };
-        let changedCount = 0;
-        const serverLocked = prevServer.characterNameLocked === true && typeof prevServer.displayName === 'string' && prevServer.displayName.length >= 1;
-        for (const [k, v] of Object.entries(guardedUpdatePayload)) {
-          if (k === 'updatedAt' || k === 'saveRevision' || k in cleanupPatch) continue;
-          if ((k === 'userId' || k === 'slotId' || k === 'characterClass') && prevServer[k] === v) continue;
-          if (serverLocked && (k === 'displayName' || k === 'characterNameLocked')) continue;
-          if (!(k in prevServer) || stableJson(prevServer[k]) !== stableJson(v)) {
-            deltaPatch[k] = v;
-            changedCount += 1;
-          }
-        }
-        if (changedCount === 0 && Object.keys(cleanupPatch).length === 0) {
-          removePendingSyncEntry(uid, slotId);
-          const prevRev =
-            typeof prevServer.saveRevision === 'number' && Number.isFinite(prevServer.saveRevision)
-              ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
-              : resolvedRevision;
-          return {
-            revision: prevRev,
-            syncedToCloud: true,
-            skippedUnchanged: true,
-            fallbackReason: null,
-          };
-        }
-        deltaPatch.saveRevision = resolvedRevision;
-        deltaPatch.updatedAt = serverTimestamp();
-        payloadForAttempt = deltaPatch;
-      }
-
-      const writeSlot = async (payloadToWrite: Record<string, unknown>, timeoutMs = 14000): Promise<void> => {
-        finalOp = OperationType.UPDATE;
-        try {
-          await withFirestoreTimeout(updateDoc(slotRef, payloadToWrite), timeoutMs);
-        } catch (updateErr) {
-          const code =
-            typeof updateErr === 'object' && updateErr !== null && 'code' in updateErr
-              ? String((updateErr as { code: unknown }).code).toLowerCase()
-              : '';
-          if (code.includes('not-found')) {
-            if (useSaveApi) {
-              // When falling back from the Save Worker, the Firestore mirror doc may not exist yet — create it instead of deleting local data.
-              finalOp = OperationType.CREATE;
-              await withFirestoreTimeout(
-                setDoc(slotRef, {
-                  ...guardedUpdatePayload,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                }),
-                timeoutMs,
-              );
-              return;
-            }
-            removeLocalCharacterSlot(uid, slotId);
-            throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
-          }
-          throw updateErr;
-        }
-      };
-
-      let finalWrittenPayload: Record<string, unknown> = payloadForAttempt;
-      try {
-        await writeSlot(payloadForAttempt, 14000);
-      } catch (firstErr) {
-        if (isFirestoreQuotaError(firstErr)) {
-          return enqueueFallback(firstErr, 'quota');
-        }
-        if (isFirebasePermissionError(firstErr)) {
-          await activeUser.getIdToken(true).catch(() => undefined);
-          let healedPayload: Record<string, unknown> | null = null;
-          let serverDataSnapshot: Record<string, unknown> | null = null;
-          let createdMirrorDocInCatch = false;
-          try {
-            finalOp = OperationType.GET;
-            const serverSnap = await withFirestoreTimeout(getDocFromServer(slotRef), 10000);
-            if (!serverSnap.exists()) {
-              if (useSaveApi) {
-                finalOp = OperationType.CREATE;
-                const mirrorCreatePayload = {
-                  ...guardedUpdatePayload,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                };
-                await withFirestoreTimeout(setDoc(slotRef, mirrorCreatePayload), 14000);
-                finalWrittenPayload = guardedUpdatePayload;
-                createdMirrorDocInCatch = true;
-              } else {
-                removeLocalCharacterSlot(uid, slotId, false);
-                throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
-              }
-            } else {
-              const serverData = serverSnap.data() as Record<string, unknown>;
-              serverDataSnapshot = serverData;
-              lastSyncedServerData.set(slotKey, serverData);
-              const cleanupPatch = buildLegacyCleanupFields(serverData);
-              const hasValidServerClass =
-                serverData.characterClass === 'knight' ||
-                serverData.characterClass === 'elf' ||
-                serverData.characterClass === 'mage' ||
-                serverData.characterClass === 'assassin';
-              const serverClass = hasValidServerClass ? (serverData.characterClass as CharacterClass) : characterClass;
-              const serverLocked = serverData.characterNameLocked === true;
-              const serverHasValidDisplayName =
-                typeof serverData.displayName === 'string' &&
-                serverData.displayName.length >= 1 &&
-                serverData.displayName.length <= 48;
-              const serverDisplayName =
-                serverLocked && serverHasValidDisplayName
-                  ? serverData.displayName
-                  : guardedUpdatePayload.displayName;
-              const serverRev =
-                typeof serverData.saveRevision === 'number' && Number.isFinite(serverData.saveRevision)
-                  ? Math.min(1_000_000_000, Math.max(0, Math.floor(serverData.saveRevision)))
-                  : 0;
-              const nextRev =
-                serverRev >= resolvedRevision
-                  ? Math.min(1_000_000_000, serverRev + 1)
-                  : resolvedRevision;
-              resolvedRevision = nextRev;
-              const nextPatch: Record<string, unknown> = {
-                ...guardedUpdatePayload,
-                ...cleanupPatch,
-                saveRevision: nextRev,
-              };
-              if (serverData.userId === uid) delete nextPatch.userId;
-              if (serverData.slotId === slotId) delete nextPatch.slotId;
-              if (hasValidServerClass) delete nextPatch.characterClass;
-              else nextPatch.characterClass = serverClass;
-              if (serverLocked && serverHasValidDisplayName) {
-                delete nextPatch.displayName;
-                delete nextPatch.characterNameLocked;
-              } else {
-                nextPatch.displayName = serverDisplayName;
-                if (serverLocked) nextPatch.characterNameLocked = true;
-              }
-              const deltaPatch: Record<string, unknown> = {
-                ...cleanupPatch,
-                saveRevision: nextRev,
-                updatedAt: serverTimestamp(),
-              };
-              for (const [k, v] of Object.entries(nextPatch)) {
-                if (k === 'updatedAt' || k === 'saveRevision' || k in cleanupPatch) continue;
-                if (!(k in serverData) || stableJson(serverData[k]) !== stableJson(v)) {
-                  deltaPatch[k] = v;
-                }
-              }
-              healedPayload = deltaPatch;
-            }
-          } catch (probeErr) {
-            if (probeErr instanceof Error && probeErr.message.includes('ไม่พบข้อมูลตัวละครในสล็อตนี้')) {
-              throw probeErr;
-            }
-            if (isFirestoreQuotaError(probeErr)) {
-              return enqueueFallback(probeErr, 'quota');
-            }
-            healedPayload = payloadForAttempt;
-          }
-          if (!createdMirrorDocInCatch && healedPayload) {
-            try {
-              finalWrittenPayload = healedPayload;
-              await writeSlot(healedPayload, 14000);
-            } catch (retryErr) {
-              if (isFirestoreQuotaError(retryErr)) {
-                return enqueueFallback(retryErr, 'quota');
-              }
-              if (isTransientFirestoreError(retryErr)) {
-                return enqueueFallback(retryErr, 'offline');
-              }
-              if (isFirebasePermissionError(retryErr) && serverDataSnapshot) {
-                console.error('[saveCharacterSlot] Retry permission-denied; preserving existing server document (no delete):', {
-                  slotId,
-                  deltaKeys: Object.keys(healedPayload).filter((k) => k !== 'updatedAt'),
-                });
-              }
-              throw retryErr;
-            }
-          }
-        } else if (isTransientFirestoreError(firstErr)) {
-          await new Promise<void>((resolve) => {
-            globalThis.setTimeout(resolve, 600);
-          });
-          try {
-            await writeSlot(payloadForAttempt, 16000);
-          } catch (retryTransientErr) {
-            if (isFirestoreQuotaError(retryTransientErr)) {
-              return enqueueFallback(retryTransientErr, 'quota');
-            }
-            if (isTransientFirestoreError(retryTransientErr)) {
-              return enqueueFallback(retryTransientErr, 'offline');
-            }
-            throw retryTransientErr;
-          }
-        } else {
-          throw firstErr;
-        }
-      }
-
-      const prevBaseline = lastSyncedServerData.get(slotKey) ?? {};
-      const nextBaseline: Record<string, unknown> = {
-        ...prevBaseline,
-        ...finalWrittenPayload,
+        cash: serverCash,
         saveRevision: resolvedRevision,
         updatedAt: nowMs,
       };
-      lastSyncedServerData.set(slotKey, nextBaseline);
+      lastSyncedServerData.set(slotKey, syncedSnapshot);
+      lastSyncedAccountCash.set(uid, serverCash);
+      writeLocalAccountCash(uid, serverCash);
       removePendingSyncEntry(uid, slotId);
 
-      const syncedSave: PlayerSaveData = { ...normalizedSave, saveRevision: resolvedRevision, updatedAt: nowMs };
+      const syncedSave: PlayerSaveData = {
+        ...normalizedSave,
+        cash: serverCash,
+        saveRevision: resolvedRevision,
+        updatedAt: nowMs,
+      };
       writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs);
 
-      const syncedCash = clampInt(syncedSave.cash, 0, 0, 100_000_000);
-      if (!options?.preserveServerCash && lastSyncedAccountCash.get(uid) !== syncedCash) {
-        await saveAccountCash(activeUser, syncedCash)
-          .then(() => {
-            lastSyncedAccountCash.set(uid, syncedCash);
-          })
-          .catch((cashErr) => {
-            console.warn('[saveCharacterSlot] Account cash sync notice:', cashErr);
-          });
-      }
-      void syncCharacterToLeaderboard(activeUser, syncedSave);
       return {
         revision: resolvedRevision,
         syncedToCloud: true,
@@ -5281,20 +3389,18 @@ export async function saveCharacterSlotSmart(
         fallbackReason: null,
       };
     } catch (err) {
-      if (err instanceof Error && err.message.includes('ไม่พบข้อมูลตัวละครในสล็อตนี้')) {
-        throw err;
+      if (err instanceof XverCharacterApiError && err.status === 404) {
+        removeLocalCharacterSlot(uid, slotId, false);
+        lastSyncedServerData.delete(slotKey);
+        throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
       }
-      if (isFirestoreQuotaError(err)) {
-        return enqueueFallback(err, 'quota');
-      }
-      if (isTransientFirestoreError(err)) {
+      if (isTransientXverError(err)) {
         return enqueueFallback(err, 'offline');
       }
-      handleFirestoreError(err, finalOp, slotPath);
+      return enqueueFallback(err, 'error');
     }
   };
 
-  // Serialize writes per slot so overlapping autosaves cannot pile up on the Firestore write stream
   const prev = inFlightSlotSaveChain.get(slotKey);
   const chained = (prev ? prev.catch(() => undefined) : Promise.resolve()).then(runSave);
   inFlightSlotSaveChain.set(slotKey, chained);
@@ -5322,7 +3428,7 @@ export async function saveCharacterSlot(
  * - switching character slots
  * - switching account / logout
  * Writes to localStorage immediately first, then dispatches `fetch(..., { keepalive: true })`
- * (with `sendBeacon` fallback) and queues into `aetherknight_pending_sync` on error.
+ * directly to XVer SQLite API (`PUT /api/characters/:slotId`).
  */
 export function flushCharacterSlotKeepalive(
   user: User,
@@ -5357,7 +3463,6 @@ export function flushCharacterSlotKeepalive(
     updatedAt: nowMs,
   };
 
-  // Layer 1 (Local-First): always persist immediately before network dispatch
   writeLocalCharacterSlot(uid, slotId, normalizedSave, nowMs);
 
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -5373,25 +3478,17 @@ export function flushCharacterSlotKeepalive(
     return false;
   }
 
-  const allowGm = isSuperGmEmail(activeUser.email);
   const mutable = buildMutableCharacterFields(activeUser, normalizedSave);
   if (options?.preserveServerCash) {
     delete mutable.cash;
   }
-  const accountBlob = buildRemoteAccountBlobForMutation(
-    activeUser,
-    uid,
-    allowGm,
-    {
-      slotId,
-      save: normalizedSave,
-      mutableFields: mutable,
-      preserveServerCash: options?.preserveServerCash,
-    },
-    nowMs,
-  );
+  const serializable = buildXverSerializableSaveData(mutable, {
+    userId: uid,
+    slotId,
+    characterClass,
+    updatedAt: nowMs,
+  });
 
-  // Optimistically queue so even abrupt tab termination before response never loses data
   enqueuePendingSync(
     uid,
     slotId,
@@ -5402,10 +3499,44 @@ export function flushCharacterSlotKeepalive(
     Boolean(options?.preserveServerCash),
   );
 
-  const resolvedRevision = clampInt(mutable.saveRevision, 0, 0, 1_000_000_000);
   const slotKey = `${uid}:${slotId}`;
+  const dispatched = xverUpdateCharacterKeepalive(
+    activeUser,
+    slotId,
+    {
+      data: serializable,
+      preserveServerCash: Boolean(options?.preserveServerCash),
+    },
+    {
+      onSuccess: (res) => {
+        const serverCash = clampInt(res.cash ?? normalizedSave.cash ?? 0, 0, 0, 100_000_000);
+        lastSyncedServerData.set(slotKey, {
+          ...res.character,
+          userId: uid,
+          slotId,
+          characterClass,
+          cash: serverCash,
+          saveRevision: res.revision,
+          updatedAt: nowMs,
+        });
+        lastSyncedAccountCash.set(uid, serverCash);
+        removePendingSyncEntry(uid, slotId);
+      },
+      onError: (err) => {
+        enqueuePendingSync(
+          uid,
+          slotId,
+          normalizedSave,
+          nowMs,
+          'offline',
+          err instanceof Error ? err.message : String(err ?? ''),
+          Boolean(options?.preserveServerCash),
+        );
+      },
+    },
+  );
 
-  if (!getDirectSaveApiConfig().enabled) {
+  if (!dispatched) {
     void saveCharacterSlotSmart(activeUser, slotId, normalizedSave, {
       updatedAtMs: nowMs,
       preserveServerCash: options?.preserveServerCash,
@@ -5415,36 +3546,11 @@ export function flushCharacterSlotKeepalive(
           removePendingSyncEntry(uid, slotId);
         }
       })
-      .catch(() => {
-        // Keep local copy + pending sync queue entry silently for retry
-      });
+      .catch(() => undefined);
     return true;
   }
 
-  return sendSaveApiKeepalive(uid, accountBlob, nowMs, {
-    onSuccess: () => {
-      lastSyncedServerData.set(slotKey, {
-        userId: uid,
-        slotId,
-        characterClass,
-        ...mutable,
-        saveRevision: resolvedRevision,
-        updatedAt: nowMs,
-      });
-      removePendingSyncEntry(uid, slotId);
-    },
-    onError: (reason, message) => {
-      enqueuePendingSync(
-        uid,
-        slotId,
-        normalizedSave,
-        nowMs,
-        reason,
-        message,
-        Boolean(options?.preserveServerCash),
-      );
-    },
-  });
+  return true;
 }
 
 let pendingQueueFlushInFlight: Promise<{
@@ -5478,38 +3584,27 @@ export async function flushPendingSyncQueue(user: User): Promise<{
       };
     }
     let syncedCount = 0;
-    let hitQuota = false;
     let lastErrorReason: CloudFallbackReason | null = null;
     for (const entry of userEntries) {
       try {
         const res = await saveCharacterSlotSmart(activeUser, entry.slotId, entry.save, {
           updatedAtMs: entry.updatedAt || Date.now(),
-          // CRITICAL: Never let offline localStorage overwrite Firestore/Worker PromptPay Cash balance
           preserveServerCash: true,
         });
         if (res.syncedToCloud) {
           syncedCount += 1;
         } else {
           lastErrorReason = res.fallbackReason;
-          if (res.fallbackReason === 'quota') {
-            hitQuota = true;
-            break;
-          }
           if (res.fallbackReason === 'offline') {
             break;
           }
         }
       } catch (err) {
-        if (isFirestoreQuotaError(err)) {
-          hitQuota = true;
-          lastErrorReason = 'quota';
-          break;
-        }
-        lastErrorReason = isTransientFirestoreError(err) ? 'offline' : 'error';
+        lastErrorReason = isTransientXverError(err) ? 'offline' : 'error';
       }
     }
     const remaining = readPendingSyncQueue().filter((e) => e.uid === uid).length;
-    return { syncedCount, remainingCount: remaining, hitQuota, lastErrorReason };
+    return { syncedCount, remainingCount: remaining, hitQuota: false, lastErrorReason };
   })();
 
   pendingQueueFlushInFlight = task;
@@ -5523,103 +3618,20 @@ export async function flushPendingSyncQueue(user: User): Promise<{
 }
 
 export async function deleteCharacterSlot(user: User, slotId: CharacterSlotId): Promise<void> {
-  const uid = user.uid;
+  const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const uid = activeUser.uid;
   if (!MAP_ID_PATTERN.test(uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
     throw new Error('สล็อตตัวละครไม่ถูกต้อง');
   }
-  const slotPath = `users/${uid}/characters/${slotId}`;
-  const allowGm = isSuperGmEmail(user.email);
-  const preserveGmAccount = isGmAccountEmail(user.email);
-  const localSlots = preserveGmAccount ? readLocalCharacterSlots(uid, true) : {};
-  const lastServerDisplayName =
-    typeof lastSyncedServerData.get(`${uid}:${slotId}`)?.displayName === 'string'
-      ? (lastSyncedServerData.get(`${uid}:${slotId}`)!.displayName as string)
-      : undefined;
-  const localName = localSlots[slotId]?.displayName ?? lastServerDisplayName;
-
-  const useSaveApi = await isSaveApiAvailable();
-  if (useSaveApi) {
-    try {
-      const nowMs = Date.now();
-      const activeUser = auth.currentUser && auth.currentUser.uid === uid ? auth.currentUser : user;
-      const nextBlob = buildRemoteAccountBlobForMutation(
-        activeUser,
-        uid,
-        allowGm,
-        { slotId, deleteSlot: true },
-        nowMs,
-      );
-      await saveToSaveApi(uid, nextBlob, nowMs);
-      lastSyncedServerData.delete(`${uid}:${slotId}`);
-      removeLocalCharacterSlot(uid, slotId, true);
-      if (localName && !USE_REALTIME_DATABASE) {
-        void withFirestoreTimeout(
-          deleteDoc(doc(db, 'characterNames', encodeCharacterNameKey(localName))),
-          5000,
-        ).catch(() => undefined);
-      }
-      void removeLeaderboardSlot(user, slotId);
-      return;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err ?? 'Save API delete error');
-      console.warn(
-        `[SaveAPI] deleteCharacterSlot(${slotId}) failed — falling back to Firebase Firestore:`,
-        msg,
-      );
-      // Fall through to Firebase Firestore / RTDB delete below.
-    }
-  }
-
   try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      if (localName) {
-        await withFirestoreTimeout(rtdbRemove(rtdbRef(rtdb, `characterNames/${encodeCharacterNameKey(localName)}`)), 6000);
-      }
-      await withFirestoreTimeout(rtdbRemove(rtdbRef(rtdb, slotPath)), 6000);
-      removeLocalCharacterSlot(uid, slotId, true);
-      return;
-    }
-
-    const slotRef = doc(db, 'users', uid, 'characters', slotId);
-    await withFirestoreTimeout(
-      runTransaction(db, async (tx) => {
-        const slotSnap = await tx.get(slotRef);
-        const cloudName =
-          slotSnap.exists() && typeof slotSnap.data()?.displayName === 'string'
-            ? (slotSnap.data()?.displayName as string)
-            : localName;
-
-        let nameSnap = null;
-        let nameRef = null;
-        if (cloudName) {
-          nameRef = doc(db, 'characterNames', encodeCharacterNameKey(cloudName));
-          nameSnap = await tx.get(nameRef);
-        }
-
-        if (slotSnap.exists()) {
-          tx.delete(slotRef);
-        }
-        if (nameRef && nameSnap && nameSnap.exists()) {
-          const ownerUid = (nameSnap.data() as { ownerUid?: string }).ownerUid;
-          if (ownerUid === uid) {
-            tx.delete(nameRef);
-          }
-        }
-      }),
-      8000,
-    );
+    await xverDeleteCharacter(activeUser, slotId);
+    lastSyncedServerData.delete(`${uid}:${slotId}`);
     removeLocalCharacterSlot(uid, slotId, true);
-    void removeLeaderboardSlot(user, slotId);
-    void ensureUserAccountDoc(user, undefined, false, true);
-  } catch (error) {
-    if (isFirebasePermissionError(error)) {
-      try {
-        handleFirestoreError(error, OperationType.DELETE, slotPath);
-      } catch (wrapped) {
-        throw new Error(formatFirestoreSaveError(wrapped, 'ไม่มีสิทธิ์ลบตัวละครในระบบ'));
-      }
-    }
-    throw new Error(formatFirestoreSaveError(error, 'ไม่สามารถลบตัวละครบนฐานข้อมูลได้ กรุณาลองใหม่อีกครั้ง'));
+    removePendingSyncEntry(uid, slotId);
+  } catch (err) {
+    throw new Error(
+      formatXverCharacterError(err, 'ไม่สามารถลบตัวละครบนเซิร์ฟเวอร์ XVer ได้ กรุณาลองใหม่อีกครั้ง'),
+    );
   }
 }
 
