@@ -27,10 +27,26 @@ export interface XverUserSummary {
   cash: number;
 }
 
+export interface XverNormalizedCharacter {
+  slotId: number;
+  slot_id: number;
+  slot: number;
+  slotKey: CharacterSlotId;
+  name: string;
+  displayName: string;
+  classId: string;
+  class_id: string;
+  characterClass: CharacterClass;
+  level: number;
+  payload: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface XverLoadCharactersResponse {
   ok: true;
   user: XverUserSummary;
   slots: Partial<Record<CharacterSlotId, Record<string, unknown>>>;
+  characters: Array<XverNormalizedCharacter | null>;
   activeSlotId: CharacterSlotId | null;
   serverTime: number;
 }
@@ -125,6 +141,7 @@ async function requestXverApi<T>(
     try {
       return await fetch(url, {
         ...init,
+        cache: 'no-store',
         signal: controller.signal,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -177,8 +194,235 @@ async function requestXverApi<T>(
   return body;
 }
 
+const SLOT_INDEX_TO_KEY: readonly CharacterSlotId[] = ['slot_1', 'slot_2', 'slot_3', 'slot_4'];
+
+function parseNumericSlotIndex(rawSlot: unknown, fallbackIndex?: number): number | null {
+  if (typeof rawSlot === 'number' && Number.isInteger(rawSlot) && rawSlot >= 1 && rawSlot <= 4) {
+    return rawSlot;
+  }
+  if (typeof rawSlot === 'string') {
+    const trimmed = rawSlot.trim().toLowerCase();
+    const slotMatch = trimmed.match(/^slot_([1-4])$/);
+    if (slotMatch) return Number(slotMatch[1]);
+    const asNum = Number(trimmed);
+    if (Number.isInteger(asNum) && asNum >= 1 && asNum <= 4) return asNum;
+  }
+  if (typeof fallbackIndex === 'number' && Number.isInteger(fallbackIndex) && fallbackIndex >= 1 && fallbackIndex <= 4) {
+    return fallbackIndex;
+  }
+  return null;
+}
+
+function unwrapPayloadObject(rawPayload: unknown): Record<string, unknown> {
+  if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
+    return rawPayload as Record<string, unknown>;
+  }
+  if (typeof rawPayload === 'string' && rawPayload.trim()) {
+    try {
+      const parsed = JSON.parse(rawPayload) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore malformed JSON string payload
+    }
+  }
+  return {};
+}
+
+function sanitizeNormalizedClass(rawClass: unknown): CharacterClass {
+  const lower = typeof rawClass === 'string' ? rawClass.trim().toLowerCase() : '';
+  if (lower === 'elf' || lower === 'mage' || lower === 'assassin' || lower === 'knight') {
+    return lower;
+  }
+  return 'knight';
+}
+
+function normalizeCharacterEntry(
+  rawEntry: Record<string, unknown>,
+  fallbackSlotNum?: number,
+): XverNormalizedCharacter | null {
+  const payload = unwrapPayloadObject(rawEntry.payload);
+  const slotNum = parseNumericSlotIndex(
+    rawEntry.slotId ?? rawEntry.slot_id ?? rawEntry.slot ?? payload.slotId ?? payload.slot_id ?? payload.slot,
+    fallbackSlotNum,
+  );
+  if (!slotNum) return null;
+
+  const slotKey = SLOT_INDEX_TO_KEY[slotNum - 1];
+  const rawClass =
+    rawEntry.classId ??
+    rawEntry.class_id ??
+    rawEntry.characterClass ??
+    payload.classId ??
+    payload.class_id ??
+    payload.characterClass ??
+    'knight';
+  const classId = sanitizeNormalizedClass(rawClass);
+  const rawName =
+    rawEntry.displayName ??
+    rawEntry.name ??
+    payload.displayName ??
+    payload.name ??
+    '';
+  const displayName = typeof rawName === 'string' ? rawName.trim() : '';
+  const level = Math.max(1, Math.round(Number(rawEntry.level ?? payload.level ?? 1) || 1));
+
+  const mergedPayload: Record<string, unknown> = {
+    ...payload,
+    ...rawEntry,
+    slotId: slotKey,
+    slot_id: slotNum,
+    slot: slotNum,
+    classId,
+    class_id: classId,
+    characterClass: classId,
+    ...(displayName ? { name: displayName, displayName } : {}),
+    level,
+  };
+  delete mergedPayload.payload;
+
+  return {
+    ...mergedPayload,
+    slotId: slotNum,
+    slot_id: slotNum,
+    slot: slotNum,
+    slotKey,
+    name: displayName,
+    displayName,
+    classId,
+    class_id: classId,
+    characterClass: classId,
+    level,
+    payload: mergedPayload,
+  };
+}
+
+export function normalizeXverCharactersPayload(rawData: unknown): XverLoadCharactersResponse {
+  const data = rawData && typeof rawData === 'object' ? (rawData as Record<string, unknown>) : {};
+  const slotsArray: Array<XverNormalizedCharacter | null> = [null, null, null, null];
+  const slotsByKey: Partial<Record<CharacterSlotId, Record<string, unknown>>> = {};
+
+  const applyEntry = (entry: unknown, fallbackSlotNum?: number): void => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return;
+    const normalized = normalizeCharacterEntry(entry as Record<string, unknown>, fallbackSlotNum);
+    if (!normalized) return;
+    slotsArray[normalized.slotId - 1] = normalized;
+    slotsByKey[normalized.slotKey] = normalized.payload;
+  };
+
+  // Support both data.characters (array or map) and data.slots (array or map)
+  const rawSlots = data.slots;
+  if (Array.isArray(rawSlots)) {
+    rawSlots.forEach((item, idx) => applyEntry(item, idx + 1));
+  } else if (rawSlots && typeof rawSlots === 'object') {
+    for (const [k, item] of Object.entries(rawSlots as Record<string, unknown>)) {
+      applyEntry(item, parseNumericSlotIndex(k) ?? undefined);
+    }
+  }
+
+  const rawCharacters = data.characters;
+  if (Array.isArray(rawCharacters)) {
+    rawCharacters.forEach((item) => applyEntry(item));
+  } else if (rawCharacters && typeof rawCharacters === 'object') {
+    for (const [k, item] of Object.entries(rawCharacters as Record<string, unknown>)) {
+      applyEntry(item, parseNumericSlotIndex(k) ?? undefined);
+    }
+  }
+
+  const rawActiveSlotNum = parseNumericSlotIndex(data.activeSlotId);
+  const rawActiveKey = rawActiveSlotNum ? SLOT_INDEX_TO_KEY[rawActiveSlotNum - 1] : null;
+  const firstOccupiedKey = SLOT_INDEX_TO_KEY.find((k) => Boolean(slotsByKey[k])) ?? null;
+  const activeSlotId = rawActiveKey && slotsByKey[rawActiveKey] ? rawActiveKey : firstOccupiedKey;
+
+  const rawUser = data.user && typeof data.user === 'object' ? (data.user as Record<string, unknown>) : {};
+  const user: XverUserSummary = {
+    uid: typeof rawUser.uid === 'string' ? rawUser.uid : '',
+    email: typeof rawUser.email === 'string' ? rawUser.email : '',
+    displayName: typeof rawUser.displayName === 'string' ? rawUser.displayName : '',
+    activeSlotId,
+    cash: Number.isFinite(Number(rawUser.cash)) ? Math.max(0, Math.round(Number(rawUser.cash))) : 0,
+  };
+
+  const serverTime = Number.isFinite(Number(data.serverTime)) ? Number(data.serverTime) : Date.now();
+
+  return {
+    ok: true,
+    user,
+    slots: slotsByKey,
+    characters: slotsArray,
+    activeSlotId,
+    serverTime,
+  };
+}
+
+/**
+ * Single Source of Truth loader for character slots 1–4 from SQLite (`GET /api/characters`).
+ * Supports both `data.characters` and `data.slots`, always uses `cache: 'no-store'`,
+ * and never overwrites `setSlots` with empty data when the HTTP request fails.
+ */
+export async function syncCharacterSlots(
+  apiBase: string,
+  idToken: string,
+  setSlots?: (
+    slots: Array<XverNormalizedCharacter | null>,
+    meta: XverLoadCharactersResponse,
+  ) => void,
+): Promise<XverLoadCharactersResponse> {
+  if (!idToken) {
+    throw new XverCharacterApiError('ไม่พบโทเค็นยืนยันตัวตน Firebase กรุณาเข้าสู่ระบบใหม่', 401, 'missing_token');
+  }
+  const cleanBase = apiBase.replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), 12000);
+  let res: Response;
+  try {
+    res = await fetch(`${cleanBase}/api/characters`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    throw new XverCharacterApiError(
+      isAbort
+        ? 'หมดเวลาเชื่อมต่อเซิร์ฟเวอร์ XVer กรุณาลองใหม่อีกครั้ง'
+        : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ XVer ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่',
+      0,
+      isAbort ? 'timeout' : 'network_error',
+    );
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+
+  let rawBody: unknown = null;
+  try {
+    rawBody = await res.json();
+  } catch {
+    rawBody = null;
+  }
+
+  if (!res.ok) {
+    const errObj = rawBody && typeof rawBody === 'object' ? (rawBody as XverCharacterApiErrorPayload) : null;
+    const msg =
+      errObj && typeof errObj.error === 'string' && errObj.error.trim()
+        ? errObj.error.trim()
+        : `เซิร์ฟเวอร์ XVer ตอบกลับผิดพลาด (HTTP ${res.status})`;
+    const code = errObj && typeof errObj.code === 'string' ? errObj.code : `http_${res.status}`;
+    throw new XverCharacterApiError(msg, res.status, code);
+  }
+
+  const normalized = normalizeXverCharactersPayload(rawBody);
+  setSlots?.(normalized.characters, normalized);
+  return normalized;
+}
+
 export async function xverLoadCharacters(user: User): Promise<XverLoadCharactersResponse> {
-  return requestXverApi<XverLoadCharactersResponse>(user, '/api/characters', { method: 'GET' });
+  const raw = await requestXverApi<unknown>(user, '/api/characters', { method: 'GET' });
+  return normalizeXverCharactersPayload(raw);
 }
 
 export async function xverLoadSingleCharacter(

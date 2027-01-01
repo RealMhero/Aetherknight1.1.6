@@ -109,6 +109,7 @@ import {
 } from './client';
 import {
   buildXverSerializableSaveData,
+  syncCharacterSlots,
   xverCheckCharacterName,
   xverCreateCharacter,
   xverDeleteCharacter,
@@ -120,6 +121,7 @@ import {
   xverUpdateCharacterKeepalive,
   xverWipeCharacters,
   XverCharacterApiError,
+  type XverLoadCharactersResponse,
 } from './xverCharacterApi';
 
 export type MapLoadSource = 'firebase' | 'cache' | 'local';
@@ -636,8 +638,20 @@ export function sanitizeLearnedSkills(raw: unknown, characterClass: CharacterCla
 }
 
 function sanitizeSlotId(raw: unknown): CharacterSlotId | undefined {
-  if (typeof raw !== 'string') return undefined;
-  return (CHARACTER_SLOT_IDS as readonly string[]).includes(raw) ? (raw as CharacterSlotId) : undefined;
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 4) {
+    return CHARACTER_SLOT_IDS[raw - 1];
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim().toLowerCase();
+    if ((CHARACTER_SLOT_IDS as readonly string[]).includes(trimmed)) {
+      return trimmed as CharacterSlotId;
+    }
+    const asNum = Number(trimmed);
+    if (Number.isInteger(asNum) && asNum >= 1 && asNum <= 4) {
+      return CHARACTER_SLOT_IDS[asNum - 1];
+    }
+  }
+  return undefined;
 }
 
 function sanitizeGuildIdField(raw: unknown): string {
@@ -660,10 +674,25 @@ function sanitizeGuildRoleField(raw: unknown): 'none' | GuildRole {
 
 export function parsePlayerSaveDoc(
   userId: string,
-  raw: Record<string, unknown>,
+  rawInput: Record<string, unknown>,
   fallbackName: string,
   allowGm = false,
 ): PlayerSaveData {
+  let nestedPayload: Record<string, unknown> = {};
+  if (rawInput.payload && typeof rawInput.payload === 'object' && !Array.isArray(rawInput.payload)) {
+    nestedPayload = rawInput.payload as Record<string, unknown>;
+  } else if (typeof rawInput.payload === 'string' && rawInput.payload.trim()) {
+    try {
+      const parsedPayload = JSON.parse(rawInput.payload) as unknown;
+      if (parsedPayload && typeof parsedPayload === 'object' && !Array.isArray(parsedPayload)) {
+        nestedPayload = parsedPayload as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore malformed payload string
+    }
+  }
+  const raw: Record<string, unknown> = { ...nestedPayload, ...rawInput };
+
   const rawMapId =
     typeof raw.lastMapId === 'string' && MAP_ID_PATTERN.test(raw.lastMapId)
       ? raw.lastMapId.slice(0, MAP_LIMITS.maxIdLength)
@@ -673,8 +702,8 @@ export function parsePlayerSaveDoc(
   const rawHp = typeof raw.playerHp === 'number' ? raw.playerHp : Number(raw.playerHp);
   const parsedHp = Number.isFinite(rawHp) ? Math.min(500000, Math.max(0, Math.round(rawHp))) : 120;
 
-  const characterClass = sanitizeCharacterClass(raw.characterClass);
-  const slotId = sanitizeSlotId(raw.slotId);
+  const characterClass = sanitizeCharacterClass(raw.characterClass ?? raw.classId ?? raw.class_id);
+  const slotId = sanitizeSlotId(raw.slotId ?? raw.slot_id ?? raw.slot);
   const learnedSkills = sanitizeLearnedSkills(raw.learnedSkills, characterClass);
 
   const level = Math.min(MAX_PLAYER_LEVEL, Math.max(1, Math.round(Number(raw.level) || 1)));
@@ -737,7 +766,12 @@ export function parsePlayerSaveDoc(
   const transformCooldownSec = activeTransform ? 0 : rawCooldownSec;
 
   const characterNameLocked = typeof raw.characterNameLocked === 'boolean' ? raw.characterNameLocked : false;
-  const rawDisplayName = typeof raw.displayName === 'string' ? raw.displayName : '';
+  const rawDisplayName =
+    typeof raw.displayName === 'string' && raw.displayName.trim()
+      ? raw.displayName
+      : typeof raw.name === 'string'
+        ? raw.name
+        : '';
   const resolvedDisplayName =
     characterNameLocked && rawDisplayName.length >= 1 && rawDisplayName.length <= 48
       ? rawDisplayName
@@ -2801,7 +2835,68 @@ export async function wipeAccountCharactersForFreshStart(
   return { cash: preservedCash };
 }
 
-export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterSlotsLoadResult> {
+export function buildCharacterSlotsFromXverResponse(
+  user: User,
+  res: XverLoadCharactersResponse,
+): CharacterSlotsLoadResult {
+  const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const uid = activeUser.uid;
+  const allowGm = isSuperGmEmail(activeUser.email);
+  const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
+  const serverCash = clampInt(res.user?.cash ?? 0, 0, 0, 100_000_000);
+  const slots: CharacterSlotsMap = {};
+
+  lastSyncedAccountCash.set(uid, serverCash);
+  markLocalFreshResetEpoch(uid);
+
+  for (const slotId of CHARACTER_SLOT_IDS) {
+    const slotIndex = CHARACTER_SLOT_IDS.indexOf(slotId);
+    const rawFromMap = res.slots?.[slotId];
+    const rawFromArr = res.characters?.[slotIndex]?.payload;
+    const raw = (rawFromMap && typeof rawFromMap === 'object' ? rawFromMap : null) ??
+      (rawFromArr && typeof rawFromArr === 'object' ? rawFromArr : null);
+
+    if (raw) {
+      const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
+      lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
+      const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || res.serverTime || Date.now();
+      const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
+      const strictSlotSave: PlayerSaveData = {
+        ...parsed,
+        userId: uid,
+        slotId,
+        cash: serverCash,
+        ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
+      };
+      // Single Source of Truth: always trust SQLite response from GET /api/characters
+      slots[slotId] = strictSlotSave;
+      writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt);
+      removePendingSyncEntry(uid, slotId);
+    } else {
+      lastSyncedServerData.delete(`${uid}:${slotId}`);
+      removeLocalCharacterSlot(uid, slotId, true);
+    }
+  }
+
+  clearStoryQuestsForMissingSlots(uid, slots);
+  writeLocalAccountCash(uid, serverCash);
+
+  const resolvedActiveSlot =
+    (res.activeSlotId && slots[res.activeSlotId] ? res.activeSlotId : null) ??
+    (CHARACTER_SLOT_IDS.find((id) => Boolean(slots[id])) ?? null);
+
+  return {
+    slots,
+    activeSlotId: resolvedActiveSlot,
+    fromServer: true,
+    usedLocalNewerSlots: [],
+  };
+}
+
+export async function loadCharacterSlotsWithMeta(
+  user: User,
+  options?: { apiBase?: string; idToken?: string },
+): Promise<CharacterSlotsLoadResult> {
   const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const uid = activeUser.uid;
   if (!MAP_ID_PATTERN.test(uid)) {
@@ -2809,85 +2904,23 @@ export async function loadCharacterSlotsWithMeta(user: User): Promise<CharacterS
   }
   const allowGm = isSuperGmEmail(activeUser.email);
   const preserveGmAccount = isGmAccountEmail(activeUser.email);
-  const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
-  const slots: CharacterSlotsMap = {};
-  const usedLocalNewerSlots: CharacterSlotId[] = [];
 
   if (!preserveGmAccount) {
     purgeLegacyPlayerStorageCaches(null);
   }
 
   try {
-    const res = await xverLoadCharacters(activeUser);
-    const serverCash = clampInt(res.user?.cash ?? 0, 0, 0, 100_000_000);
-    lastSyncedAccountCash.set(uid, serverCash);
-    markLocalFreshResetEpoch(uid);
-
-    for (const slotId of CHARACTER_SLOT_IDS) {
-      const raw = res.slots?.[slotId];
-      if (raw && typeof raw === 'object') {
-        const rawWithIds: Record<string, unknown> = { ...raw, userId: uid, slotId };
-        lastSyncedServerData.set(`${uid}:${slotId}`, rawWithIds);
-        const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || res.serverTime || Date.now();
-        const parsed = parsePlayerSaveDoc(uid, rawWithIds, fallbackName, allowGm);
-        const strictSlotSave: PlayerSaveData = {
-          ...parsed,
-          userId: uid,
-          slotId,
-          cash: serverCash,
-          ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
-        };
-        const localMeta = preserveGmAccount
-          ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
-          : null;
-        if (
-          localMeta &&
-          localMeta.save.characterClass === strictSlotSave.characterClass &&
-          localMeta.updatedAt > serverUpdatedAt + 1000
-        ) {
-          const mergedNewer: PlayerSaveData = {
-            ...localMeta.save,
-            userId: uid,
-            slotId,
-            cash: serverCash,
-            characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
-            displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
-            saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
-            updatedAt: localMeta.updatedAt,
-          };
-          slots[slotId] = mergedNewer;
-          usedLocalNewerSlots.push(slotId);
-          enqueuePendingSync(uid, slotId, mergedNewer, localMeta.updatedAt, 'offline', undefined, true);
-        } else {
-          slots[slotId] = strictSlotSave;
-          writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt);
-          removePendingSyncEntry(uid, slotId);
-        }
-      } else {
-        lastSyncedServerData.delete(`${uid}:${slotId}`);
-        removeLocalCharacterSlot(uid, slotId, !preserveGmAccount);
-      }
-    }
-
-    clearStoryQuestsForMissingSlots(uid, slots);
-    writeLocalAccountCash(uid, serverCash);
-
-    const resolvedActiveSlot =
-      (res.activeSlotId && slots[res.activeSlotId] ? res.activeSlotId : null) ??
-      (CHARACTER_SLOT_IDS.find((id) => Boolean(slots[id])) ?? null);
-
-    return {
-      slots,
-      activeSlotId: resolvedActiveSlot,
-      fromServer: true,
-      usedLocalNewerSlots,
-    };
+    const res =
+      options?.apiBase && options?.idToken
+        ? await syncCharacterSlots(options.apiBase, options.idToken)
+        : await xverLoadCharacters(activeUser);
+    return buildCharacterSlotsFromXverResponse(activeUser, res);
   } catch (err) {
     if (err instanceof XverCharacterApiError && err.status === 401) {
       throw new Error(err.message);
     }
     const errMsg = formatXverCharacterError(err, 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ XVer ได้ชั่วคราว');
-    console.warn('[XVer] loadCharacterSlotsWithMeta failed (using local cache):', errMsg);
+    console.warn('[XVer] loadCharacterSlotsWithMeta failed (preserving non-empty cache only):', errMsg);
     const localSlots = readLocalCharacterSlots(uid, allowGm);
     return {
       slots: localSlots,
