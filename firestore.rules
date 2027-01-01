@@ -93,20 +93,18 @@ service cloud.firestore {
 
     function isValidUserAccountUpdate(data, prev, userId) {
       let d = data.diff(prev);
+      let changed = d.addedKeys().union(d.changedKeys());
       let allowed = ['uid', 'email', 'displayName', 'activeSlotId', 'legacyMigrated', 'resetEpoch', 'cash', 'createdAt', 'updatedAt'];
-      return data.keys().hasOnly(allowed) &&
-        data.email is string && data.email.size() <= 320 &&
-        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
-        (!('uid' in data) || data.uid == userId) &&
-        (!('activeSlotId' in data) || isValidSlotId(data.activeSlotId)) &&
-        (!('legacyMigrated' in data) || data.legacyMigrated is bool) &&
-        (!('resetEpoch' in data) || (data.resetEpoch is number && data.resetEpoch >= 0 && data.resetEpoch <= 10000)) &&
-        (!('cash' in data) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
-        (!('createdAt' in data) || data.createdAt is timestamp) &&
-        (!('createdAt' in prev) || !(prev.createdAt is timestamp) || data.createdAt == prev.createdAt) &&
-        data.updatedAt == request.time &&
-        d.addedKeys().hasOnly(allowed) &&
-        d.changedKeys().hasOnly(allowed);
+      return changed.hasOnly(allowed) &&
+        (!('email' in changed) || (data.email is string && data.email.size() <= 320)) &&
+        (!('displayName' in changed) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
+        (!('uid' in changed) || (data.uid == userId && data.uid == request.auth.uid)) &&
+        (!('activeSlotId' in changed) || isValidSlotId(data.activeSlotId)) &&
+        (!('legacyMigrated' in changed) || data.legacyMigrated is bool) &&
+        (!('resetEpoch' in changed) || (data.resetEpoch is number && data.resetEpoch >= 0 && data.resetEpoch <= 10000)) &&
+        (!('cash' in changed) || (data.cash is number && data.cash >= 0 && data.cash <= 100000000)) &&
+        (!('createdAt' in changed) || ((!('createdAt' in prev) || !(prev.createdAt is timestamp)) && data.createdAt == request.time)) &&
+        data.updatedAt == request.time;
     }
 
     function isValidCharacterNameDoc(data) {
@@ -118,6 +116,20 @@ service cloud.firestore {
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48 &&
         data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 48 &&
         (!('createdAt' in data) || data.createdAt is timestamp || data.createdAt is number) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidCharacterNameUpdate(data, prev) {
+      let d = data.diff(prev);
+      let changed = d.addedKeys().union(d.changedKeys());
+      let allowed = ['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt'];
+      return changed.hasOnly(allowed) &&
+        data.ownerUid == prev.ownerUid &&
+        data.ownerUid == request.auth.uid &&
+        (!('slotId' in changed) || isValidSlotId(data.slotId)) &&
+        (!('displayName' in changed) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 48)) &&
+        (!('normalizedName' in changed) || (data.normalizedName is string && data.normalizedName.size() >= 1 && data.normalizedName.size() <= 48)) &&
+        (!('createdAt' in changed) || ((!('createdAt' in prev) || !(prev.createdAt is timestamp)) && data.createdAt == request.time)) &&
         data.updatedAt == request.time;
     }
 
@@ -589,12 +601,8 @@ service cloud.firestore {
         (!('createdAt' in incoming()) || incoming().createdAt == request.time);
       allow update: if isSignedIn() &&
         isValidNameKey(nameKey) &&
-        isValidCharacterNameDoc(incoming()) &&
         existing().ownerUid == request.auth.uid &&
-        incoming().ownerUid == existing().ownerUid &&
-        (!('createdAt' in existing()) || !(existing().createdAt is timestamp) || incoming().createdAt == existing().createdAt) &&
-        incoming().diff(existing()).addedKeys().hasOnly(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt']) &&
-        incoming().diff(existing()).changedKeys().hasOnly(['ownerUid', 'slotId', 'displayName', 'normalizedName', 'createdAt', 'updatedAt']);
+        isValidCharacterNameUpdate(incoming(), existing());
       allow delete: if isValidNameKey(nameKey) &&
         (isVerifiedAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid));
     }

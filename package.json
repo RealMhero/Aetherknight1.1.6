@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "NODE_ENV=production node server.js",
-    "build": "NODE_ENV=production vite build && node scripts/build-server.mjs && node scripts/strip-node-modules-maps.mjs --prune-dev",
+    "build": "NODE_ENV=production node scripts/build-client.mjs && node scripts/build-server.mjs && node scripts/strip-node-modules-maps.mjs --prune-dev",
     "postinstall": "node scripts/strip-node-modules-maps.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

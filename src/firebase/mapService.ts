@@ -2181,6 +2181,27 @@ function buildUserLegacyCleanupFields(existingData: Record<string, unknown>): Re
   ) {
     patch.activeSlotId = deleteField();
   }
+  if (
+    'cash' in existingData &&
+    (typeof existingData.cash !== 'number' ||
+      !Number.isFinite(existingData.cash) ||
+      existingData.cash < 0 ||
+      existingData.cash > 100_000_000)
+  ) {
+    patch.cash = 0;
+  }
+  if ('legacyMigrated' in existingData && typeof existingData.legacyMigrated !== 'boolean') {
+    patch.legacyMigrated = true;
+  }
+  if (
+    'resetEpoch' in existingData &&
+    (typeof existingData.resetEpoch !== 'number' ||
+      !Number.isFinite(existingData.resetEpoch) ||
+      existingData.resetEpoch < 0 ||
+      existingData.resetEpoch > 10_000)
+  ) {
+    patch.resetEpoch = CHARACTER_RESET_EPOCH;
+  }
   return patch;
 }
 
@@ -4045,14 +4066,14 @@ export async function createCharacterSlot(
               if (
                 Object.keys(userCleanup).length > 0 ||
                 existingUserData.activeSlotId !== slotId ||
-                !existingUserData.uid ||
+                existingUserData.uid !== uid ||
                 existingEpoch < CHARACTER_RESET_EPOCH
               ) {
                 lastOp = OperationType.UPDATE;
                 lastPath = `users/${uid}`;
                 tx.update(userRef, {
                   ...userCleanup,
-                  ...(!existingUserData.uid ? { uid } : {}),
+                  ...(existingUserData.uid !== uid ? { uid } : {}),
                   email: accountEmail,
                   displayName: accountDisplayName,
                   activeSlotId: slotId,
@@ -4294,10 +4315,27 @@ export async function createCharacterSlot(
       throw err;
     }
     if (isFirebasePermissionError(err)) {
-      console.error('Character create permission error:', slotPath, { uid, slotId, characterClass }, err);
+      const rawErrMsg = err instanceof Error ? err.message : String(err ?? '');
+      let hasPath = false;
+      try {
+        const parsed = JSON.parse(rawErrMsg) as { path?: unknown };
+        hasPath = typeof parsed?.path === 'string' && parsed.path.length > 0;
+      } catch {
+        hasPath = false;
+      }
+      console.error('Character create permission error:', { slotPath, uid, slotId, characterClass, rawErrMsg }, err);
+      const wrappedErr = hasPath
+        ? err
+        : new Error(
+            JSON.stringify({
+              error: `permission-denied: ${rawErrMsg}`,
+              operationType: OperationType.CREATE,
+              path: slotPath,
+            }),
+          );
       throw new Error(
         formatFirestoreSaveError(
-          err,
+          wrappedErr,
           'ไม่มีสิทธิ์สร้างตัวละครบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore Rules)',
         ),
       );

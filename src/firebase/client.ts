@@ -239,23 +239,50 @@ export function handleFirestoreError(
 }
 
 export function formatFirestoreSaveError(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '');
+  const rawCode =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : '';
+  let inner = raw;
+  let pathInfo = '';
+  let opInfo = '';
+  try {
+    const parsed = JSON.parse(raw) as { error?: unknown; path?: unknown; operationType?: unknown };
+    if (typeof parsed?.error === 'string' && parsed.error) {
+      inner = parsed.error;
+    }
+    if (typeof parsed?.path === 'string' && parsed.path) {
+      pathInfo = parsed.path;
+    }
+    if (typeof parsed?.operationType === 'string' && parsed.operationType) {
+      opInfo = parsed.operationType;
+    }
+  } catch {
+    // Use raw message if not JSON
+  }
+  const codeMatch = inner.match(/^([a-z0-9_-]+):/i);
+  const effectiveCode =
+    (rawCode && rawCode !== 'firebase-permission-denied' ? rawCode : '') ||
+    (codeMatch ? codeMatch[1] : '') ||
+    (isFirebasePermissionError(error) ? 'permission-denied' : '');
+  const detailTag = [
+    effectiveCode || 'error',
+    opInfo ? `[${opInfo}]` : '',
+    pathInfo ? `@ ${pathInfo}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   if (isFirestoreQuotaError(error)) {
     return 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)';
   }
   if (isFirebasePermissionError(error)) {
+    console.error('[Firestore Permission Denied]', { code: effectiveCode, operationType: opInfo || undefined, path: pathInfo || undefined, raw: inner });
+    const suffix = detailTag ? ` (${detailTag})` : '';
     return USE_REALTIME_DATABASE
-      ? 'ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)'
-      : 'ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)';
-  }
-  const raw = error instanceof Error ? error.message : String(error ?? '');
-  let inner = raw;
-  try {
-    const parsed = JSON.parse(raw) as { error?: unknown };
-    if (typeof parsed?.error === 'string' && parsed.error) {
-      inner = parsed.error;
-    }
-  } catch {
-    // Use raw message if not JSON
+      ? `ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database${suffix} (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)`
+      : `ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase${suffix} (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)`;
   }
   const lower = inner.toLowerCase();
   if (
@@ -266,9 +293,11 @@ export function formatFirestoreSaveError(error: unknown, fallback: string): stri
     return 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)';
   }
   if (lower.includes('permission') || lower.includes('insufficient')) {
+    console.error('[Firestore Permission Denied]', { code: effectiveCode, operationType: opInfo || undefined, path: pathInfo || undefined, raw: inner });
+    const suffix = detailTag ? ` (${detailTag})` : '';
     return USE_REALTIME_DATABASE
-      ? 'ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)'
-      : 'ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)';
+      ? `ไม่มีสิทธิ์บันทึกข้อมูลบน Realtime Database${suffix} (กรุณาอัปเดตกฎ Rules ใน Firebase Console > Realtime Database > Rules)`
+      : `ไม่มีสิทธิ์บันทึกข้อมูลบน Firebase${suffix} (กรุณาตรวจสอบการเข้าสู่ระบบและกฎ Firestore)`;
   }
   if (
     lower.includes('offline') ||
