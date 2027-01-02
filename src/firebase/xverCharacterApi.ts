@@ -536,11 +536,14 @@ export function toPlayableCharacterClass(rawClass: unknown): CharacterClass {
   if (normalized === 'elf' || normalized === 'mage' || normalized === 'assassin' || normalized === 'knight') {
     return normalized;
   }
-  return 'knight';
-}
-
-function sanitizeNormalizedClass(rawClass: unknown): VpsCharacterClassId {
-  return normalizeCharacterClassId(rawClass) ?? 'knight';
+  if (normalized === 'demon_tamer') {
+    return 'assassin';
+  }
+  throw new XverCharacterApiError(
+    `ไม่พบอาชีพตัวละครที่ถูกต้อง (${String(rawClass ?? '') || 'empty'})`,
+    400,
+    'invalid_class_id',
+  );
 }
 
 function normalizeCharacterEntry(
@@ -555,15 +558,18 @@ function normalizeCharacterEntry(
   if (!slotNum) return null;
 
   const slotKey = SLOT_INDEX_TO_KEY[slotNum - 1];
-  const resolvedClass =
-    resolveFirstCharacterClassId(
-      rawEntry.classId,
-      rawEntry.class_id,
-      rawEntry.characterClass,
-      payload.classId,
-      payload.class_id,
-      payload.characterClass,
-    ) ?? 'knight';
+  const resolvedClass = resolveFirstCharacterClassId(
+    rawEntry.classId,
+    rawEntry.class_id,
+    rawEntry.characterClass,
+    payload.classId,
+    payload.class_id,
+    payload.characterClass,
+  );
+  if (!resolvedClass) {
+    console.warn(`[XVerAPI] Skipping slot ${slotKey} entry: missing/invalid classId from server payload`);
+    return null;
+  }
   const classId: VpsCharacterClassId = resolvedClass;
   const playableClass: CharacterClass = toPlayableCharacterClass(classId);
   const rawName =
@@ -1201,43 +1207,22 @@ export function guardCharacterPatch(
   _user?: User | string | null,
   _slotId?: CharacterSlotId | null,
 ): {
-  level: number;
-  classId?: VpsCharacterClassId;
-  class_id?: VpsCharacterClassId;
-  characterClass?: VpsCharacterClassId;
+  uid?: string;
+  slotId?: number;
+  slot_id?: number;
+  saveRevision: number;
+  level?: number;
+  classId: VpsCharacterClassId;
+  class_id: VpsCharacterClassId;
+  characterClass: VpsCharacterClassId;
   payload: Record<string, unknown>;
 } {
   const payload = patch.payload && typeof patch.payload === 'object' && !Array.isArray(patch.payload)
     ? { ...patch.payload }
     : {};
 
-  // Strict Single Source of Truth: never read stale backup from localStorage.
-  if (!Array.isArray(payload.inventory)) {
-    payload.inventory = Array.isArray(payload.gearItems) ? payload.gearItems : [];
-  }
-  if (!payload.equipment || typeof payload.equipment !== 'object' || Array.isArray(payload.equipment)) {
-    payload.equipment =
-      payload.equippedGear && typeof payload.equippedGear === 'object' && !Array.isArray(payload.equippedGear)
-        ? payload.equippedGear
-        : {};
-  }
-  if (!payload.equippedItems || typeof payload.equippedItems !== 'object' || Array.isArray(payload.equippedItems)) {
-    payload.equippedItems =
-      payload.equippedGearIds && typeof payload.equippedGearIds === 'object' && !Array.isArray(payload.equippedGearIds)
-        ? payload.equippedGearIds
-        : {};
-  }
-  if (!payload.consumables || typeof payload.consumables !== 'object' || Array.isArray(payload.consumables)) {
-    payload.consumables = {};
-  }
-  if (typeof payload.gold !== 'number' || !Number.isFinite(payload.gold)) {
-    payload.gold = 0;
-  }
-  if (typeof payload.saveRevision !== 'number' || !Number.isFinite(payload.saveRevision) || payload.saveRevision < 1) {
-    payload.saveRevision = 1;
-  }
-
-  const resolvedLevel = Math.max(1, Math.round(Number(patch.level ?? payload.level ?? 1) || 1));
+  // Strict Thin Client: require explicit slot classId and NEVER fall back to 'knight'
+  // or inject empty inventory/equipment/gold defaults that could wipe partial updates.
   const resolvedClass = resolveFirstCharacterClassId(
     patch.classId,
     patch.class_id,
@@ -1246,21 +1231,35 @@ export function guardCharacterPatch(
     payload.class_id,
     payload.characterClass,
   );
+  if (!resolvedClass) {
+    throw new XverCharacterApiError(
+      'ไม่พบอาชีพของสล็อตนี้ ยกเลิกการบันทึกเพื่อป้องกันข้อมูลทับสล็อต',
+      400,
+      'missing_slot_class_id',
+    );
+  }
 
-  payload.level = resolvedLevel;
-  if (resolvedClass) {
-    payload.classId = resolvedClass;
-    payload.class_id = resolvedClass;
-    payload.characterClass = resolvedClass;
-  } else {
-    if (typeof payload.classId === 'string' && !payload.classId.trim()) delete payload.classId;
-    if (typeof payload.class_id === 'string' && !payload.class_id.trim()) delete payload.class_id;
-    if (typeof payload.characterClass === 'string' && !payload.characterClass.trim()) {
-      delete payload.characterClass;
+  payload.classId = resolvedClass;
+  payload.class_id = resolvedClass;
+  payload.characterClass = resolvedClass;
+
+  const rawLevelCandidate = patch.level ?? payload.level;
+  const resolvedLevel =
+    typeof rawLevelCandidate === 'number' && Number.isFinite(rawLevelCandidate) && rawLevelCandidate >= 1
+      ? Math.max(1, Math.round(rawLevelCandidate))
+      : undefined;
+  if (resolvedLevel !== undefined) {
+    payload.level = resolvedLevel;
+  }
+
+  if (payload.gold !== undefined) {
+    const parsedGold = Number(payload.gold);
+    if (Number.isFinite(parsedGold)) {
+      payload.gold = Math.max(0, Math.round(parsedGold));
+    } else {
+      delete payload.gold;
     }
   }
-  payload.gold = Math.max(0, Math.round(payload.gold as number));
-  payload.saveRevision = Math.max(1, Math.round(payload.saveRevision as number));
 
   const resolvedUid =
     typeof _user === 'string'
@@ -1279,41 +1278,43 @@ export function guardCharacterPatch(
   if (resolvedUid && !payload.userId) {
     payload.userId = resolvedUid;
   }
+
+  const explicitRev =
+    typeof payload.saveRevision === 'number' && Number.isFinite(payload.saveRevision) && payload.saveRevision >= 1
+      ? Math.round(payload.saveRevision)
+      : 1;
   const trackedRev =
     resolvedUid && resolvedNumericSlot !== null
       ? getTrackedSaveRevision(resolvedUid, resolvedNumericSlot)
       : 0;
-  payload.saveRevision = Math.max(1, Math.round(payload.saveRevision as number), trackedRev);
+  const resolvedSaveRevision = Math.max(1, explicitRev, trackedRev);
+  payload.saveRevision = resolvedSaveRevision;
 
   const guarded: {
     uid?: string;
     slotId?: number;
     slot_id?: number;
     saveRevision: number;
-    level: number;
-    classId?: VpsCharacterClassId;
-    class_id?: VpsCharacterClassId;
-    characterClass?: VpsCharacterClassId;
+    level?: number;
+    classId: VpsCharacterClassId;
+    class_id: VpsCharacterClassId;
+    characterClass: VpsCharacterClassId;
     payload: Record<string, unknown>;
   } = {
     ...(resolvedUid ? { uid: resolvedUid } : {}),
     ...(resolvedNumericSlot !== null ? { slotId: resolvedNumericSlot, slot_id: resolvedNumericSlot } : {}),
-    saveRevision: payload.saveRevision as number,
-    level: resolvedLevel,
-    ...(resolvedClass
-      ? {
-          classId: resolvedClass,
-          class_id: resolvedClass,
-          characterClass: resolvedClass,
-        }
-      : {}),
+    saveRevision: resolvedSaveRevision,
+    ...(resolvedLevel !== undefined ? { level: resolvedLevel } : {}),
+    classId: resolvedClass,
+    class_id: resolvedClass,
+    characterClass: resolvedClass,
     payload,
   };
 
   const payloadKeys = Object.keys(payload);
   const rootKeys = Object.keys(guarded);
   console.log(
-    `[mp-patch] guardCharacterPatch slot=${resolvedNumericSlot ?? '(none)'} class=${resolvedClass ?? '(omitted)'} -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`,
+    `[mp-patch] guardCharacterPatch slot=${resolvedNumericSlot ?? '(none)'} class=${resolvedClass} -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`,
   );
 
   if (payloadKeys.length === 0) {

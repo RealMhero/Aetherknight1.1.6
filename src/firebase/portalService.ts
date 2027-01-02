@@ -529,14 +529,17 @@ export async function fetchRegisteredAccountsCount(): Promise<number | null> {
 
 function mapLeaderboardDocs(docs: Array<{ id: string; data: () => Record<string, unknown> }>): LeaderboardRecord[] {
   return docs
-    .map((docSnap) => {
+    .map((docSnap): LeaderboardRecord | null => {
       const d = docSnap.data() as Partial<LeaderboardRecord>;
+      const displayName = typeof d.displayName === 'string' ? d.displayName.trim() : '';
+      const characterClass = normalizeCharacterClass(d.characterClass);
+      if (!displayName || !characterClass) return null;
       return {
         entryId: d.entryId || docSnap.id,
         ownerUid: d.ownerUid || '',
         slotId: (d.slotId || 'slot_1') as CharacterSlotId,
-        displayName: d.displayName || 'Knight',
-        characterClass: (d.characterClass || 'knight') as CharacterClass,
+        displayName,
+        characterClass,
         level: typeof d.level === 'number' ? d.level : 1,
         combatPower: typeof d.combatPower === 'number' ? d.combatPower : 0,
         bossesSlain: typeof d.bossesSlain === 'number' ? d.bossesSlain : 0,
@@ -546,15 +549,15 @@ function mapLeaderboardDocs(docs: Array<{ id: string; data: () => Record<string,
         isSeeded: Boolean(d.isSeeded),
       };
     })
-    .filter((row) => !isExcludedGmLeaderboardRow(row))
+    .filter((row): row is LeaderboardRecord => row !== null && !isExcludedGmLeaderboardRow(row))
     .sort((a, b) => b.level - a.level || b.combatPower - a.combatPower);
 }
 
 const VALID_SLOT_IDS: ReadonlySet<string> = new Set(['slot_1', 'slot_2', 'slot_3', 'slot_4']);
 const VALID_CHARACTER_CLASSES: ReadonlySet<string> = new Set(['knight', 'elf', 'mage', 'assassin']);
 
-function normalizeCharacterClass(val: unknown): CharacterClass {
-  return typeof val === 'string' && VALID_CHARACTER_CLASSES.has(val) ? (val as CharacterClass) : 'knight';
+function normalizeCharacterClass(val: unknown): CharacterClass | null {
+  return typeof val === 'string' && VALID_CHARACTER_CLASSES.has(val) ? (val as CharacterClass) : null;
 }
 
 function clampSafeInt(val: unknown, fallback: number, min: number, max: number): number {
@@ -642,18 +645,15 @@ function sanitizePublicGuildMembers(rawMembers: unknown): GuildRankingMember[] {
   };
   return rawMembers
     .slice(0, 50)
-    .map((m) => {
+    .map((m): GuildRankingMember | null => {
       const rec = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
       const role: GuildRankingMember['role'] =
         rec.role === 'leader' || rec.role === 'vice_leader' ? rec.role : 'member';
-      const characterClass: CharacterClass =
-        rec.characterClass === 'elf' ||
-        rec.characterClass === 'mage' ||
-        rec.characterClass === 'assassin'
-          ? rec.characterClass
-          : 'knight';
+      const characterClass = normalizeCharacterClass(rec.characterClass);
+      const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 48) : '';
+      if (!name || !characterClass) return null;
       return {
-        name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim().slice(0, 48) : 'Knight',
+        name,
         level:
           typeof rec.level === 'number' && Number.isFinite(rec.level)
             ? Math.max(1, Math.min(100, Math.round(rec.level)))
@@ -666,6 +666,7 @@ function sanitizePublicGuildMembers(rawMembers: unknown): GuildRankingMember[] {
             : 0,
       };
     })
+    .filter((m): m is GuildRankingMember => m !== null)
     .sort((a, b) => roleOrder[a.role] - roleOrder[b.role] || b.level - a.level);
 }
 
@@ -1294,6 +1295,7 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
     if (raw.isGm === true || containsForbiddenGmName(displayName)) return;
 
     const characterClass = normalizeCharacterClass(raw.characterClass);
+    if (!characterClass) return;
     const level = clampSafeInt(raw.level, 1, 1, 100);
     const bossesSlain = clampSafeInt(raw.bossesSlain, 0, 0, 1_000_000);
     const monstersSlain = clampSafeInt(raw.monstersSlain, 0, 0, 100_000_000);
@@ -1671,7 +1673,7 @@ export async function fetchUserTopUpHistory(user: User): Promise<{
           totalPoints: Number(d.totalPoints || 0),
           priceThb: Number(d.priceThb || 0),
           paymentMethod: (d.paymentMethod || 'promptpay') as PaymentMethodId,
-          characterName: String(d.characterName || 'Knight'),
+          characterName: String(d.characterName || ''),
           status: (d.status === 'pending' ? 'pending' : 'completed') as 'completed' | 'pending',
           createdAtMs: typeof created?.toMillis === 'function' ? created.toMillis() : Date.now(),
         };
@@ -1700,7 +1702,10 @@ export async function createTopUpOrder(
   if (!pkg) {
     throw new Error('ไม่พบแพ็กเกจเติมเงินที่เลือก');
   }
-  const cleanCharName = (params.characterName.trim() || user.displayName || 'Knight').slice(0, 48);
+  const cleanCharName = params.characterName.trim().slice(0, 48);
+  if (!cleanCharName) {
+    throw new Error('กรุณาเลือกตัวละครก่อนเติมเงิน');
+  }
   const topupId = `topup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const orderPath = `users/${user.uid}/topups/${topupId}`;
 

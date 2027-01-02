@@ -417,6 +417,7 @@ export type ClientToServerMessage =
     }
   | { type: 'loot:pickup'; mapId: string; dropId: string; uid: string }
   | { type: 'upgrade_announce'; itemName?: string; isWeapon?: boolean; level: number }
+  | { type: 'auth'; token?: string; uid?: string; roomId?: string; characterName?: string }
   | { type: 'ping'; t: number };
 
 export type ServerToClientMessage =
@@ -610,5 +611,28 @@ export type ServerToClientMessage =
       goldSplit?: boolean;
     }
   | { type: 'social_notice'; ok: boolean; text: string }
+  | { type: 'auth_ok'; uid?: string; onlineTotal?: number }
+  | {
+      type: 'friend:request';
+      requestId?: string;
+      id?: string;
+      fromUid?: string;
+      fromId?: string;
+      fromName?: string;
+      fromLevel?: number;
+      characterClass?: CharacterClass;
+      createdAt?: number;
+    }
+  | {
+      type: 'friend:accepted';
+      friendUid?: string;
+      friendId?: string;
+      name?: string;
+      level?: number;
+      characterClass?: CharacterClass;
+      message?: string;
+    }
+  | { type: 'friend:removed'; friendUid?: string; friendId?: string; message?: string }
+  | { type: 'friend:list'; friends?: Array<Record<string, unknown>> }
   | { type: 'force_save'; reason?: string }
   | { type: 'pong'; t: number; serverTime: number };

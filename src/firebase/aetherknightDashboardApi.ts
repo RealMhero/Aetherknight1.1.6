@@ -240,9 +240,9 @@ function parseTimestampMs(value: unknown): number | null {
 }
 
 function resolveCoreClass(rawClass: unknown): {
-  characterClass: CharacterClass;
+  characterClass: CharacterClass | null;
   classGroup: CoreClassKey | null;
-  className: string;
+  className: string | null;
 } {
   const rawStr = toNonEmptyString(rawClass);
   const value = (rawStr ?? '').toLowerCase();
@@ -288,7 +288,7 @@ function resolveCoreClass(rawClass: unknown): {
   if (value === 'summoner' || value === 'ซัมมอนเนอร์' || value === 'ผู้อัญเชิญ') {
     return { characterClass: 'mage', classGroup: null, className: 'Summoner' };
   }
-  return { characterClass: 'knight', classGroup: 'Knight', className: 'Knight' };
+  return { characterClass: null, classGroup: null, className: rawStr || null };
 }
 
 function pickArray(record: Record<string, unknown>, keys: readonly string[]): unknown[] | null {

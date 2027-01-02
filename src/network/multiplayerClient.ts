@@ -105,7 +105,10 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
     !readNonEmptyString(raw.displayName) &&
     !readNonEmptyString(raw.username) &&
     !readNonEmptyString(raw.characterClass) &&
+    !readNonEmptyString(raw.classId) &&
+    !readNonEmptyString(raw.class_id) &&
     !readNonEmptyString(raw.accountUid) &&
+    !readNonEmptyString(raw.uid) &&
     parseOptionalFiniteNumber(raw.level) === null
   ) {
     return null;
@@ -134,9 +137,14 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
     typeof raw.class_id === 'string' ? raw.class_id : undefined,
     typeof raw.characterClass === 'string' ? raw.characterClass : undefined,
   );
-  const characterClass: CharacterClass = rawClassId
-    ? toPlayableCharacterClass(rawClassId)
-    : 'knight';
+  let characterClass: CharacterClass | undefined;
+  if (rawClassId) {
+    try {
+      characterClass = toPlayableCharacterClass(rawClassId);
+    } catch {
+      characterClass = undefined;
+    }
+  }
   const rawWeapon = readNonEmptyString(src.weaponMode);
   const weaponMode: NetworkPlayerState['weaponMode'] = VALID_WEAPON_MODES.has(
     rawWeapon as NetworkPlayerState['weaponMode'],
@@ -174,7 +182,7 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
     readNonEmptyString(src.name) ||
     readNonEmptyString(src.displayName) ||
     readNonEmptyString(src.username) ||
-    'Knight';
+    '';
   const rawRole = readNonEmptyString(src.guildRole);
   const guildRole = VALID_GUILD_ROLES.has(rawRole as GuildRole) ? (rawRole as GuildRole) : undefined;
   const plus15 = isRecord(src.armorPlus15Pieces)
@@ -205,7 +213,7 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
     vz: toSafeFiniteNumber(src.vz, 0),
     hp,
     maxHp,
-    characterClass,
+    ...(characterClass ? { characterClass } : {}),
     weaponMode,
     armorEquipped: typeof src.armorEquipped === 'boolean' ? src.armorEquipped : true,
     equippedSet,
@@ -521,7 +529,7 @@ function normalizeChatMessage(raw: unknown): ChatMessage | null {
     id: msgId,
     channel,
     senderId,
-    senderName: readNonEmptyString(src.senderName) || readNonEmptyString(src.name) || 'Knight',
+    senderName: readNonEmptyString(src.senderName) || readNonEmptyString(src.name),
     senderLevel: Math.max(1, Math.round(toSafeFiniteNumber(src.senderLevel ?? src.level, 1))),
     ...(src.isGm ? { isGm: true } : {}),
     ...(readNonEmptyString(src.mapId) ? { mapId: readNonEmptyString(src.mapId) } : {}),
@@ -532,7 +540,13 @@ function normalizeChatMessage(raw: unknown): ChatMessage | null {
 
 const connectedClients = new Set<MultiplayerClient>();
 const globalConnListeners = new Set<(connected: boolean) => void>();
+const globalServerMessageListeners = new Set<ServerMessageListener>();
 let lastDisconnectedAt: number | null = null;
+let authTokenProvider: (() => Promise<string | null> | string | null) | null = null;
+let lobbyAuthToken: string | null = null;
+let lobbyAuthUid: string | null = null;
+let lobbySocketClient: MultiplayerClient | null = null;
+const recentGlobalEventKeys = new Map<string, number>();
 
 function notifyGlobalConnectionState(): void {
   const online = isConnected();
@@ -572,6 +586,96 @@ export function subscribeForceSave(listener: (reason?: string) => void): () => v
   return () => {
     globalForceSaveListeners.delete(listener);
   };
+}
+
+export function subscribeGlobalServerMessages(listener: ServerMessageListener): () => void {
+  globalServerMessageListeners.add(listener);
+  return () => {
+    globalServerMessageListeners.delete(listener);
+  };
+}
+
+function getGlobalEventDedupeKey(msg: ServerToClientMessage): string | null {
+  switch (msg.type) {
+    case 'friend:request':
+      return `friend:request:${msg.requestId || msg.id || msg.fromUid || msg.fromId || ''}`;
+    case 'friend:accepted':
+      return `friend:accepted:${msg.friendUid || msg.friendId || msg.name || ''}`;
+    case 'friend:removed':
+      return `friend:removed:${msg.friendUid || msg.friendId || ''}`;
+    case 'social:request':
+      return `social:request:${msg.invite.kind}:${msg.invite.requestId || msg.invite.id}`;
+    case 'party_invite_received':
+      return `party_invite:${msg.invite.requestId || msg.invite.id}`;
+    case 'trade_request_received':
+      return `trade_invite:${msg.invite.requestId || msg.invite.id}`;
+    case 'pvp_challenge_received':
+      return `pvp_invite:${msg.invite.requestId || msg.invite.id}`;
+    case 'pvp_end':
+      return `pvp_end:${msg.matchId}`;
+    case 'trade_complete':
+      return `trade_complete:${msg.result.tradeId}`;
+    case 'social_notice':
+      return `social_notice:${msg.text}`;
+    default:
+      return null;
+  }
+}
+
+function emitGlobalServerMessage(msg: ServerToClientMessage): void {
+  if (globalServerMessageListeners.size === 0) return;
+  const dedupeKey = getGlobalEventDedupeKey(msg);
+  if (dedupeKey) {
+    const now = Date.now();
+    for (const [k, ts] of recentGlobalEventKeys.entries()) {
+      if (now - ts > 1500) recentGlobalEventKeys.delete(k);
+    }
+    const prevTs = recentGlobalEventKeys.get(dedupeKey);
+    if (prevTs !== undefined && now - prevTs < 1200) {
+      return;
+    }
+    recentGlobalEventKeys.set(dedupeKey, now);
+  }
+  for (const listener of globalServerMessageListeners) {
+    try {
+      listener(msg);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export function setMultiplayerAuthTokenProvider(
+  provider: (() => Promise<string | null> | string | null) | null,
+): void {
+  authTokenProvider = provider;
+}
+
+export function ensureLobbySocketAuthenticated(token: string, uid: string): void {
+  const cleanToken = token.trim();
+  const cleanUid = uid.trim();
+  if (!cleanToken || !cleanUid) return;
+  lobbyAuthToken = cleanToken;
+  lobbyAuthUid = cleanUid;
+
+  if (!lobbySocketClient) {
+    lobbySocketClient = new MultiplayerClient();
+  }
+  lobbySocketClient.connectLobby(cleanUid, cleanToken);
+
+  for (const client of connectedClients) {
+    client.sendAuthPacket(cleanToken, cleanUid);
+  }
+}
+
+export function disconnectLobbySocket(): void {
+  lobbyAuthToken = null;
+  lobbyAuthUid = null;
+  recentGlobalEventKeys.clear();
+  if (lobbySocketClient) {
+    lobbySocketClient.dispose();
+    lobbySocketClient = null;
+  }
 }
 
 export class MultiplayerClient {
@@ -676,6 +780,10 @@ export class MultiplayerClient {
       ? readNonEmptyString(srcInner.animState) || readNonEmptyString(srcInner.actionName)
       : '';
 
+    if (!prev && (!incoming.name || !incoming.characterClass)) {
+      return null;
+    }
+
     const merged: NetworkPlayerState = prev
       ? {
           ...prev,
@@ -684,20 +792,17 @@ export class MultiplayerClient {
           ...(incoming.accountUid || prev.accountUid
             ? { accountUid: incoming.accountUid || prev.accountUid }
             : {}),
-          name:
-            incoming.name && incoming.name !== 'Knight'
-              ? incoming.name
-              : prev.name,
+          name: incoming.name || prev.name,
           level: isRoomSyncPartial
             ? Math.max(prev.level, incoming.level)
             : incoming.level >= 1
               ? incoming.level
               : prev.level,
           isGm: hasExplicitGm ? Boolean(incoming.isGm) : prev.isGm || Boolean(incoming.isGm),
-          characterClass: hasExplicitClass ? incoming.characterClass : prev.characterClass,
+          characterClass: hasExplicitClass && incoming.characterClass ? incoming.characterClass : prev.characterClass,
           weaponMode: hasExplicitWeapon
             ? incoming.weaponMode
-            : hasExplicitClass && incoming.characterClass !== prev.characterClass
+            : hasExplicitClass && incoming.characterClass && incoming.characterClass !== prev.characterClass
               ? incoming.weaponMode
               : prev.weaponMode,
           equippedGear: hasExplicitGear ? incoming.equippedGear : prev.equippedGear,
@@ -745,11 +850,44 @@ export class MultiplayerClient {
     return merged;
   }
 
+  public connectLobby(uid: string, token: string): void {
+    this.disposed = false;
+    this.selfId = uid;
+    lobbyAuthToken = token;
+    lobbyAuthUid = uid;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.sendAuthPacket(token, uid);
+      return;
+    }
+    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      return;
+    }
+    this.openSocket();
+  }
+
+  public sendAuthPacket(token?: string | null, uid?: string | null): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const resolvedToken = (token ?? lobbyAuthToken ?? '').trim();
+    const resolvedUid =
+      (uid ?? this.lastJoinPayload?.accountUid ?? lobbyAuthUid ?? this.selfId ?? '').trim();
+    const roomId = this.lastJoinPayload?.mapId;
+    const characterName = this.lastJoinPayload?.name;
+    if (!resolvedToken && !resolvedUid) return;
+    this.send({
+      type: 'auth',
+      ...(resolvedToken ? { token: resolvedToken } : {}),
+      ...(resolvedUid ? { uid: resolvedUid } : {}),
+      ...(roomId ? { roomId } : {}),
+      ...(characterName ? { characterName } : {}),
+    });
+  }
+
   public connect(initialPlayer: NetworkPlayerState): void {
     this.lastJoinPayload = initialPlayer;
     this.lastRoomAnimState = resolveAnimStateFromPlayer(initialPlayer);
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       if (this.ws.readyState === WebSocket.OPEN) {
+        this.sendAuthPacket(lobbyAuthToken, initialPlayer.accountUid ?? this.selfId);
         this.send({ type: 'join_world', player: initialPlayer });
         this.sendRoomJoin(initialPlayer, this.lastRoomAnimState);
       }
@@ -786,14 +924,22 @@ export class MultiplayerClient {
       connectedClients.add(this);
       notifyGlobalConnectionState();
       this.startHeartbeat();
+      if (lobbyAuthToken) {
+        this.sendAuthPacket(lobbyAuthToken, this.lastJoinPayload?.accountUid ?? lobbyAuthUid ?? this.selfId);
+      } else if (authTokenProvider) {
+        Promise.resolve(authTokenProvider())
+          .then((freshToken) => {
+            if (freshToken && this.ws === ws && ws.readyState === WebSocket.OPEN) {
+              lobbyAuthToken = freshToken;
+              this.sendAuthPacket(freshToken, this.lastJoinPayload?.accountUid ?? lobbyAuthUid ?? this.selfId);
+            }
+          })
+          .catch(() => {
+            // Ignore transient token lookup errors during reconnect
+          });
+      }
       if (this.lastJoinPayload) {
         this.send({ type: 'join_world', player: this.lastJoinPayload });
-        const uid = this.lastJoinPayload.accountUid ?? this.selfId;
-        const roomId = this.lastJoinPayload.mapId;
-        const characterName = this.lastJoinPayload.name;
-        if (uid && roomId) {
-          this.send({ type: 'auth', uid, roomId, characterName });
-        }
         this.sendRoomJoin(this.lastJoinPayload, this.lastRoomAnimState);
       }
       this.sendPingNow();
@@ -905,7 +1051,20 @@ export class MultiplayerClient {
           mapId: readNonEmptyString(raw.mapId),
           monster,
         };
-      } else if (raw.type === 'room:snapshot') {
+      } else if (raw.type === 'auth_ok') {
+        const authedUid = readNonEmptyString(raw.uid) || readNonEmptyString(raw.id);
+        if (authedUid && !this.selfId) {
+          this.selfId = authedUid;
+          this.emitConnectionState();
+        }
+        normalized = {
+          type: 'auth_ok',
+          ...(authedUid ? { uid: authedUid } : {}),
+          ...(parseOptionalFiniteNumber(raw.onlineTotal) !== null
+            ? { onlineTotal: Math.max(0, Math.round(toSafeFiniteNumber(raw.onlineTotal, 0))) }
+            : {}),
+        };
+      } else if (raw.type === 'room:snapshot' || raw.type === 'remote:snapshot') {
         const nextSelfId = readNonEmptyString(raw.selfId) || readNonEmptyString(raw.id) || this.selfId || '';
         if (nextSelfId) {
           this.selfId = nextSelfId;
@@ -946,7 +1105,12 @@ export class MultiplayerClient {
           monsters: normalizeMonstersArray(raw.monsters),
           drops,
         };
-      } else if (raw.type === 'player:join' || raw.type === 'player:move') {
+      } else if (
+        raw.type === 'player:join' ||
+        raw.type === 'player:move' ||
+        raw.type === 'remote:player_join' ||
+        raw.type === 'remote:player_update'
+      ) {
         const roomMapId = readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId);
         const playerSrc = isRecord(raw.player) ? raw.player : raw;
         const incoming = normalizeRemotePlayer(playerSrc);
@@ -961,12 +1125,16 @@ export class MultiplayerClient {
           Date.now(),
         );
         if (!merged) return;
+        const mappedType =
+          raw.type === 'remote:player_join' || raw.type === 'player:join'
+            ? 'player:join'
+            : 'player:move';
         normalized = {
-          type: raw.type,
+          type: mappedType,
           mapId: merged.mapId || roomMapId,
           player: merged,
         };
-      } else if (raw.type === 'player:leave') {
+      } else if (raw.type === 'player:leave' || raw.type === 'remote:player_leave') {
         const playerId =
           readNonEmptyString(raw.playerId) ||
           readNonEmptyString(raw.id) ||
@@ -1130,7 +1298,7 @@ export class MultiplayerClient {
             ? this.lastJoinPayload
             : this.knownPlayers.get(message.senderId) ?? null;
         if (senderState) {
-          if (message.senderName === 'Knight' && senderState.name && senderState.name !== 'Knight') {
+          if (!message.senderName && senderState.name) {
             message.senderName = senderState.name;
           }
           if (message.senderLevel <= 1 && Number.isFinite(senderState.level) && senderState.level > 1) {
@@ -1143,7 +1311,111 @@ export class MultiplayerClient {
             message.isGm = true;
           }
         }
+        if (!message.senderName) {
+          message.senderName = message.senderId;
+        }
         normalized = { type: 'chat_message', message };
+      } else if (raw.type === 'party:invite') {
+        const src = isRecord(raw.invite) ? raw.invite : raw;
+        const fromId = readNonEmptyString(src.fromId) || readNonEmptyString(src.fromUid);
+        const id = readNonEmptyString(src.requestId) || readNonEmptyString(src.id) || `party_${Date.now()}`;
+        if (!fromId) return;
+        normalized = {
+          type: 'party_invite_received',
+          invite: {
+            id,
+            requestId: id,
+            kind: 'party',
+            fromId,
+            ...(readNonEmptyString(src.fromUid) ? { fromUid: readNonEmptyString(src.fromUid) } : {}),
+            ...(readNonEmptyString(src.targetUid) ? { targetUid: readNonEmptyString(src.targetUid) } : {}),
+            fromName: readNonEmptyString(src.fromName) || fromId,
+            fromLevel: Math.max(1, Math.round(toSafeFiniteNumber(src.fromLevel, 1))),
+            createdAt: toSafeFiniteNumber(src.createdAt, Date.now()),
+            ...(parseOptionalFiniteNumber(src.expiresAt) !== null
+              ? { expiresAt: toSafeFiniteNumber(src.expiresAt, Date.now() + 30_000) }
+              : {}),
+          },
+        };
+      } else if (raw.type === 'party:update') {
+        normalized = {
+          type: 'party_sync',
+          party: isRecord(raw.party) ? (raw.party as unknown as Extract<ServerToClientMessage, { type: 'party_sync' }>['party']) : null,
+        };
+      } else if (raw.type === 'trade:request') {
+        const src = isRecord(raw.invite) ? raw.invite : raw;
+        const fromId = readNonEmptyString(src.fromId) || readNonEmptyString(src.fromUid);
+        const id = readNonEmptyString(src.requestId) || readNonEmptyString(src.id) || `trade_${Date.now()}`;
+        if (!fromId) return;
+        normalized = {
+          type: 'trade_request_received',
+          invite: {
+            id,
+            requestId: id,
+            kind: 'trade',
+            fromId,
+            ...(readNonEmptyString(src.fromUid) ? { fromUid: readNonEmptyString(src.fromUid) } : {}),
+            ...(readNonEmptyString(src.targetUid) ? { targetUid: readNonEmptyString(src.targetUid) } : {}),
+            fromName: readNonEmptyString(src.fromName) || fromId,
+            fromLevel: Math.max(1, Math.round(toSafeFiniteNumber(src.fromLevel, 1))),
+            createdAt: toSafeFiniteNumber(src.createdAt, Date.now()),
+            ...(parseOptionalFiniteNumber(src.expiresAt) !== null
+              ? { expiresAt: toSafeFiniteNumber(src.expiresAt, Date.now() + 30_000) }
+              : {}),
+          },
+        };
+      } else if (raw.type === 'trade:update' && isRecord(raw.trade)) {
+        normalized = {
+          type: 'trade_state',
+          trade: raw.trade as unknown as Extract<ServerToClientMessage, { type: 'trade_state' }>['trade'],
+        };
+      } else if (raw.type === 'trade:complete' && isRecord(raw.result ?? raw)) {
+        const resObj = isRecord(raw.result) ? raw.result : raw;
+        normalized = {
+          type: 'trade_complete',
+          result: resObj as unknown as Extract<ServerToClientMessage, { type: 'trade_complete' }>['result'],
+        };
+      } else if (raw.type === 'pvp:intent' || raw.type === 'pvp:challenge') {
+        const src = isRecord(raw.invite) ? raw.invite : raw;
+        const fromId = readNonEmptyString(src.fromId) || readNonEmptyString(src.fromUid);
+        const id = readNonEmptyString(src.requestId) || readNonEmptyString(src.id) || `pvp_${Date.now()}`;
+        if (!fromId) return;
+        normalized = {
+          type: 'pvp_challenge_received',
+          invite: {
+            id,
+            requestId: id,
+            kind: 'pvp',
+            fromId,
+            ...(readNonEmptyString(src.fromUid) ? { fromUid: readNonEmptyString(src.fromUid) } : {}),
+            ...(readNonEmptyString(src.targetUid) ? { targetUid: readNonEmptyString(src.targetUid) } : {}),
+            fromName: readNonEmptyString(src.fromName) || fromId,
+            fromLevel: Math.max(1, Math.round(toSafeFiniteNumber(src.fromLevel, 1))),
+            createdAt: toSafeFiniteNumber(src.createdAt, Date.now()),
+            ...(parseOptionalFiniteNumber(src.expiresAt) !== null
+              ? { expiresAt: toSafeFiniteNumber(src.expiresAt, Date.now() + 30_000) }
+              : {}),
+          },
+        };
+      } else if (raw.type === 'pvp:update' && isRecord(raw.pvp)) {
+        normalized = {
+          type: 'pvp_sync',
+          pvp: raw.pvp as unknown as Extract<ServerToClientMessage, { type: 'pvp_sync' }>['pvp'],
+          ...(parseOptionalFiniteNumber(raw.damageTaken) !== null
+            ? { damageTaken: toSafeFiniteNumber(raw.damageTaken, 0) }
+            : {}),
+          ...(typeof raw.isCrit === 'boolean' ? { isCrit: raw.isCrit } : {}),
+          ...(readNonEmptyString(raw.attackerId) ? { attackerId: readNonEmptyString(raw.attackerId) } : {}),
+        };
+      } else if (raw.type === 'pvp:end') {
+        normalized = {
+          type: 'pvp_end',
+          matchId: readNonEmptyString(raw.matchId),
+          winnerId: readNonEmptyString(raw.winnerId) || null,
+          winnerName: readNonEmptyString(raw.winnerName) || null,
+          reason: (readNonEmptyString(raw.reason) || 'ko') as Extract<ServerToClientMessage, { type: 'pvp_end' }>['reason'],
+          summaryText: readNonEmptyString(raw.summaryText),
+        };
       } else if (raw.type === 'force_save') {
         const reason = readNonEmptyString(raw.reason) || undefined;
         normalized = { type: 'force_save', ...(reason ? { reason } : {}) };
@@ -1158,6 +1430,7 @@ export class MultiplayerClient {
         normalized = raw as unknown as ServerToClientMessage;
       }
 
+      emitGlobalServerMessage(normalized);
       for (const listener of this.listeners) {
         listener(normalized);
       }
@@ -1279,7 +1552,7 @@ export class MultiplayerClient {
     };
   }
 
-  public send(msg: ClientToServerMessage | { type: 'auth'; uid: string; roomId: string; characterName?: string }): void {
+  public send(msg: ClientToServerMessage): void {
     if (msg.type === 'join_world' || msg.type === 'player_state') {
       this.lastJoinPayload = msg.player;
     }
@@ -1335,14 +1608,14 @@ export class MultiplayerClient {
     this.lastJoinPayload = player;
     const resolvedAnim = animState || resolveAnimStateFromPlayer(player);
     this.lastRoomAnimState = resolvedAnim;
-    const uid = player.accountUid || player.id || this.selfId || 'local';
-    if (!player.mapId) return;
+    const uid = player.accountUid || player.id || this.selfId || '';
+    if (!player.mapId || !uid || !player.name?.trim() || !player.characterClass) return;
     this.send({
       type: 'room:join',
       mapId: player.mapId,
       uid,
       name: player.name,
-      classId: player.characterClass || 'knight',
+      classId: player.characterClass,
       x: player.x,
       y: player.y,
       z: player.z,
@@ -1364,16 +1637,17 @@ export class MultiplayerClient {
     if (!animChanged && now - this.lastPlayerMoveSentAt < minIntervalMs) {
       return false;
     }
+    const uid = player.accountUid || player.id || this.selfId || '';
+    if (!uid || !player.mapId || !player.characterClass) return false;
     this.lastPlayerMoveSentAt = now;
     this.lastRoomAnimState = resolvedAnim;
     this.lastJoinPayload = player;
-    const uid = player.accountUid || player.id || this.selfId || 'local';
     this.send({
       type: 'player:move',
       mapId: player.mapId,
       uid,
       name: player.name,
-      classId: player.characterClass || 'knight',
+      classId: player.characterClass,
       x: player.x,
       y: player.y,
       z: player.z,

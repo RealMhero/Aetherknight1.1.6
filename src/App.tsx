@@ -90,10 +90,22 @@ import {
   SERVER_STATUS_POLL_MS,
 } from './firebase/aetherknightDashboardApi';
 import {
+  disconnectLobbySocket,
+  ensureLobbySocketAuthenticated,
+  setMultiplayerAuthTokenProvider,
   subscribeConnectionState,
   subscribeForceSave,
+  subscribeGlobalServerMessages,
   WS_DISCONNECT_OFFLINE_MS,
 } from './network/multiplayerClient';
+import {
+  fetchXverFriends,
+  sendXverFriendRequest,
+  sendXverPartyInvite,
+  sendXverPvpIntent,
+  sendXverTradeRequest,
+  type XverFriendRecord,
+} from './network/xverSocialApi';
 import { GAME_SERVER_URL } from './config/gameServerConfig';
 import {
   getTrackedSaveRevision,
@@ -117,9 +129,7 @@ import {
   deleteCharacterSlot,
   deleteGuildInFirebase,
   flushCharacterSlotKeepalive,
-  flushPendingSyncQueue,
   formatXverCharacterError,
-  getPendingSyncStatusForUser,
   hasReservedGuildCreate,
   isGmAccountEmail,
   joinGuildViaVps,
@@ -133,18 +143,15 @@ import {
   preloadUiAndMediaAssets,
   publishAllWorldMapsToFirebase,
   purgeLegacyPlayerStorageCaches,
-  releaseGuildNameInFirebase,
   reserveGuildNameInFirebase,
   resetAccountCachesOnUidChange,
   saveAccountCash,
   saveCharacterSlotSmart,
   saveGuildToFirebase,
-  saveTradeReceipt,
   setActiveCharacterSlot,
   subscribeToRtdbConnection,
   subscribeToWorldMap,
   wipeAccountCharactersForFreshStart,
-  writeLocalCharacterSlot,
 } from './firebase/mapService';
 import {
   ALL_PRELOAD_MODEL_URLS,
@@ -251,7 +258,13 @@ import {
   type SkillHotbarsConfig,
 } from './game/settings';
 import { AlertTriangle, CheckCircle2, Loader2, LogOut, RotateCw, Smartphone, Users } from 'lucide-react';
-import type { ChatChannel, ChatMessage, GuildState, RemotePlayerSummary } from './shared/multiplayer';
+import type {
+  ChatChannel,
+  ChatMessage,
+  FriendEntry,
+  GuildState,
+  RemotePlayerSummary,
+} from './shared/multiplayer';
 import type { TradeOfferDraft } from './shared/trade';
 import {
   type ArmorSetTier,
@@ -599,6 +612,8 @@ export function App() {
   const [publishResult, setPublishResult] = useState<string | null>(null);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
+  const [xverFriends, setXverFriends] = useState<XverFriendRecord[]>([]);
+  const [xverFriendsLoadedUid, setXverFriendsLoadedUid] = useState<string | null>(null);
   const [screen, setScreen] = useState<'website' | 'launcher' | 'charSelect' | 'playing'>('website');
   const screenRef = useRef<'website' | 'launcher' | 'charSelect' | 'playing'>('website');
   useEffect(() => {
@@ -741,6 +756,53 @@ export function App() {
   useEffect(() => {
     void testConnection();
     void checkFirebaseAuthDomain().then(setAuthDomainStatus);
+  }, []);
+
+  // Subscribe to XVer global WebSocket social events (friend requests/updates)
+  useEffect(() => {
+    const refreshFriends = async () => {
+      const activeUser = auth.currentUser;
+      if (!activeUser) return;
+      const token = await activeUser.getIdToken().catch(() => '');
+      if (!token || auth.currentUser?.uid !== activeUser.uid) return;
+      const res = await fetchXverFriends(token);
+      if (res.ok && auth.currentUser?.uid === activeUser.uid) {
+        setXverFriends(res.friends);
+        setXverFriendsLoadedUid(activeUser.uid);
+      }
+    };
+
+    return subscribeGlobalServerMessages((msg) => {
+      if (msg.type === 'friend:accepted') {
+        const uid = msg.friendUid || msg.friendId || '';
+        const name = msg.name || uid;
+        if (uid && name) {
+          setXverFriends((prev) => {
+            if (prev.some((f) => f.id === uid || f.uid === uid)) return prev;
+            return [
+              ...prev,
+              {
+                id: uid,
+                ...(msg.friendUid ? { uid: msg.friendUid } : {}),
+                name,
+                ...(msg.level ? { level: msg.level } : {}),
+                ...(msg.characterClass ? { characterClass: msg.characterClass } : {}),
+                online: true,
+                addedAt: Date.now(),
+              },
+            ];
+          });
+        }
+        void refreshFriends();
+      } else if (msg.type === 'friend:removed') {
+        const target = msg.friendUid || msg.friendId || '';
+        if (target) {
+          setXverFriends((prev) => prev.filter((f) => f.id !== target && f.uid !== target));
+        }
+      } else if (msg.type === 'friend:request' || msg.type === 'friend:list') {
+        void refreshFriends();
+      }
+    });
   }, []);
 
   // Optional RTDB connection monitor if configured
@@ -1014,6 +1076,10 @@ export function App() {
 
       if (!nextUser) {
         activeUid = null;
+        disconnectLobbySocket();
+        setMultiplayerAuthTokenProvider(null);
+        setXverFriends([]);
+        setXverFriendsLoadedUid(null);
         resetAccountCachesOnUidChange(null);
         autoEnteredCharSelectRef.current = false;
         appliedSessionKeyRef.current = null;
@@ -1104,32 +1170,19 @@ export function App() {
       }
       setSaveStatus('saving');
       setSaveErrorMessage(null);
-
-      const syncBannerFromQueue = (
-        uidForQueue: string,
-        forceQuota = false,
-        forceOffline = false,
-      ) => {
-        const pending = getPendingSyncStatusForUser(uidForQueue);
-        if (forceQuota || pending.reason === 'quota') {
-          setCloudFallbackNotice({
-            reason: 'quota',
-            pendingCount: Math.max(1, pending.count),
-            message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
-          });
-        } else if (pending.count > 0 || forceOffline) {
-          setCloudFallbackNotice({
-            reason: pending.reason ?? 'offline',
-            pendingCount: pending.count,
-            message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
-          });
-        } else {
-          setCloudFallbackNotice(null);
-        }
-      };
+      setMultiplayerAuthTokenProvider(async () =>
+        auth.currentUser ? auth.currentUser.getIdToken() : null,
+      );
 
       const syncFromAuth = async (): Promise<void> => {
         let idToken = await nextUser.getIdToken();
+        ensureLobbySocketAuthenticated(idToken, nextUser.uid);
+        void fetchXverFriends(idToken).then((fRes) => {
+          if (activeUid === nextUser.uid && fRes.ok) {
+            setXverFriends(fRes.friends);
+            setXverFriendsLoadedUid(nextUser.uid);
+          }
+        });
         try {
           await syncCharacterSlots(
             GAME_SERVER_URL,
@@ -1165,13 +1218,20 @@ export function App() {
               setSaveStatus('saved');
               setLastSavedAt(Date.now());
               setSaveErrorMessage(null);
-              syncBannerFromQueue(nextUser.uid, false);
+              setCloudFallbackNotice(null);
             },
             { uid: nextUser.uid },
           );
         } catch (firstErr) {
           if (firstErr instanceof XverCharacterApiError && firstErr.status === 401) {
             idToken = await nextUser.getIdToken(true);
+            ensureLobbySocketAuthenticated(idToken, nextUser.uid);
+            void fetchXverFriends(idToken).then((fRes) => {
+              if (activeUid === nextUser.uid && fRes.ok) {
+                setXverFriends(fRes.friends);
+                setXverFriendsLoadedUid(nextUser.uid);
+              }
+            });
             await syncCharacterSlots(
               GAME_SERVER_URL,
               idToken,
@@ -1206,7 +1266,7 @@ export function App() {
                 setSaveStatus('saved');
                 setLastSavedAt(Date.now());
                 setSaveErrorMessage(null);
-                syncBannerFromQueue(nextUser.uid, false);
+                setCloudFallbackNotice(null);
               },
               { uid: nextUser.uid, force: true },
             );
@@ -1216,12 +1276,6 @@ export function App() {
         }
 
         if (activeUid !== nextUser.uid) return;
-        if (getPendingSyncStatusForUser(nextUser.uid).count > 0) {
-          void flushPendingSyncQueue(nextUser).then((drainRes) => {
-            if (activeUid !== nextUser.uid) return;
-            syncBannerFromQueue(nextUser.uid, drainRes.hitQuota);
-          });
-        }
         void fetchPendingRewards(nextUser.uid)
           .then((rows) => {
             if (activeUid === nextUser.uid) setPendingRewards(rows);
@@ -1348,18 +1402,22 @@ export function App() {
         return false;
       }
 
-      const fallbackName =
+      const canonicalName =
         saved?.characterNameLocked &&
         typeof saved.displayName === 'string' &&
         saved.displayName.length >= 1 &&
         saved.displayName.length <= 48
           ? saved.displayName
           : sanitizeSafeCharacterName(
-              saved?.displayName || activeUser.displayName,
-              'อัศวินแห่งเอเธอร์',
+              saved?.displayName,
+              '',
               48,
               { allowGm: isSuperGmEmail(activeUser.email) },
             );
+      if (!canonicalName) {
+        console.error('[flushPlayerProgress] Blocked save without canonical character name:', activeSlotId);
+        return false;
+      }
       const engineHotbarsUpdatedAt = engine.getHotbarsUpdatedAt();
       prefsRef.current = {
         ...prefsRef.current,
@@ -1378,7 +1436,7 @@ export function App() {
       };
       const rawSnap = engine.getPlayerSaveSnapshot(
         activeUser.uid,
-        fallbackName,
+        canonicalName,
         prefsRef.current,
       );
       if (rawSnap.slotId !== activeSlotId) {
@@ -1428,19 +1486,18 @@ export function App() {
       const digest = computePlayerSaveDigest(snap);
       const storyCompletedCount = engine.getStoryQuestState().completedQuestIds.length;
 
-      // Layer 1 (Local-First): Save immediately to aetherknight_save_${uid}_${slotId} with updatedAt
+      // Update React memory state + local UI preferences only (character state persists exclusively on XVer SQLite)
       if (digest !== lastLocalDigestRef.current || force) {
-        const localSave: PlayerSaveData = { ...snap, updatedAt: now };
-        writeLocalCharacterSlot(activeUser.uid, activeSlotId, localSave, now);
+        const memSave: PlayerSaveData = { ...snap, updatedAt: now };
         lastLocalDigestRef.current = digest;
         if (appliedSessionKeyRef.current === expectedSessionKey) {
-          playerSaveRef.current = localSave;
-          setPlayerSave(localSave);
-          const updatedMap = { ...characterSlotsRef.current, [activeSlotId]: localSave };
+          playerSaveRef.current = memSave;
+          setPlayerSave(memSave);
+          const updatedMap = { ...characterSlotsRef.current, [activeSlotId]: memSave };
           characterSlotsRef.current = updatedMap;
           setCharacterSlots(updatedMap);
-          if (localSave.preferences) {
-            savePlayerPreferences(activeUser.uid, localSave.preferences, activeSlotId);
+          if (memSave.preferences) {
+            savePlayerPreferences(activeUser.uid, memSave.preferences, activeSlotId);
           }
         }
       }
@@ -1525,19 +1582,17 @@ export function App() {
         forcedReason?: CloudFallbackReason | null,
         detailMessage?: string | null,
       ) => {
-        const pending = getPendingSyncStatusForUser(activeUser.uid);
-        const effectiveReason = forcedReason ?? pending.reason;
-        if (effectiveReason === 'quota') {
+        if (forcedReason === 'quota') {
           setCloudFallbackNotice({
             reason: 'quota',
-            pendingCount: Math.max(1, pending.count),
-            message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+            pendingCount: 0,
+            message: detailMessage || 'โควตาคลาวด์เต็ม: ยังไม่สามารถบันทึกเซิร์ฟเวอร์ได้',
           });
-        } else if (detailMessage || pending.count > 0) {
+        } else if (detailMessage || forcedReason) {
           setCloudFallbackNotice({
-            reason: effectiveReason ?? 'offline',
-            pendingCount: Math.max(1, pending.count),
-            message: detailMessage || 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+            reason: forcedReason ?? 'offline',
+            pendingCount: 0,
+            message: detailMessage || 'เชื่อมต่อ Save API ไม่สำเร็จ (ยังไม่ได้บันทึก)',
           });
         } else {
           setCloudFallbackNotice(null);
@@ -1631,9 +1686,6 @@ export function App() {
         setLastSavedAt(Date.now());
         setSaveErrorMessage(null);
         setCloudFallbackNotice(null);
-        if (getPendingSyncStatusForUser(activeUser.uid).count > 0) {
-          void flushPendingSyncQueue(activeUser);
-        }
         void fetchDashboardStats(GAME_SERVER_URL, 'all', 20);
       };
 
@@ -1783,18 +1835,19 @@ export function App() {
         const saved = characterSlotsRef.current[engineSlotId] ?? playerSaveRef.current;
         if (saved && saved.slotId && saved.slotId !== engineSlotId) return false;
 
-        const fallbackName =
+        const canonicalName =
           saved?.characterNameLocked &&
           typeof saved.displayName === 'string' &&
           saved.displayName.length >= 1 &&
           saved.displayName.length <= 48
             ? saved.displayName
             : sanitizeSafeCharacterName(
-                saved?.displayName || activeUser.displayName,
-                'อัศวินแห่งเอเธอร์',
+                saved?.displayName,
+                '',
                 48,
                 { allowGm: isSuperGmEmail(activeUser.email) },
               );
+        if (!canonicalName) return false;
 
         const engineHotbarsUpdatedAt = engine.getHotbarsUpdatedAt();
         const nextPrefs: PlayerPreferences = {
@@ -1814,7 +1867,7 @@ export function App() {
         };
         prefsRef.current = nextPrefs;
 
-        const rawSnap = engine.getPlayerSaveSnapshot(activeUser.uid, fallbackName, nextPrefs);
+        const rawSnap = engine.getPlayerSaveSnapshot(activeUser.uid, canonicalName, nextPrefs);
         if (rawSnap.slotId !== engineSlotId) return false;
         const savedVpsClass = saved
           ? resolveFirstCharacterClassId(saved.classId, saved.class_id, saved.characterClass)
@@ -2025,26 +2078,39 @@ export function App() {
   const executeSignOut = useCallback(async (skipFlush = false) => {
     setAuthBusy(true);
     try {
-      // Mandatory Hook #2: immediately flush latest account & character before sign out (non-blocking keepalive)
-      if (!skipFlush) {
-        flushImmediateKeepaliveSave('logout');
-        const activeUser = auth.currentUser ?? user;
+      const activeUser = auth.currentUser ?? user;
+      if (!skipFlush && activeUser) {
+        if (activeFlushPromiseRef.current) {
+          await activeFlushPromiseRef.current.catch(() => false);
+        }
+        if (screenRef.current === 'playing') {
+          const ok = await flushPlayerProgress(true).catch(() => false);
+          if (!ok) {
+            flushImmediateKeepaliveSave('logout_fallback');
+          }
+        }
+        await awaitPendingSlotSaves(activeUser.uid);
         const cashVal = playerSaveRef.current?.cash;
-        if (activeUser && typeof cashVal === 'number' && Number.isFinite(cashVal)) {
-          void saveAccountCash(activeUser, Math.min(100_000_000, Math.max(0, Math.round(cashVal)))).catch(
+        if (typeof cashVal === 'number' && Number.isFinite(cashVal)) {
+          await saveAccountCash(activeUser, Math.min(100_000_000, Math.max(0, Math.round(cashVal)))).catch(
             () => undefined,
           );
         }
       }
       cancelPendingFlush();
       appliedSessionKeyRef.current = null;
+      disconnectLobbySocket();
+      setMultiplayerAuthTokenProvider(null);
+      setXverFriends([]);
+      setXverFriendsLoadedUid(null);
+      resetAccountCachesOnUidChange(null);
       await signOutAccount();
     } catch (err) {
       setAuthError(formatFirebaseAuthError(err));
     } finally {
       setAuthBusy(false);
     }
-  }, [cancelPendingFlush, flushImmediateKeepaliveSave, user]);
+  }, [cancelPendingFlush, flushImmediateKeepaliveSave, flushPlayerProgress, user]);
 
   const startExitCountdown = useCallback(
     (
@@ -2127,9 +2193,8 @@ export function App() {
       startExitCountdown('switchAccount', () => executeSignOut(true));
       return;
     }
-    flushImmediateKeepaliveSave('signOut');
-    await executeSignOut(true);
-  }, [executeSignOut, flushImmediateKeepaliveSave, startExitCountdown]);
+    await executeSignOut(false);
+  }, [executeSignOut, startExitCountdown]);
 
   const handleSwitchAccount = useCallback(() => {
     setBlacksmithOpen(false);
@@ -2394,32 +2459,33 @@ export function App() {
         const engineMod = await importWithRetry(() => import('./game/GameEngine'));
         if (cancelled) return;
 
-        const savedExtraCharUrls = saveSnapshot
-          ? engineMod.getCharacterUrlsForAppearance({
-              characterClass: saveSnapshot.characterClass ?? 'knight',
-              armorTiers: [
-                saveSnapshot.equippedSet ?? 'lv1',
-                ...(saveSnapshot.equippedGear?.armor && saveSnapshot.equippedGear.armor !== 'none'
-                  ? [saveSnapshot.equippedGear.armor]
-                  : []),
-              ],
-              weaponTiers: [
-                ...(saveSnapshot.equippedGear?.sword && saveSnapshot.equippedGear.sword !== 'none'
-                  ? [saveSnapshot.equippedGear.sword]
-                  : []),
-                ...(saveSnapshot.equippedGear?.bow && saveSnapshot.equippedGear.bow !== 'none'
-                  ? [saveSnapshot.equippedGear.bow]
-                  : []),
-                ...(saveSnapshot.equippedGear?.orb && saveSnapshot.equippedGear.orb !== 'none'
-                  ? [saveSnapshot.equippedGear.orb]
-                  : []),
-                ...(saveSnapshot.equippedGear?.dagger && saveSnapshot.equippedGear.dagger !== 'none'
-                  ? [saveSnapshot.equippedGear.dagger]
-                  : []),
-              ],
-              includeTransform: Boolean(saveSnapshot.isTransformed),
-            })
-          : [];
+        const savedExtraCharUrls =
+          saveSnapshot && saveSnapshot.characterClass
+            ? engineMod.getCharacterUrlsForAppearance({
+                characterClass: saveSnapshot.characterClass,
+                armorTiers: [
+                  saveSnapshot.equippedSet ?? 'lv1',
+                  ...(saveSnapshot.equippedGear?.armor && saveSnapshot.equippedGear.armor !== 'none'
+                    ? [saveSnapshot.equippedGear.armor]
+                    : []),
+                ],
+                weaponTiers: [
+                  ...(saveSnapshot.equippedGear?.sword && saveSnapshot.equippedGear.sword !== 'none'
+                    ? [saveSnapshot.equippedGear.sword]
+                    : []),
+                  ...(saveSnapshot.equippedGear?.bow && saveSnapshot.equippedGear.bow !== 'none'
+                    ? [saveSnapshot.equippedGear.bow]
+                    : []),
+                  ...(saveSnapshot.equippedGear?.orb && saveSnapshot.equippedGear.orb !== 'none'
+                    ? [saveSnapshot.equippedGear.orb]
+                    : []),
+                  ...(saveSnapshot.equippedGear?.dagger && saveSnapshot.equippedGear.dagger !== 'none'
+                    ? [saveSnapshot.equippedGear.dagger]
+                    : []),
+                ],
+                includeTransform: Boolean(saveSnapshot.isTransformed),
+              })
+            : [];
 
         const needPharaoh =
           !lowMem ||
@@ -2837,75 +2903,12 @@ export function App() {
 
   useEffect(() => {
     if (screen !== 'playing') return;
-    const id = window.setInterval(() => {
-      if (isDirtyRef.current) {
-        void flushPlayerProgress(false);
-      }
-      const activeUser = auth.currentUser;
-      if (activeUser && getPendingSyncStatusForUser(activeUser.uid).count > 0) {
-        void flushPendingSyncQueue(activeUser).then((drain) => {
-          if (auth.currentUser?.uid !== activeUser.uid) return;
-          const pending = getPendingSyncStatusForUser(activeUser.uid);
-          if (drain.hitQuota || pending.reason === 'quota') {
-            setCloudFallbackNotice({
-              reason: 'quota',
-              pendingCount: Math.max(1, pending.count),
-              message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
-            });
-          } else if (pending.count > 0) {
-            setCloudFallbackNotice({
-              reason: pending.reason ?? 'offline',
-              pendingCount: pending.count,
-              message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
-            });
-          } else {
-            setCloudFallbackNotice(null);
-            setSaveStatus('saved');
-            setLastSavedAt(Date.now());
-            setSaveErrorMessage(null);
-          }
-        });
-      }
-    }, CLOUD_SYNC_COOLDOWN_MS);
-    return () => window.clearInterval(id);
-  }, [screen, flushPlayerProgress]);
-
-  useEffect(() => {
-    if (screen !== 'playing') return;
     return subscribeForceSave(() => {
       void flushPlayerProgress(true);
     });
   }, [screen, flushPlayerProgress]);
 
   useEffect(() => {
-    const handleOnlineRecover = () => {
-      const activeUser = auth.currentUser;
-      if (!activeUser) return;
-      if (getPendingSyncStatusForUser(activeUser.uid).count > 0) {
-        void flushPendingSyncQueue(activeUser).then((drain) => {
-          if (auth.currentUser?.uid !== activeUser.uid) return;
-          const pending = getPendingSyncStatusForUser(activeUser.uid);
-          if (drain.hitQuota || pending.reason === 'quota') {
-            setCloudFallbackNotice({
-              reason: 'quota',
-              pendingCount: Math.max(1, pending.count),
-              message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
-            });
-          } else if (pending.count > 0) {
-            setCloudFallbackNotice({
-              reason: pending.reason ?? 'offline',
-              pendingCount: pending.count,
-              message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
-            });
-          } else {
-            setCloudFallbackNotice(null);
-            setSaveStatus('saved');
-            setLastSavedAt(Date.now());
-            setSaveErrorMessage(null);
-          }
-        });
-      }
-    };
     const handleBeforeLeave = () => {
       flushImmediateKeepaliveSave('pagehide_or_unload');
     };
@@ -2914,12 +2917,10 @@ export function App() {
         flushImmediateKeepaliveSave('visibilitychange_hidden');
       }
     };
-    window.addEventListener('online', handleOnlineRecover);
     window.addEventListener('pagehide', handleBeforeLeave);
     window.addEventListener('beforeunload', handleBeforeLeave);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
-      window.removeEventListener('online', handleOnlineRecover);
       window.removeEventListener('pagehide', handleBeforeLeave);
       window.removeEventListener('beforeunload', handleBeforeLeave);
       document.removeEventListener('visibilitychange', handleVisibility);
@@ -4040,7 +4041,10 @@ export function App() {
           void flushPlayerProgress(true);
         }
 
-        engine.connectOnline(slotSave.displayName || activeUser.displayName || 'Knight');
+        if (!slotSave.displayName || !slotSave.characterClass) {
+          throw new Error('ข้อมูลตัวละครจากเซิร์ฟเวอร์ไม่ครบ (ขาดชื่อหรืออาชีพ)');
+        }
+        engine.connectOnline(slotSave.displayName);
         engine.startGameplay();
         setScreen('playing');
         setEntryPromptOpen(false);
@@ -5100,9 +5104,43 @@ export function App() {
   const handleClearPlayerTarget = useCallback(() => {
     engineRef.current?.clearSelectedPlayerTarget(false);
   }, []);
-  const handleInviteParty = useCallback((targetId: string, targetName: string) => {
-    engineRef.current?.inviteToParty(targetId, targetName);
-  }, []);
+  const resolveTargetUidForSocial = useCallback(
+    (targetId: string): string | undefined => {
+      const fromOnline = hud.onlinePlayers.find(
+        (p) => p.id === targetId || p.uid === targetId,
+      );
+      if (fromOnline?.uid) return fromOnline.uid;
+      const fromFriend = xverFriends.find(
+        (f) => f.id === targetId || f.uid === targetId,
+      );
+      if (fromFriend?.uid) return fromFriend.uid;
+      return targetId.trim() || undefined;
+    },
+    [hud.onlinePlayers, xverFriends],
+  );
+
+  const handleInviteParty = useCallback(
+    (targetId: string, targetName: string) => {
+      engineRef.current?.inviteToParty(targetId, targetName);
+      const activeUser = auth.currentUser;
+      if (!activeUser) return;
+      const targetUid = resolveTargetUidForSocial(targetId);
+      void activeUser
+        .getIdToken()
+        .then((idToken) =>
+          sendXverPartyInvite(idToken, {
+            ...(targetUid ? { targetUid } : {}),
+            targetId,
+            targetName,
+            fromUid: activeUser.uid,
+            fromSlotId: selectedSlotIdRef.current ?? undefined,
+            fromName: playerSaveRef.current?.displayName,
+          }),
+        )
+        .catch(() => undefined);
+    },
+    [resolveTargetUidForSocial],
+  );
   const handleLeaveParty = useCallback(() => {
     engineRef.current?.leaveParty();
   }, []);
@@ -5122,17 +5160,14 @@ export function App() {
         }
         if (guildId) {
           void deleteGuildInFirebase(guildId, guildName);
-        } else {
-          void releaseGuildNameInFirebase(guildName);
         }
         void flushPlayerProgress(true);
       },
-      onGuildCreateRejected: (guildName) => {
+      onGuildCreateRejected: (_guildName) => {
         if (guildPointsSaveTimerRef.current !== null) {
           window.clearTimeout(guildPointsSaveTimerRef.current);
           guildPointsSaveTimerRef.current = null;
         }
-        void releaseGuildNameInFirebase(guildName);
         void flushPlayerProgress(true);
       },
       onGuildStateChanged: (guild, reason, prevGuild) => {
@@ -5248,12 +5283,6 @@ export function App() {
     engineRef.current.setOnTradeCompleted((receipt) => {
       lastTradeIdRef.current = receipt.tradeId;
       void resyncActiveCharacterFromSqlite();
-      const activeUser = auth.currentUser;
-      if (activeUser) {
-        const selfName =
-          playerSaveRef.current?.displayName || activeUser.displayName || 'Knight';
-        void saveTradeReceipt(activeUser, selfName, receipt);
-      }
     });
     engineRef.current.setOnPvpEnded(() => {
       void resyncActiveCharacterFromSqlite();
@@ -5291,7 +5320,7 @@ export function App() {
       const res = engine.createGuildViaChief(finalName, guildId);
       if (!res.ok) {
         if (fbReserve.reservedInFirebase) {
-          await releaseGuildNameInFirebase(finalName);
+          void deleteGuildInFirebase(guildId, finalName);
         }
         return res;
       }
@@ -5323,6 +5352,28 @@ export function App() {
   }, []);
   const handleAddFriend = useCallback((player: RemotePlayerSummary) => {
     engineRef.current?.addFriend(player);
+    const activeUser = auth.currentUser;
+    if (!activeUser) return;
+    void activeUser
+      .getIdToken()
+      .then(async (idToken) => {
+        const res = await sendXverFriendRequest(idToken, {
+          targetUid: player.uid || player.id,
+          targetId: player.id,
+          targetName: player.name,
+          fromUid: activeUser.uid,
+          fromSlotId: selectedSlotIdRef.current ?? undefined,
+          fromName: playerSaveRef.current?.displayName,
+        });
+        if (res.ok && auth.currentUser?.uid === activeUser.uid) {
+          const listRes = await fetchXverFriends(idToken);
+          if (listRes.ok && auth.currentUser?.uid === activeUser.uid) {
+            setXverFriends(listRes.friends);
+            setXverFriendsLoadedUid(activeUser.uid);
+          }
+        }
+      })
+      .catch(() => undefined);
   }, []);
   const handleRemoveFriend = useCallback((friendId: string) => {
     engineRef.current?.removeFriend(friendId);
@@ -5330,18 +5381,56 @@ export function App() {
   const handleSendFriendChat = useCallback((toId: string, toName: string, text: string) => {
     engineRef.current?.sendFriendChat(toId, toName, text);
   }, []);
-  const handleChallengePvp = useCallback((targetId: string, targetName: string) => {
-    engineRef.current?.challengePvp(targetId, targetName);
-  }, []);
+  const handleChallengePvp = useCallback(
+    (targetId: string, targetName: string) => {
+      engineRef.current?.challengePvp(targetId, targetName);
+      const activeUser = auth.currentUser;
+      if (!activeUser) return;
+      const targetUid = resolveTargetUidForSocial(targetId);
+      void activeUser
+        .getIdToken()
+        .then((idToken) =>
+          sendXverPvpIntent(idToken, {
+            ...(targetUid ? { targetUid } : {}),
+            targetId,
+            targetName,
+            fromUid: activeUser.uid,
+            fromSlotId: selectedSlotIdRef.current ?? undefined,
+            fromName: playerSaveRef.current?.displayName,
+          }),
+        )
+        .catch(() => undefined);
+    },
+    [resolveTargetUidForSocial],
+  );
   const handleRespondPendingInvite = useCallback((inviteId: string, accept: boolean) => {
     engineRef.current?.respondPendingInvite(inviteId, accept);
   }, []);
   const handleForfeitPvp = useCallback(() => {
     engineRef.current?.forfeitPvp();
   }, []);
-  const handleRequestTrade = useCallback((targetId: string, targetName: string) => {
-    engineRef.current?.requestTrade(targetId, targetName);
-  }, []);
+  const handleRequestTrade = useCallback(
+    (targetId: string, targetName: string) => {
+      engineRef.current?.requestTrade(targetId, targetName);
+      const activeUser = auth.currentUser;
+      if (!activeUser) return;
+      const targetUid = resolveTargetUidForSocial(targetId);
+      void activeUser
+        .getIdToken()
+        .then((idToken) =>
+          sendXverTradeRequest(idToken, {
+            ...(targetUid ? { targetUid } : {}),
+            targetId,
+            targetName,
+            fromUid: activeUser.uid,
+            fromSlotId: selectedSlotIdRef.current ?? undefined,
+            fromName: playerSaveRef.current?.displayName,
+          }),
+        )
+        .catch(() => undefined);
+    },
+    [resolveTargetUidForSocial],
+  );
   const handleUpdateTradeOffer = useCallback((offer: TradeOfferDraft) => {
     engineRef.current?.updateTradeOffer(offer);
   }, []);
@@ -5359,6 +5448,43 @@ export function App() {
   }, []);
 
   const isCurrentUserGm = isSuperGmEmail(user?.email);
+
+  const effectiveHud = useMemo<HudSnapshot>(() => {
+    if (!user || xverFriendsLoadedUid !== user.uid) {
+      return hud;
+    }
+    const engineById = new Map<string, FriendEntry>();
+    for (const f of hud.friends) {
+      engineById.set(f.id, f);
+    }
+    const mergedFriends: FriendEntry[] = xverFriends.map((xf) => {
+      const key = xf.uid || xf.id;
+      const engineMatch = engineById.get(key) ?? engineById.get(xf.id);
+      const onlineMatch = hud.onlinePlayers.find(
+        (p) => p.uid === key || p.id === key || p.id === xf.id,
+      );
+      return {
+        id: key,
+        name: xf.name,
+        level: xf.level ?? onlineMatch?.level ?? engineMatch?.level ?? 1,
+        ...(xf.characterClass || onlineMatch?.characterClass || engineMatch?.characterClass
+          ? {
+              characterClass:
+                xf.characterClass ?? onlineMatch?.characterClass ?? engineMatch?.characterClass,
+            }
+          : {}),
+        addedAt: xf.addedAt ?? engineMatch?.addedAt ?? Date.now(),
+        online: Boolean(onlineMatch) || Boolean(xf.online ?? engineMatch?.online),
+        ...(xf.mapId ?? onlineMatch?.mapId ?? engineMatch?.mapId
+          ? { mapId: xf.mapId ?? onlineMatch?.mapId ?? engineMatch?.mapId }
+          : {}),
+      };
+    });
+    return {
+      ...hud,
+      friends: mergedFriends,
+    };
+  }, [hud, user, xverFriends, xverFriendsLoadedUid]);
 
   return (
     <main
@@ -5482,8 +5608,8 @@ export function App() {
       {screen === 'playing' && serverStatus !== 'OFFLINE' && (
         <Suspense fallback={<div className="fixed inset-0 z-30 bg-[#090b10]" />}>
           <GameHUD
-          hud={hud}
-          playerName={playerSave?.displayName || user?.displayName || 'อัศวินแห่งเอเธอร์'}
+          hud={effectiveHud}
+          playerName={playerSave?.displayName || ''}
           chatMessages={chatMessages}
           cameraPreset={cameraPreset}
           atmosphere={atmosphere}
