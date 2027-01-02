@@ -1,4 +1,8 @@
 import { GAME_SERVER_WS_URL } from '../config/gameServerConfig.ts';
+import {
+  resolveFirstCharacterClassId,
+  toPlayableCharacterClass,
+} from '../firebase/xverCharacterApi.ts';
 import type { CharacterClass } from '../game/mapData.ts';
 import type { ArmorSetTier, EquippedGearMap } from '../game/progression.ts';
 import type {
@@ -122,9 +126,16 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
 
   // Prefer inner player coordinates/stats when wrapped by VPS so stale outer defaults (0,0,0) don't overwrite real positions.
   const coordSrc = inner ?? raw;
-  const rawClass = readNonEmptyString(src.characterClass);
-  const characterClass: CharacterClass = VALID_CLASSES.has(rawClass as CharacterClass)
-    ? (rawClass as CharacterClass)
+  const rawClassId = resolveFirstCharacterClassId(
+    typeof src.classId === 'string' ? src.classId : undefined,
+    typeof src.class_id === 'string' ? src.class_id : undefined,
+    typeof src.characterClass === 'string' ? src.characterClass : undefined,
+    typeof raw.classId === 'string' ? raw.classId : undefined,
+    typeof raw.class_id === 'string' ? raw.class_id : undefined,
+    typeof raw.characterClass === 'string' ? raw.characterClass : undefined,
+  );
+  const characterClass: CharacterClass = rawClassId
+    ? toPlayableCharacterClass(rawClassId)
     : 'knight';
   const rawWeapon = readNonEmptyString(src.weaponMode);
   const weaponMode: NetworkPlayerState['weaponMode'] = VALID_WEAPON_MODES.has(
@@ -173,10 +184,13 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
         legs: Boolean(src.armorPlus15Pieces.legs),
       }
     : undefined;
+  const resolvedAccountUid =
+    readNonEmptyString(src.accountUid) || readNonEmptyString(src.uid) || undefined;
+  const rawAnimState = readNonEmptyString(src.animState) || readNonEmptyString(src.actionName);
 
   return {
     id,
-    ...(readNonEmptyString(src.accountUid) ? { accountUid: readNonEmptyString(src.accountUid) } : {}),
+    ...(resolvedAccountUid ? { accountUid: resolvedAccountUid } : {}),
     ...(readNonEmptyString(src.slotId) ? { slotId: readNonEmptyString(src.slotId) } : {}),
     name,
     level,
@@ -212,10 +226,10 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
       : {}),
     ...(plus15 ? { armorPlus15Pieces: plus15 } : {}),
     isTransformed: Boolean(src.isTransformed),
-    isSliding: Boolean(src.isSliding),
-    ...(src.isMining ? { isMining: true } : {}),
-    isDead: Boolean(src.isDead),
-    ...(readNonEmptyString(src.actionName) ? { actionName: readNonEmptyString(src.actionName) } : {}),
+    isSliding: Boolean(src.isSliding) || rawAnimState === 'slide',
+    ...(src.isMining || rawAnimState === 'mining' ? { isMining: true } : {}),
+    isDead: Boolean(src.isDead) || rawAnimState === 'dead',
+    ...(rawAnimState ? { actionName: rawAnimState } : {}),
     ...(parseOptionalFiniteNumber(src.actionSeq) !== null
       ? { actionSeq: toSafeFiniteNumber(src.actionSeq, 0) }
       : {}),
@@ -227,13 +241,32 @@ function normalizeRemotePlayer(raw: unknown): NetworkPlayerState | null {
   };
 }
 
+function isSelfPlayer(
+  p: { id?: string; accountUid?: string; uid?: string },
+  selfId: string | null,
+  selfUid: string | null,
+): boolean {
+  if (selfId && p.id && p.id === selfId) return true;
+  if (selfUid) {
+    if (p.id && p.id === selfUid) return true;
+    if (p.accountUid && p.accountUid === selfUid) return true;
+    if (p.uid && p.uid === selfUid) return true;
+  }
+  return false;
+}
+
 function playersToSummaries(
   players: NetworkPlayerState[],
   selfId: string | null,
+  selfUid: string | null = null,
 ): RemotePlayerSummary[] {
+  const seenKeys = new Set<string>();
   const summaries: RemotePlayerSummary[] = [];
   for (const p of players) {
-    if (!p.id || (selfId && p.id === selfId)) continue;
+    if (!p.id || isSelfPlayer(p, selfId, selfUid)) continue;
+    const dedupeKey = p.accountUid || p.id;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
     summaries.push({
       id: p.id,
       ...(p.accountUid ? { uid: p.accountUid } : {}),
@@ -250,6 +283,27 @@ function playersToSummaries(
     });
   }
   return summaries;
+}
+
+function dedupeOnlineSummaries(
+  rawSummaries: RemotePlayerSummary[],
+  selfId: string | null,
+  selfUid: string | null,
+): RemotePlayerSummary[] {
+  const seen = new Set<string>();
+  const result: RemotePlayerSummary[] = [];
+  for (const p of rawSummaries) {
+    if (!isRecord(p)) continue;
+    const id = readNonEmptyString(p.id);
+    const uid = readNonEmptyString(p.uid);
+    if (!id && !uid) continue;
+    if (isSelfPlayer({ id, uid }, selfId, selfUid)) continue;
+    const key = uid || id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ ...p, id: id || uid, ...(uid ? { uid } : {}) });
+  }
+  return result;
 }
 
 const VALID_MONSTER_STATES: ReadonlySet<NetworkMonsterAIState> = new Set([
@@ -318,14 +372,38 @@ const VALID_COMBAT_ACTIONS: ReadonlySet<CombatCastAction> = new Set([
 ]);
 
 function normalizeCombatEffect(raw: Record<string, unknown>): ({ type: 'combat:effect' } & CombatEffectPayload) | null {
-  const casterId = readNonEmptyString(raw.casterId) || readNonEmptyString(raw.playerId);
-  const casterUid = readNonEmptyString(raw.casterUid) || undefined;
+  const rawUid = readNonEmptyString(raw.uid) || undefined;
+  const casterUid = readNonEmptyString(raw.casterUid) || rawUid || undefined;
+  const casterId =
+    readNonEmptyString(raw.casterId) ||
+    readNonEmptyString(raw.playerId) ||
+    readNonEmptyString(raw.id) ||
+    casterUid ||
+    '';
   if (!casterId && !casterUid) return null;
   const tp = isRecord(raw.targetPos) ? raw.targetPos : raw;
+  const dirObj =
+    isRecord(raw.dir) &&
+    parseOptionalFiniteNumber(raw.dir.x) !== null &&
+    parseOptionalFiniteNumber(raw.dir.z) !== null
+      ? {
+          x: toSafeFiniteNumber(raw.dir.x, 0),
+          y: toSafeFiniteNumber(raw.dir.y, 0),
+          z: toSafeFiniteNumber(raw.dir.z, 0),
+        }
+      : undefined;
+  const explicitYaw = parseOptionalFiniteNumber(raw.yaw ?? raw.aimYaw);
+  const derivedYaw =
+    explicitYaw !== null
+      ? explicitYaw
+      : dirObj && (Math.abs(dirObj.x) > 1e-4 || Math.abs(dirObj.z) > 1e-4)
+        ? Math.atan2(dirObj.x, dirObj.z)
+        : 0;
   const rawAction = readNonEmptyString(raw.action);
   const action = VALID_COMBAT_ACTIONS.has(rawAction as CombatCastAction)
     ? (rawAction as CombatCastAction)
     : undefined;
+  const targetId = readNonEmptyString(raw.targetId) || undefined;
   return {
     type: 'combat:effect',
     ...(casterUid ? { casterUid } : {}),
@@ -337,9 +415,11 @@ function normalizeCombatEffect(raw: Record<string, unknown>): ({ type: 'combat:e
       y: toSafeFiniteNumber(tp.y ?? raw.targetY, 0),
       z: toSafeFiniteNumber(tp.z ?? raw.targetZ, 0),
     },
-    yaw: toSafeFiniteNumber(raw.yaw ?? raw.aimYaw, 0),
-    seed: Math.max(0, Math.floor(toSafeFiniteNumber(raw.seed, 0))),
-    castAt: toSafeFiniteNumber(raw.castAt, Date.now()),
+    ...(targetId ? { targetId } : {}),
+    ...(dirObj ? { dir: dirObj } : {}),
+    yaw: derivedYaw,
+    seed: Math.max(0, Math.floor(toSafeFiniteNumber(raw.seed ?? raw.seq, 0))),
+    castAt: toSafeFiniteNumber(raw.castAt ?? raw.serverTime, Date.now()),
     ...(action ? { action } : {}),
     ...(parseOptionalFiniteNumber(raw.comboStep) !== null
       ? { comboStep: Math.round(toSafeFiniteNumber(raw.comboStep, 1)) }
@@ -508,9 +588,162 @@ export class MultiplayerClient {
   private lastJoinPayload: NetworkPlayerState | null = null;
   private lastRoomAnimState = 'idle';
   private lastPlayerMoveSentAt = 0;
+  private lastSeenByKey = new Map<string, number>();
+  private lastSeqByKey = new Map<string, number>();
   private pingMs: number | null = null;
   private pendingPingSentAt: number | null = null;
   private visibilityHandler: (() => void) | null = null;
+
+  private getSelfUid(): string | null {
+    const uid = this.lastJoinPayload?.accountUid;
+    return typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  }
+
+  private getCanonicalKey(p: NetworkPlayerState): string {
+    return p.accountUid && p.accountUid.trim() ? p.accountUid.trim() : p.id;
+  }
+
+  private pruneStalePlayers(nowMs = Date.now()): void {
+    const MAX_STALE_MS = 22_000;
+    for (const [key, seenAt] of this.lastSeenByKey.entries()) {
+      if (nowMs - seenAt > MAX_STALE_MS) {
+        this.lastSeenByKey.delete(key);
+        this.lastSeqByKey.delete(key);
+        this.knownPlayers.delete(key);
+      }
+    }
+  }
+
+  private mergeIntoKnownPlayers(
+    incoming: NetworkPlayerState,
+    rawPlayerSrc: Record<string, unknown> | null,
+    isRoomSyncPartial: boolean,
+    seq: number | null = null,
+    nowMs = Date.now(),
+  ): NetworkPlayerState | null {
+    const selfUid = this.getSelfUid();
+    if (isSelfPlayer(incoming, this.selfId, selfUid)) {
+      return null;
+    }
+    const key = this.getCanonicalKey(incoming);
+    if (!key) return null;
+
+    if (seq !== null) {
+      const prevSeq = this.lastSeqByKey.get(key);
+      if (prevSeq !== undefined && seq > 0 && prevSeq > 0 && seq < prevSeq) {
+        return this.knownPlayers.get(key) ?? null;
+      }
+      if (seq > 0) this.lastSeqByKey.set(key, seq);
+    }
+
+    // Check existing by canonical key OR matching id/accountUid (unify legacy socket-ID + room-sync UID entries!)
+    let prev = this.knownPlayers.get(key);
+    let legacyKeyToDelete: string | null = null;
+    if (!prev) {
+      for (const [k, existing] of this.knownPlayers.entries()) {
+        if (
+          existing.id === incoming.id ||
+          (incoming.accountUid && existing.accountUid === incoming.accountUid) ||
+          (incoming.accountUid && existing.id === incoming.accountUid) ||
+          (existing.accountUid && existing.accountUid === incoming.id)
+        ) {
+          prev = existing;
+          if (k !== key) legacyKeyToDelete = k;
+          break;
+        }
+      }
+    }
+    if (legacyKeyToDelete) {
+      this.knownPlayers.delete(legacyKeyToDelete);
+      this.lastSeenByKey.delete(legacyKeyToDelete);
+      this.lastSeqByKey.delete(legacyKeyToDelete);
+    }
+
+    const srcInner = rawPlayerSrc && isRecord(rawPlayerSrc.player) ? rawPlayerSrc.player : rawPlayerSrc;
+    const hasExplicitClass = Boolean(
+      srcInner &&
+        (readNonEmptyString(srcInner.classId) ||
+          readNonEmptyString(srcInner.class_id) ||
+          readNonEmptyString(srcInner.characterClass)),
+    );
+    const hasExplicitGear = Boolean(srcInner && isRecord(srcInner.equippedGear));
+    const hasExplicitWeapon = Boolean(srcInner && readNonEmptyString(srcInner.weaponMode));
+    const hasExplicitGm = Boolean(srcInner && typeof srcInner.isGm === 'boolean');
+    const hasExplicitGuild = Boolean(
+      srcInner && (readNonEmptyString(srcInner.guildName) || readNonEmptyString(srcInner.guildId)),
+    );
+    const animState = srcInner
+      ? readNonEmptyString(srcInner.animState) || readNonEmptyString(srcInner.actionName)
+      : '';
+
+    const merged: NetworkPlayerState = prev
+      ? {
+          ...prev,
+          ...incoming,
+          id: incoming.accountUid || prev.accountUid || incoming.id || prev.id,
+          ...(incoming.accountUid || prev.accountUid
+            ? { accountUid: incoming.accountUid || prev.accountUid }
+            : {}),
+          name:
+            incoming.name && incoming.name !== 'Knight'
+              ? incoming.name
+              : prev.name,
+          level: isRoomSyncPartial
+            ? Math.max(prev.level, incoming.level)
+            : incoming.level >= 1
+              ? incoming.level
+              : prev.level,
+          isGm: hasExplicitGm ? Boolean(incoming.isGm) : prev.isGm || Boolean(incoming.isGm),
+          characterClass: hasExplicitClass ? incoming.characterClass : prev.characterClass,
+          weaponMode: hasExplicitWeapon
+            ? incoming.weaponMode
+            : hasExplicitClass && incoming.characterClass !== prev.characterClass
+              ? incoming.weaponMode
+              : prev.weaponMode,
+          equippedGear: hasExplicitGear ? incoming.equippedGear : prev.equippedGear,
+          equippedSet: srcInner && readNonEmptyString(srcInner.equippedSet) ? incoming.equippedSet : prev.equippedSet,
+          armorEquipped:
+            srcInner && typeof srcInner.armorEquipped === 'boolean'
+              ? incoming.armorEquipped
+              : prev.armorEquipped,
+          weaponUpgradeTier:
+            srcInner && parseOptionalFiniteNumber(srcInner.weaponUpgradeTier) !== null
+              ? incoming.weaponUpgradeTier
+              : prev.weaponUpgradeTier,
+          armorButterflyTier:
+            srcInner && parseOptionalFiniteNumber(srcInner.armorButterflyTier) !== null
+              ? incoming.armorButterflyTier
+              : prev.armorButterflyTier,
+          armorUpgradeLevel:
+            srcInner && parseOptionalFiniteNumber(srcInner.armorUpgradeLevel) !== null
+              ? incoming.armorUpgradeLevel
+              : prev.armorUpgradeLevel,
+          armorPlus15Pieces:
+            srcInner && isRecord(srcInner.armorPlus15Pieces)
+              ? incoming.armorPlus15Pieces
+              : prev.armorPlus15Pieces,
+          isTransformed:
+            srcInner && typeof srcInner.isTransformed === 'boolean'
+              ? incoming.isTransformed
+              : prev.isTransformed,
+          guildId: hasExplicitGuild ? incoming.guildId : prev.guildId,
+          guildName: hasExplicitGuild ? incoming.guildName : prev.guildName,
+          guildRole: hasExplicitGuild ? incoming.guildRole : prev.guildRole,
+          actionName: animState || prev.actionName,
+          isSliding: animState ? animState === 'slide' : incoming.isSliding,
+          isDead: animState ? animState === 'dead' || incoming.isDead : incoming.isDead,
+          isMining: animState ? animState === 'mining' || incoming.isMining : incoming.isMining,
+        }
+      : {
+          ...incoming,
+          id: incoming.accountUid || incoming.id,
+        };
+
+    if (!merged.mapId && prev?.mapId) merged.mapId = prev.mapId;
+    this.knownPlayers.set(key, merged);
+    this.lastSeenByKey.set(key, nowMs);
+    return merged;
+  }
 
   public connect(initialPlayer: NetworkPlayerState): void {
     this.lastJoinPayload = initialPlayer;
@@ -600,76 +833,64 @@ export class MultiplayerClient {
           this.selfId = nextSelfId;
           this.emitConnectionState();
         }
+        const nowMs = Date.now();
+        this.pruneStalePlayers(nowMs);
+        const selfUid = this.getSelfUid();
         const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
-        const initPlayers = rawPlayers
-          .map((p) => normalizeRemotePlayer(p))
-          .filter((p): p is NetworkPlayerState => p !== null);
-        this.knownPlayers.clear();
-        for (const p of initPlayers) {
-          this.knownPlayers.set(p.id, p);
+        for (const rawP of rawPlayers) {
+          const norm = normalizeRemotePlayer(rawP);
+          if (!norm) continue;
+          this.mergeIntoKnownPlayers(norm, isRecord(rawP) ? rawP : null, false, null, nowMs);
         }
         const players = Array.from(this.knownPlayers.values());
         const onlinePlayers = Array.isArray(raw.onlinePlayers)
-          ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
-              (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
-            )
-          : playersToSummaries(players, this.selfId);
+          ? dedupeOnlineSummaries(raw.onlinePlayers as RemotePlayerSummary[], this.selfId, selfUid)
+          : playersToSummaries(players, this.selfId, selfUid);
         const rawMapId = readNonEmptyString(raw.mapId);
-        const onlineTotal = Math.max(
-          resolveOnlineCount(raw, players.length, 1),
-          onlinePlayers.length + 1,
-        );
+        const onlineTotal = Math.max(1, onlinePlayers.length + 1);
         const bossSec = parseOptionalFiniteNumber(raw.bossNextSpawnSec);
         normalized = {
           ...(raw as unknown as Extract<ServerToClientMessage, { type: 'world_init' }>),
           type: 'world_init',
           selfId: nextSelfId,
           mapId: rawMapId && rawMapId !== 'default' ? rawMapId : '',
-          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, Date.now()),
+          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, nowMs),
           onlineTotal,
           players,
           onlinePlayers,
           monsters: normalizeMonstersArray(raw.monsters),
-          drops: Array.isArray(raw.drops) ? raw.drops : [],
+          drops: Array.isArray(raw.drops)
+            ? raw.drops
+                .map((d) => normalizeRoomDrop(d, rawMapId && rawMapId !== 'default' ? rawMapId : ''))
+                .filter((d): d is NetworkWorldDrop => d !== null)
+            : [],
           chatHistory: Array.isArray(raw.chatHistory) ? raw.chatHistory : [],
           bossNextSpawnSec: bossSec !== null && bossSec >= 0 ? bossSec : -1,
         };
       } else if (raw.type === 'world_tick') {
         // NOTE: Do NOT update this.selfId from world_tick.id — the VPS sets world_tick.id to the sender who triggered the tick.
+        const nowMs = Date.now();
+        this.pruneStalePlayers(nowMs);
+        const selfUid = this.getSelfUid();
         const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
-        const tickPlayers = rawPlayers
-          .map((p) => normalizeRemotePlayer(p))
-          .filter((p): p is NetworkPlayerState => p !== null);
-        // The live VPS sends only the single updated sender per world_tick (without onlinePlayers).
-        // Merge single-player deltas into knownPlayers so other players are not wiped out every tick.
-        const isAuthoritativeSnapshot = Array.isArray(raw.onlinePlayers);
-        if (isAuthoritativeSnapshot) {
-          this.knownPlayers.clear();
-          for (const p of tickPlayers) {
-            this.knownPlayers.set(p.id, p);
-          }
-        } else {
-          for (const p of tickPlayers) {
-            this.knownPlayers.set(p.id, p);
-          }
+        for (const rawP of rawPlayers) {
+          const norm = normalizeRemotePlayer(rawP);
+          if (!norm) continue;
+          this.mergeIntoKnownPlayers(norm, isRecord(rawP) ? rawP : null, false, null, nowMs);
         }
         const players = Array.from(this.knownPlayers.values());
+        const isAuthoritativeSnapshot = Array.isArray(raw.onlinePlayers);
         const onlinePlayers = isAuthoritativeSnapshot
-          ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
-              (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
-            )
-          : playersToSummaries(players, this.selfId);
+          ? dedupeOnlineSummaries(raw.onlinePlayers as RemotePlayerSummary[], this.selfId, selfUid)
+          : playersToSummaries(players, this.selfId, selfUid);
         const rawMapId = readNonEmptyString(raw.mapId);
-        const onlineTotal = Math.max(
-          resolveOnlineCount(raw, players.length, 1),
-          onlinePlayers.length + 1,
-        );
+        const onlineTotal = Math.max(1, onlinePlayers.length + 1);
         const bossSec = parseOptionalFiniteNumber(raw.bossNextSpawnSec);
         normalized = {
           ...(raw as unknown as Extract<ServerToClientMessage, { type: 'world_tick' }>),
           type: 'world_tick',
           mapId: rawMapId && rawMapId !== 'default' ? rawMapId : '',
-          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, Date.now()),
+          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, nowMs),
           onlineTotal,
           players,
           onlinePlayers,
@@ -690,26 +911,22 @@ export class MultiplayerClient {
           this.selfId = nextSelfId;
           this.emitConnectionState();
         }
+        const nowMs = Date.now();
+        this.pruneStalePlayers(nowMs);
+        const selfUid = this.getSelfUid();
         const rawMapId = readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId);
         const roomMapId = rawMapId && rawMapId !== 'default' ? rawMapId : '';
         const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
-        const initPlayers = rawPlayers
-          .map((p) => {
-            const norm = normalizeRemotePlayer(p);
-            if (norm && !norm.mapId && roomMapId) norm.mapId = roomMapId;
-            return norm;
-          })
-          .filter((p): p is NetworkPlayerState => p !== null);
-        this.knownPlayers.clear();
-        for (const p of initPlayers) {
-          this.knownPlayers.set(p.id, p);
+        for (const rawP of rawPlayers) {
+          const norm = normalizeRemotePlayer(rawP);
+          if (!norm) continue;
+          if (!norm.mapId && roomMapId) norm.mapId = roomMapId;
+          this.mergeIntoKnownPlayers(norm, isRecord(rawP) ? rawP : null, true, null, nowMs);
         }
         const players = Array.from(this.knownPlayers.values());
         const onlinePlayers = Array.isArray(raw.onlinePlayers)
-          ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
-              (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
-            )
-          : playersToSummaries(players, this.selfId);
+          ? dedupeOnlineSummaries(raw.onlinePlayers as RemotePlayerSummary[], this.selfId, selfUid)
+          : playersToSummaries(players, this.selfId, selfUid);
         const rawDrops = Array.isArray(raw.drops)
           ? raw.drops
           : Array.isArray(raw.loot)
@@ -722,11 +939,8 @@ export class MultiplayerClient {
           type: 'room:snapshot',
           mapId: roomMapId,
           ...(nextSelfId ? { selfId: nextSelfId } : {}),
-          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, Date.now()),
-          onlineTotal: Math.max(
-            resolveOnlineCount(raw, players.length, 1),
-            onlinePlayers.length + 1,
-          ),
+          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, nowMs),
+          onlineTotal: Math.max(1, onlinePlayers.length + 1),
           players,
           onlinePlayers,
           monsters: normalizeMonstersArray(raw.monsters),
@@ -738,32 +952,15 @@ export class MultiplayerClient {
         const incoming = normalizeRemotePlayer(playerSrc);
         if (!incoming) return;
         if (!incoming.mapId && roomMapId) incoming.mapId = roomMapId;
-        const prev = this.knownPlayers.get(incoming.id);
-        const merged: NetworkPlayerState = prev
-          ? {
-              ...prev,
-              ...incoming,
-              name: incoming.name && incoming.name !== 'Knight' ? incoming.name : prev.name,
-              level: Math.max(prev.level, incoming.level),
-              characterClass: readNonEmptyString(playerSrc.characterClass || playerSrc.classId)
-                ? incoming.characterClass
-                : prev.characterClass,
-              weaponMode: readNonEmptyString(playerSrc.weaponMode)
-                ? incoming.weaponMode
-                : prev.weaponMode,
-              equippedGear: isRecord(playerSrc.equippedGear)
-                ? incoming.equippedGear
-                : prev.equippedGear,
-              actionName: readNonEmptyString(playerSrc.animState || playerSrc.actionName) || prev.actionName,
-            }
-          : incoming;
-        if (raw.type === 'player:move' && readNonEmptyString(playerSrc.animState)) {
-          merged.actionName = readNonEmptyString(playerSrc.animState);
-          merged.isSliding = merged.actionName === 'slide';
-          merged.isDead = merged.actionName === 'dead' || merged.isDead;
-          merged.isMining = merged.actionName === 'mining' || merged.isMining;
-        }
-        this.knownPlayers.set(merged.id, merged);
+        const seq = parseOptionalFiniteNumber(raw.seq ?? playerSrc.seq);
+        const merged = this.mergeIntoKnownPlayers(
+          incoming,
+          playerSrc,
+          true,
+          seq !== null ? Math.round(seq) : null,
+          Date.now(),
+        );
+        if (!merged) return;
         normalized = {
           type: raw.type,
           mapId: merged.mapId || roomMapId,
@@ -776,12 +973,15 @@ export class MultiplayerClient {
           readNonEmptyString(raw.uid);
         const uid = readNonEmptyString(raw.uid) || undefined;
         if (!playerId && !uid) return;
-        if (playerId) this.knownPlayers.delete(playerId);
-        if (uid) {
-          for (const [k, p] of this.knownPlayers.entries()) {
-            if (k === uid || p.accountUid === uid) {
-              this.knownPlayers.delete(k);
-            }
+        for (const [k, p] of this.knownPlayers.entries()) {
+          if (
+            k === playerId ||
+            p.id === playerId ||
+            (uid && (k === uid || p.id === uid || p.accountUid === uid))
+          ) {
+            this.knownPlayers.delete(k);
+            this.lastSeenByKey.delete(k);
+            this.lastSeqByKey.delete(k);
           }
         }
         normalized = {
@@ -789,6 +989,42 @@ export class MultiplayerClient {
           ...(readNonEmptyString(raw.mapId) ? { mapId: readNonEmptyString(raw.mapId) } : {}),
           playerId: playerId || uid || '',
           ...(uid ? { uid } : {}),
+        };
+      } else if (raw.type === 'player_event') {
+        const playerId =
+          readNonEmptyString(raw.playerId) ||
+          readNonEmptyString(raw.id) ||
+          readNonEmptyString(raw.uid);
+        const uid = readNonEmptyString(raw.uid) || undefined;
+        const action = readNonEmptyString(raw.action);
+        if ((!playerId && !uid) || !action) return;
+        normalized = {
+          type: 'player_event',
+          playerId: playerId || uid || '',
+          ...(readNonEmptyString(raw.id) ? { id: readNonEmptyString(raw.id) } : {}),
+          ...(uid ? { uid } : {}),
+          action,
+          ...(parseOptionalFiniteNumber(raw.comboStep) !== null
+            ? { comboStep: Math.round(toSafeFiniteNumber(raw.comboStep, 1)) }
+            : {}),
+          ...(parseOptionalFiniteNumber(raw.skillSlot) !== null
+            ? { skillSlot: Math.round(toSafeFiniteNumber(raw.skillSlot, 1)) }
+            : {}),
+          ...(readNonEmptyString(raw.skillId) ? { skillId: readNonEmptyString(raw.skillId) } : {}),
+          ...(parseOptionalFiniteNumber(raw.aimYaw) !== null
+            ? { aimYaw: toSafeFiniteNumber(raw.aimYaw, 0) }
+            : {}),
+          ...(parseOptionalFiniteNumber(raw.targetX) !== null
+            ? { targetX: toSafeFiniteNumber(raw.targetX, 0) }
+            : {}),
+          ...(parseOptionalFiniteNumber(raw.targetY) !== null
+            ? { targetY: toSafeFiniteNumber(raw.targetY, 0) }
+            : {}),
+          ...(parseOptionalFiniteNumber(raw.targetZ) !== null
+            ? { targetZ: toSafeFiniteNumber(raw.targetZ, 0) }
+            : {}),
+          ...(typeof raw.isSlideCombo === 'boolean' ? { isSlideCombo: raw.isSlideCombo } : {}),
+          ...(typeof raw.toSeraphic === 'boolean' ? { toSeraphic: raw.toSeraphic } : {}),
         };
       } else if (raw.type === 'combat:effect' || raw.type === 'combat:cast') {
         const eff = normalizeCombatEffect(raw);
@@ -803,11 +1039,12 @@ export class MultiplayerClient {
           readNonEmptyString(raw.monsterId) ||
           readNonEmptyString(raw.targetUid);
         if (!targetId) return;
+        const attackerUid = readNonEmptyString(raw.attackerUid ?? raw.uid) || undefined;
         const attackerId =
           readNonEmptyString(raw.attackerId) ||
           readNonEmptyString(raw.playerId) ||
-          readNonEmptyString(raw.attackerUid);
-        const attackerUid = readNonEmptyString(raw.attackerUid) || undefined;
+          attackerUid ||
+          '';
         const hpNum = parseOptionalFiniteNumber(raw.hp);
         const maxHpNum = parseOptionalFiniteNumber(raw.maxHp);
         const targetKind =
@@ -841,11 +1078,28 @@ export class MultiplayerClient {
           mapId: drop.mapId || roomMapId,
           drop,
         };
+      } else if (raw.type === 'loot:pickup_result') {
+        const dropId = readNonEmptyString(raw.dropId) || readNonEmptyString(raw.id);
+        if (!dropId) return;
+        const claimedById = readNonEmptyString(raw.claimedById) || undefined;
+        const claimedByUid =
+          readNonEmptyString(raw.claimedByUid ?? raw.pickedByUid ?? raw.uid) || undefined;
+        const reason = readNonEmptyString(raw.reason ?? raw.error) || undefined;
+        normalized = {
+          type: 'loot:pickup_result',
+          mapId: readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId),
+          dropId,
+          ok: raw.ok !== false && raw.accepted !== false,
+          ...(claimedById ? { claimedById } : {}),
+          ...(claimedByUid ? { claimedByUid } : {}),
+          ...(reason ? { reason } : {}),
+        };
       } else if (raw.type === 'loot:despawn') {
         const dropId = readNonEmptyString(raw.dropId) || readNonEmptyString(raw.id);
         if (!dropId) return;
         const claimedById = readNonEmptyString(raw.claimedById) || undefined;
-        const claimedByUid = readNonEmptyString(raw.claimedByUid ?? raw.uid) || undefined;
+        const claimedByUid =
+          readNonEmptyString(raw.claimedByUid ?? raw.pickedByUid ?? raw.uid) || undefined;
         normalized = {
           type: 'loot:despawn',
           mapId: readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId),
@@ -860,7 +1114,13 @@ export class MultiplayerClient {
       } else if (raw.type === 'player_left') {
         const playerId = readNonEmptyString(raw.playerId) || readNonEmptyString(raw.id);
         if (!playerId) return;
-        this.knownPlayers.delete(playerId);
+        for (const [k, p] of this.knownPlayers.entries()) {
+          if (k === playerId || p.id === playerId) {
+            this.knownPlayers.delete(k);
+            this.lastSeenByKey.delete(k);
+            this.lastSeqByKey.delete(k);
+          }
+        }
         normalized = { type: 'player_left', playerId };
       } else if (raw.type === 'chat_message') {
         const message = normalizeChatMessage(raw);
@@ -1028,13 +1288,47 @@ export class MultiplayerClient {
   }
 
   public getKnownPlayersForMap(mapId: string): NetworkPlayerState[] {
+    this.pruneStalePlayers();
+    const selfUid = this.getSelfUid();
     const list: NetworkPlayerState[] = [];
     for (const p of this.knownPlayers.values()) {
+      if (isSelfPlayer(p, this.selfId, selfUid)) continue;
       if (!p.mapId || p.mapId === 'default' || p.mapId === mapId) {
         list.push(p);
       }
     }
     return list;
+  }
+
+  public sendLootSpawn(drop: {
+    mapId: string;
+    kind: WorldDropKind;
+    amount: number;
+    x: number;
+    y: number;
+    z: number;
+    ownerUid?: string;
+    gearTier?: ArmorSetTier;
+    gearPiece?: NetworkWorldDrop['gearPiece'];
+    upgradePlus?: number;
+  }): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Live XVer VPS sync-room.js strips nested `drop` fields; send FLAT fields so itemId/qty/x/y/z are preserved.
+    this.send({
+      type: 'loot:spawn',
+      mapId: drop.mapId,
+      itemId: drop.kind,
+      kind: drop.kind,
+      qty: Math.max(1, Math.round(drop.amount)),
+      amount: Math.max(1, Math.round(drop.amount)),
+      x: Math.round(drop.x * 100) / 100,
+      y: Math.round(drop.y * 100) / 100,
+      z: Math.round(drop.z * 100) / 100,
+      ...(drop.ownerUid ? { ownerUid: drop.ownerUid } : {}),
+      ...(drop.gearTier ? { gearTier: drop.gearTier } : {}),
+      ...(drop.gearPiece ? { gearPiece: drop.gearPiece } : {}),
+      ...(typeof drop.upgradePlus === 'number' ? { upgradePlus: drop.upgradePlus } : {}),
+    } as unknown as ClientToServerMessage);
   }
 
   public sendRoomJoin(player: NetworkPlayerState, animState?: string): void {
@@ -1078,6 +1372,8 @@ export class MultiplayerClient {
       type: 'player:move',
       mapId: player.mapId,
       uid,
+      name: player.name,
+      classId: player.characterClass || 'knight',
       x: player.x,
       y: player.y,
       z: player.z,
@@ -1093,6 +1389,9 @@ export class MultiplayerClient {
   }
 
   public sendSwitchMap(mapId: string, x: number, y: number, z: number, yaw: number): void {
+    this.knownPlayers.clear();
+    this.lastSeenByKey.clear();
+    this.lastSeqByKey.clear();
     if (this.lastJoinPayload) {
       this.lastJoinPayload = { ...this.lastJoinPayload, mapId, x, y, z, yaw };
     }
@@ -1118,6 +1417,8 @@ export class MultiplayerClient {
     this.selfId = null;
     this.connected = false;
     this.knownPlayers.clear();
+    this.lastSeenByKey.clear();
+    this.lastSeqByKey.clear();
     connectedClients.delete(this);
     if (!isConnected()) {
       lastDisconnectedAt = null;

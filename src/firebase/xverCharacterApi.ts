@@ -5,17 +5,25 @@ import type { CharacterClass, CharacterSlotId, PlayerSaveData } from '../game/ma
 export interface XverCharacterApiErrorPayload {
   error?: string;
   code?: string;
+  serverRevision?: number;
+  revision?: number;
+  saveRevision?: number;
+  save_revision?: number;
 }
 
 export class XverCharacterApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly serverRevision?: number;
 
-  constructor(message: string, status: number, code = 'xver_api_error') {
+  constructor(message: string, status: number, code = 'xver_api_error', serverRevision?: number) {
     super(message);
     this.name = 'XverCharacterApiError';
     this.status = status;
     this.code = code;
+    if (typeof serverRevision === 'number' && Number.isFinite(serverRevision) && serverRevision >= 0) {
+      this.serverRevision = Math.floor(serverRevision);
+    }
   }
 }
 
@@ -124,12 +132,17 @@ export function setXverSyncOnline(): void {
   xverSyncState.lastError = null;
 }
 
+export function formatXverDisconnectedError(detail?: string | null): string {
+  const clean = typeof detail === 'string' ? detail.replace(/\s+/g, ' ').trim().slice(0, 180) : '';
+  if (!clean) return XVER_DISCONNECTED_MESSAGE;
+  if (clean.includes(XVER_DISCONNECTED_MESSAGE)) return clean;
+  return `${XVER_DISCONNECTED_MESSAGE} [${clean}]`;
+}
+
 export function setXverSyncOffline(reason?: string): void {
   xverSyncState.online = false;
   xverSyncState.pendingSync = true;
-  xverSyncState.lastError = reason
-    ? `${XVER_DISCONNECTED_MESSAGE}: ${reason.slice(0, 120)}`
-    : XVER_DISCONNECTED_MESSAGE;
+  xverSyncState.lastError = formatXverDisconnectedError(reason);
 }
 
 /**
@@ -189,10 +202,21 @@ async function requestXverApi<T>(
 ): Promise<T> {
   const url = buildGameServerUrl(path);
 
+  const method = (init.method || 'GET').toUpperCase();
+  const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+  const defaultIdemKey =
+    isMutating && !init.headers?.['X-Idempotency-Key'] && !init.headers?.['x-idempotency-key']
+      ? createIdempotencyKey(`ak_${method.toLowerCase()}`)
+      : null;
+
   const attempt = async (forceRefresh: boolean): Promise<Response> => {
     const token = await getBearerToken(user, forceRefresh);
     if (!token) {
-      throw new XverCharacterApiError('ไม่พบโทเค็นยืนยันตัวตน Firebase กรุณาเข้าสู่ระบบใหม่', 401, 'missing_token');
+      throw new XverCharacterApiError(
+        'รอการยืนยันตัวตน/ล็อกอิน Firebase (HTTP 401: missing_token)',
+        401,
+        'missing_token',
+      );
     }
     const controller = new AbortController();
     const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
@@ -204,6 +228,7 @@ async function requestXverApi<T>(
         headers: {
           Authorization: `Bearer ${token}`,
           ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(defaultIdemKey ? { 'X-Idempotency-Key': defaultIdemKey } : {}),
           ...(init.headers ?? {}),
         },
       });
@@ -216,39 +241,76 @@ async function requestXverApi<T>(
   try {
     res = await attempt(false);
     if (res.status === 401) {
+      console.warn(`[XVerAPI] ${method} ${url} -> HTTP 401, retrying with refreshed Firebase ID token...`);
       res = await attempt(true);
     }
   } catch (err) {
     if (err instanceof XverCharacterApiError) throw err;
     const isAbort = err instanceof Error && err.name === 'AbortError';
-    const detail = isAbort ? 'timeout' : 'network_error';
+    const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+    const detail = isAbort
+      ? `timeout (${timeoutMs}ms)`
+      : `network_error${rawMsg ? `: ${rawMsg}` : ''}`;
+    console.error(`[XVerAPI] ${method} ${url} FAILED:`, { detail, err });
     setXverSyncOffline(detail);
-    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, detail);
+    throw new XverCharacterApiError(
+      formatXverDisconnectedError(detail),
+      0,
+      isAbort ? 'timeout' : 'network_error',
+    );
   }
 
   let body: (T & XverCharacterApiErrorPayload) | null = null;
+  let rawText = '';
   try {
-    body = (await res.json()) as T & XverCharacterApiErrorPayload;
+    rawText = await res.text();
+    body = rawText ? (JSON.parse(rawText) as T & XverCharacterApiErrorPayload) : null;
   } catch {
     body = null;
   }
 
   if (!res.ok) {
-    const msg =
+    const bodyErr =
       body && typeof body.error === 'string' && body.error.trim()
         ? body.error.trim()
-        : `เซิร์ฟเวอร์ XVer ตอบกลับผิดพลาด (HTTP ${res.status})`;
+        : '';
+    const snippet = rawText ? rawText.replace(/\s+/g, ' ').trim().slice(0, 140) : '';
+    const serverDetail = bodyErr || snippet || `HTTP ${res.status}`;
+    const httpDetail = `HTTP ${res.status}: ${serverDetail}`;
     const code = body && typeof body.code === 'string' ? body.code : `http_${res.status}`;
+    const rawServerRev = body
+      ? body.serverRevision ?? body.revision ?? body.saveRevision ?? body.save_revision
+      : undefined;
+    const serverRevision =
+      typeof rawServerRev === 'number' && Number.isFinite(rawServerRev) && rawServerRev >= 0
+        ? Math.floor(rawServerRev)
+        : undefined;
+    if (res.status === 409) {
+      // Expected optimistic-lock conflict; caller retries automatically with serverRevision + 1.
+      console.warn(`[XVerAPI] ${method} ${url} -> ${httpDetail}`, { status: res.status, code, serverRevision });
+    } else {
+      console.error(`[XVerAPI] ${method} ${url} -> ${httpDetail}`, { status: res.status, code, body: body ?? rawText.slice(0, 240) });
+    }
+    if (res.status === 401) {
+      // Do NOT lock the app into fake offline mode when waiting for login/token refresh.
+      setXverSyncOnline();
+      throw new XverCharacterApiError(
+        `รอการยืนยันตัวตน/ล็อกอิน Firebase (${httpDetail})`,
+        401,
+        code,
+        serverRevision,
+      );
+    }
     if (res.status >= 500) {
-      setXverSyncOffline(msg);
-      throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, res.status, code);
+      setXverSyncOffline(httpDetail);
+      throw new XverCharacterApiError(formatXverDisconnectedError(httpDetail), res.status, code, serverRevision);
     }
     setXverSyncOnline();
-    throw new XverCharacterApiError(msg, res.status, code);
+    throw new XverCharacterApiError(httpDetail, res.status, code, serverRevision);
   }
 
   if (!body) {
-    throw new XverCharacterApiError('ข้อมูลตอบกลับจากเซิร์ฟเวอร์ XVer ไม่ถูกต้อง', res.status, 'invalid_json');
+    throw new XverCharacterApiError('ข้อมูลตอบกลับจากเซิร์ฟเวอร์ XVer ไม่ถูกต้อง (invalid_json)', res.status, 'invalid_json');
   }
   setXverSyncOnline();
   return body;
@@ -380,6 +442,18 @@ function normalizeCharacterEntry(
     '';
   const displayName = typeof rawName === 'string' ? rawName.trim() : '';
   const level = Math.max(1, Math.round(Number(rawEntry.level ?? payload.level ?? 1) || 1));
+  const revCandidates = [
+    rawEntry.saveRevision,
+    rawEntry.revision,
+    rawEntry.save_revision,
+    rawEntry.serverRevision,
+    payload.saveRevision,
+    payload.revision,
+    payload.save_revision,
+  ]
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v >= 0);
+  const saveRevision = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : 0;
 
   const mergedPayload: Record<string, unknown> = {
     ...payload,
@@ -392,6 +466,7 @@ function normalizeCharacterEntry(
     characterClass: playableClass,
     ...(displayName ? { name: displayName, displayName } : {}),
     level,
+    ...(saveRevision > 0 ? { saveRevision, revision: saveRevision } : {}),
   };
   delete mergedPayload.payload;
 
@@ -500,9 +575,17 @@ export async function syncCharacterSlots(
     });
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
-    const detail = isAbort ? 'timeout' : 'network_error';
+    const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+    const detail = isAbort
+      ? 'timeout (12000ms)'
+      : `network_error${rawMsg ? `: ${rawMsg}` : ''}`;
+    console.error(`[XVerAPI] GET ${cleanBase}/api/characters FAILED:`, { detail, err });
     setXverSyncOffline(detail);
-    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, detail);
+    throw new XverCharacterApiError(
+      formatXverDisconnectedError(detail),
+      0,
+      isAbort ? 'timeout' : 'network_error',
+    );
   } finally {
     globalThis.clearTimeout(timer);
   }
@@ -519,14 +602,16 @@ export async function syncCharacterSlots(
     const msg =
       errObj && typeof errObj.error === 'string' && errObj.error.trim()
         ? errObj.error.trim()
-        : `เซิร์ฟเวอร์ XVer ตอบกลับผิดพลาด (HTTP ${res.status})`;
+        : `HTTP ${res.status}`;
+    const httpDetail = `HTTP ${res.status}: ${msg}`;
     const code = errObj && typeof errObj.code === 'string' ? errObj.code : `http_${res.status}`;
+    console.error(`[XVerAPI] GET ${cleanBase}/api/characters -> ${httpDetail}`, { status: res.status, code });
     if (res.status >= 500) {
-      setXverSyncOffline(msg);
-      throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, res.status, code);
+      setXverSyncOffline(httpDetail);
+      throw new XverCharacterApiError(formatXverDisconnectedError(httpDetail), res.status, code);
     }
     setXverSyncOnline();
-    throw new XverCharacterApiError(msg, res.status, code);
+    throw new XverCharacterApiError(httpDetail, res.status, code);
   }
 
   setXverSyncOnline();
@@ -540,15 +625,38 @@ export async function xverLoadCharacters(user: User): Promise<XverLoadCharacters
   return normalizeXverCharactersPayload(raw);
 }
 
+export function toVpsNumericSlot(slotId: CharacterSlotId | number | string): number {
+  const num = parseNumericSlotIndex(slotId);
+  if (num !== null) return num;
+  throw new XverCharacterApiError(`สล็อตตัวละครไม่ถูกต้อง: ${String(slotId)}`, 400, 'invalid_slot_or_uid');
+}
+
 export async function xverLoadSingleCharacter(
   user: User,
   slotId: CharacterSlotId,
 ): Promise<XverSingleCharacterResponse> {
-  return requestXverApi<XverSingleCharacterResponse>(
-    user,
-    `/api/characters/${encodeURIComponent(slotId)}`,
-    { method: 'GET' },
-  );
+  const numericSlot = toVpsNumericSlot(slotId);
+  try {
+    return await requestXverApi<XverSingleCharacterResponse>(
+      user,
+      `/api/characters/${numericSlot}`,
+      { method: 'GET' },
+    );
+  } catch (err) {
+    // Live XVer VPS may expose GET /api/characters without GET /api/characters/:slotId.
+    if (err instanceof XverCharacterApiError && err.status === 404) {
+      const all = await xverLoadCharacters(user);
+      const slotData = all.slots[slotId] ?? null;
+      return {
+        ok: true,
+        slotId,
+        character: slotData,
+        cash: all.user.cash,
+        serverTime: all.serverTime,
+      };
+    }
+    throw err;
+  }
 }
 
 export async function xverCheckCharacterName(
@@ -606,7 +714,8 @@ function normalizePutCharacterPayload<
     delete normalizedPayload.class_id;
     delete normalizedPayload.characterClass;
   }
-  console.log(`[xverUpdateCharacter] PUT /api/characters/${slotId} class ->`, {
+  const numericSlotForLog = parseNumericSlotIndex(slotId) ?? slotId;
+  console.log(`[xverUpdateCharacter] PUT /api/characters/${numericSlotForLog} class ->`, {
     classId: normalizedPayload.classId ?? null,
     class_id: normalizedPayload.class_id ?? null,
     characterClass: normalizedPayload.characterClass ?? null,
@@ -746,13 +855,38 @@ export function guardCharacterPatch(
   payload.gold = Math.max(0, Math.round(payload.gold as number));
   payload.saveRevision = Math.max(1, Math.round(payload.saveRevision as number));
 
+  const resolvedUid =
+    typeof _user === 'string'
+      ? _user.trim()
+      : _user && typeof _user === 'object' && 'uid' in _user && typeof _user.uid === 'string'
+        ? _user.uid.trim()
+        : typeof payload.userId === 'string'
+          ? payload.userId.trim()
+          : '';
+  const resolvedNumericSlot =
+    _slotId ? parseNumericSlotIndex(_slotId) : parseNumericSlotIndex(payload.slotId ?? payload.slot_id);
+
+  if (resolvedNumericSlot !== null) {
+    payload.slot_id = resolvedNumericSlot;
+  }
+  if (resolvedUid && !payload.userId) {
+    payload.userId = resolvedUid;
+  }
+
   const guarded: {
+    uid?: string;
+    slotId?: number;
+    slot_id?: number;
+    saveRevision: number;
     level: number;
     classId?: VpsCharacterClassId;
     class_id?: VpsCharacterClassId;
     characterClass?: VpsCharacterClassId;
     payload: Record<string, unknown>;
   } = {
+    ...(resolvedUid ? { uid: resolvedUid } : {}),
+    ...(resolvedNumericSlot !== null ? { slotId: resolvedNumericSlot, slot_id: resolvedNumericSlot } : {}),
+    saveRevision: payload.saveRevision as number,
     level: resolvedLevel,
     ...(resolvedClass
       ? {
@@ -767,7 +901,7 @@ export function guardCharacterPatch(
   const payloadKeys = Object.keys(payload);
   const rootKeys = Object.keys(guarded);
   console.log(
-    `[mp-patch] guardCharacterPatch class=${resolvedClass ?? '(omitted)'} -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`,
+    `[mp-patch] guardCharacterPatch slot=${resolvedNumericSlot ?? '(none)'} class=${resolvedClass ?? '(omitted)'} -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`,
   );
 
   if (payloadKeys.length === 0) {
@@ -776,6 +910,63 @@ export function guardCharacterPatch(
   }
 
   return guarded;
+}
+
+const inFlightPatchBySlot = new Map<string, Promise<unknown>>();
+
+function runSerializedSlotPatch<T>(slotKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = inFlightPatchBySlot.get(slotKey);
+  const next = (prev ? prev.catch(() => undefined) : Promise.resolve()).then(task);
+  inFlightPatchBySlot.set(slotKey, next);
+  return next.finally(() => {
+    if (inFlightPatchBySlot.get(slotKey) === next) {
+      inFlightPatchBySlot.delete(slotKey);
+    }
+  });
+}
+
+function normalizeMutateResponseCharacter(
+  res: XverMutateCharacterResponse,
+  fallbackSlotId: CharacterSlotId,
+): XverMutateCharacterResponse {
+  const rawChar =
+    res.character && typeof res.character === 'object' && !Array.isArray(res.character)
+      ? res.character
+      : {};
+  const rawPayload =
+    rawChar.payload && typeof rawChar.payload === 'object' && !Array.isArray(rawChar.payload)
+      ? (rawChar.payload as Record<string, unknown>)
+      : {};
+  const normalizedClass = resolveFirstCharacterClassId(
+    rawChar.classId,
+    rawChar.class_id,
+    rawChar.characterClass,
+    rawPayload.classId,
+    rawPayload.class_id,
+    rawPayload.characterClass,
+  );
+  const slotNum = parseNumericSlotIndex(
+    rawChar.slotId ?? rawChar.slot_id ?? res.slotId ?? fallbackSlotId,
+  );
+  const resolvedSlotKey = slotNum ? SLOT_INDEX_TO_KEY[slotNum - 1] : fallbackSlotId;
+  const mergedChar: Record<string, unknown> = {
+    ...rawPayload,
+    ...rawChar,
+    slotId: resolvedSlotKey,
+    slot_id: slotNum ?? (SLOT_INDEX_TO_KEY.indexOf(resolvedSlotKey) + 1 || 1),
+    ...(normalizedClass
+      ? {
+          classId: normalizedClass,
+          class_id: normalizedClass,
+          characterClass: normalizedClass,
+        }
+      : {}),
+  };
+  return {
+    ...res,
+    slotId: resolvedSlotKey,
+    character: mergedChar,
+  };
 }
 
 export async function patchCharacterProgress(
@@ -791,28 +982,102 @@ export async function patchCharacterProgress(
 ): Promise<XverMutateCharacterResponse> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     setXverSyncOffline('browser_offline');
-    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, 'offline');
+    throw new XverCharacterApiError(formatXverDisconnectedError('browser_offline'), 0, 'offline');
   }
-  const guarded = guardCharacterPatch(patch, user, slotId);
-  try {
-    const res = await requestXverApi<XverMutateCharacterResponse>(
-      user,
-      `/api/characters/${encodeURIComponent(slotId)}`,
-      {
+  const numericSlot = toVpsNumericSlot(slotId);
+  const slotKey = `${user.uid}:${numericSlot}`;
+  return runSerializedSlotPatch(slotKey, async () => {
+    const guarded = guardCharacterPatch(patch, user, slotId);
+    const path = `/api/characters/${numericSlot}`;
+    const bodyStr = JSON.stringify(guarded);
+    console.log(`[XVerAPI] PATCH ${buildGameServerUrl(path)}`, {
+      slotId,
+      numericSlot,
+      level: guarded.level,
+      classId: guarded.classId,
+      bytes: bodyStr.length,
+      saveRevision: guarded.payload.saveRevision,
+    });
+    try {
+      const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
         method: 'PATCH',
-        body: JSON.stringify(guarded),
-      },
-    );
-    console.log(`[mp-patch] ${slotId} 200 OK -> revision: ${res.revision}`);
-    return res;
-  } catch (err) {
-    if (err instanceof XverCharacterApiError) {
-      console.warn(`[mp-patch] ${slotId} PATCH status: ${err.status} code: ${err.code} msg: ${err.message}`);
-    } else {
-      console.warn(`[mp-patch] ${slotId} error:`, err);
+        body: bodyStr,
+      });
+      const res = normalizeMutateResponseCharacter(rawRes, slotId);
+      console.log(
+        `[mp-patch] ${slotId} 200 OK -> level: ${res.character?.level ?? guarded.level}, classId: ${res.character?.classId ?? guarded.classId}, revision: ${res.revision}`,
+      );
+      return res;
+    } catch (err) {
+      if (err instanceof XverCharacterApiError) {
+        console.warn(`[mp-patch] ${slotId} PATCH status: ${err.status} code: ${err.code} msg: ${err.message}`);
+      } else {
+        console.warn(`[mp-patch] ${slotId} error:`, err);
+      }
+      throw err;
     }
-    throw err;
+  });
+}
+
+export async function xverPutCharacter(
+  user: User,
+  slotId: CharacterSlotId,
+  payload: {
+    data: Record<string, unknown>;
+    classId?: string;
+    class_id?: string;
+    characterClass?: string;
+    preserveServerCash?: boolean;
+    lockName?: boolean;
+    displayName?: string;
+    setActive?: boolean;
+  },
+): Promise<XverMutateCharacterResponse> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    setXverSyncOffline('browser_offline');
+    throw new XverCharacterApiError(formatXverDisconnectedError('browser_offline'), 0, 'offline');
   }
+  const numericSlot = toVpsNumericSlot(slotId);
+  const slotKey = `${user.uid}:${numericSlot}`;
+  return runSerializedSlotPatch(slotKey, async () => {
+    const outgoing = normalizePutCharacterPayload(slotId, payload);
+    const guarded = guardCharacterPatch(
+      {
+        level: typeof outgoing.data.level === 'number' ? outgoing.data.level : undefined,
+        classId: outgoing.classId,
+        class_id: outgoing.class_id,
+        characterClass: outgoing.characterClass,
+        payload: {
+          ...outgoing.data,
+          ...(payload.preserveServerCash ? { preserveServerCash: true } : {}),
+          ...(payload.lockName ? { lockName: true } : {}),
+          ...(payload.displayName ? { displayName: payload.displayName } : {}),
+          ...(payload.setActive ? { setActive: true } : {}),
+        },
+      },
+      user,
+      slotId,
+    );
+    const path = `/api/characters/${numericSlot}`;
+    const bodyStr = JSON.stringify(guarded);
+    try {
+      const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
+        method: 'PUT',
+        body: bodyStr,
+      });
+      return normalizeMutateResponseCharacter(rawRes, slotId);
+    } catch (err) {
+      if (err instanceof XverCharacterApiError && err.status === 404) {
+        // Fallback seamlessly to PATCH /api/characters/:slotId when PUT is absent.
+        const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
+          method: 'PATCH',
+          body: bodyStr,
+        });
+        return normalizeMutateResponseCharacter(rawRes, slotId);
+      }
+      throw err;
+    }
+  });
 }
 
 export async function xverUpdateCharacter(
@@ -831,17 +1096,53 @@ export async function xverUpdateCharacter(
 ): Promise<XverMutateCharacterResponse> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     setXverSyncOffline('browser_offline');
-    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, 'offline');
+    throw new XverCharacterApiError(formatXverDisconnectedError('browser_offline'), 0, 'offline');
   }
-  const outgoing = normalizePutCharacterPayload(slotId, payload);
-  return requestXverApi<XverMutateCharacterResponse>(
-    user,
-    `/api/characters/${encodeURIComponent(slotId)}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify(outgoing),
-    },
-  );
+  const numericSlot = toVpsNumericSlot(slotId);
+  const slotKey = `${user.uid}:${numericSlot}`;
+  return runSerializedSlotPatch(slotKey, async () => {
+    const outgoing = normalizePutCharacterPayload(slotId, payload);
+    const guarded = guardCharacterPatch(
+      {
+        level: typeof outgoing.data.level === 'number' ? outgoing.data.level : undefined,
+        classId: outgoing.classId,
+        class_id: outgoing.class_id,
+        characterClass: outgoing.characterClass,
+        payload: {
+          ...outgoing.data,
+          ...(payload.preserveServerCash ? { preserveServerCash: true } : {}),
+          ...(payload.lockName ? { lockName: true } : {}),
+          ...(payload.displayName ? { displayName: payload.displayName } : {}),
+          ...(payload.setActive ? { setActive: true } : {}),
+        },
+      },
+      user,
+      slotId,
+    );
+    // Primary update endpoint on XVer VPS: PATCH /api/characters/:slotId (numeric slot 1..4)
+    const path = `/api/characters/${numericSlot}`;
+    const bodyStr = JSON.stringify(guarded);
+    console.log(`[XVerAPI] PATCH ${buildGameServerUrl(path)}`, {
+      slotId,
+      numericSlot,
+      level: guarded.level,
+      classId: guarded.classId,
+      bytes: bodyStr.length,
+      saveRevision: guarded.payload.saveRevision,
+    });
+    const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
+      method: 'PATCH',
+      body: bodyStr,
+    });
+    const res = normalizeMutateResponseCharacter(rawRes, slotId);
+    console.log(`[XVerAPI] PATCH ${slotId} 200 OK`, {
+      level: res.character?.level ?? guarded.level,
+      classId: res.character?.classId ?? guarded.classId,
+      revision: res.revision,
+      cash: res.cash,
+    });
+    return res;
+  });
 }
 
 export function patchCharacterProgressKeepalive(
@@ -878,16 +1179,19 @@ export function patchCharacterProgressKeepalive(
     return false;
   }
 
-  const url = buildGameServerUrl(`/api/characters/${encodeURIComponent(slotId)}`);
+  const url = buildGameServerUrl(`/api/characters/${toVpsNumericSlot(slotId)}`);
+  const bodyStr = JSON.stringify(guarded);
+  const byteLen = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(bodyStr).byteLength : bodyStr.length;
+  const useKeepalive = byteLen <= 58_000;
   try {
     void fetch(url, {
       method: 'PATCH',
-      keepalive: true,
+      ...(useKeepalive ? { keepalive: true } : {}),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(guarded),
+      body: bodyStr,
     })
       .then(async (res) => {
         if (!res.ok) {
@@ -909,7 +1213,7 @@ export function patchCharacterProgressKeepalive(
         }
         const json = (await res.json()) as XverMutateCharacterResponse;
         setXverSyncOnline();
-        console.log(`[mp-patch] ${slotId} saved (keepalive)`);
+        console.log(`[mp-patch] ${slotId} saved (${useKeepalive ? 'keepalive' : 'async'})`);
         callbacks?.onSuccess?.(json);
       })
       .catch((err) => {
@@ -951,27 +1255,48 @@ export function xverUpdateCharacterKeepalive(
     return false;
   }
   const outgoing = normalizePutCharacterPayload(slotId, payload);
-  const url = buildGameServerUrl(`/api/characters/${encodeURIComponent(slotId)}`);
+  const guarded = guardCharacterPatch(
+    {
+      level: typeof outgoing.data.level === 'number' ? outgoing.data.level : undefined,
+      classId: outgoing.classId,
+      class_id: outgoing.class_id,
+      characterClass: outgoing.characterClass,
+      payload: {
+        ...outgoing.data,
+        ...(payload.preserveServerCash ? { preserveServerCash: true } : {}),
+      },
+    },
+    user,
+    slotId,
+  );
+  const url = buildGameServerUrl(`/api/characters/${toVpsNumericSlot(slotId)}`);
+  const bodyStr = JSON.stringify(guarded);
+  const byteLen = typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(bodyStr).byteLength : bodyStr.length;
+  // Browsers silently abort fetch({ keepalive: true }) when body > 64KB; fall back cleanly.
+  const useKeepalive = byteLen <= 58_000;
   try {
     void fetch(url, {
-      method: 'PUT',
-      keepalive: true,
+      // Live XVer VPS implements PATCH /api/characters/:slotId (PUT returns HTTP 404).
+      method: 'PATCH',
+      ...(useKeepalive ? { keepalive: true } : {}),
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(outgoing),
+      body: bodyStr,
     })
       .then(async (res) => {
         if (!res.ok) {
+          const errText = await res.text().catch(() => '');
           if (res.status >= 500) {
-            setXverSyncOffline(`PUT HTTP ${res.status}`);
+            setXverSyncOffline(`PATCH HTTP ${res.status}`);
           } else {
             setXverSyncOnline();
           }
+          console.warn(`[mp-patch] ${slotId} PATCH keepalive HTTP ${res.status} (${byteLen}B): ${errText}`);
           callbacks?.onError?.(
             new XverCharacterApiError(
-              res.status >= 500 ? XVER_DISCONNECTED_MESSAGE : `HTTP ${res.status}`,
+              res.status >= 500 ? XVER_DISCONNECTED_MESSAGE : `HTTP ${res.status}: ${errText}`,
               res.status,
               `http_${res.status}`,
             ),
@@ -980,16 +1305,17 @@ export function xverUpdateCharacterKeepalive(
         }
         const json = (await res.json()) as XverMutateCharacterResponse;
         setXverSyncOnline();
-        console.log(`[mp-patch] ${slotId} saved (PUT keepalive)`);
+        console.log(`[mp-patch] ${slotId} saved (PATCH ${useKeepalive ? 'keepalive' : 'async'}, ${byteLen}B)`);
         callbacks?.onSuccess?.(json);
       })
       .catch((err) => {
-        setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_put_error');
+        console.warn(`[mp-patch] ${slotId} PATCH keepalive error (${byteLen}B):`, err);
+        setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_patch_error');
         callbacks?.onError?.(err);
       });
-    return true;
+    return useKeepalive;
   } catch (err) {
-    setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_put_dispatch_error');
+    setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_patch_dispatch_error');
     callbacks?.onError?.(err);
     return false;
   }
@@ -1001,7 +1327,7 @@ export async function xverDeleteCharacter(
 ): Promise<XverDeleteCharacterResponse> {
   return requestXverApi<XverDeleteCharacterResponse>(
     user,
-    `/api/characters/${encodeURIComponent(slotId)}`,
+    `/api/characters/${toVpsNumericSlot(slotId)}`,
     { method: 'DELETE' },
   );
 }
@@ -1010,20 +1336,51 @@ export async function xverSetActiveSlot(
   user: User,
   slotId: CharacterSlotId,
 ): Promise<void> {
-  await requestXverApi<{ ok: true }>(user, '/api/characters/meta/active-slot', {
-    method: 'PUT',
-    body: JSON.stringify({ slotId }),
-  });
+  const token = await getBearerToken(user, false).catch(() => '');
+  if (!token) {
+    console.warn(`[XVerAPI] PUT /api/characters/meta/active-slot skipped: waiting for Firebase ID token`);
+    return;
+  }
+  const numericSlot = toVpsNumericSlot(slotId);
+  try {
+    await requestXverApi<Record<string, unknown>>(user, '/api/characters/meta/active-slot', {
+      method: 'PUT',
+      body: JSON.stringify({ activeSlotId: numericSlot, slotId: numericSlot, slot_id: numericSlot }),
+    });
+  } catch (err) {
+    if (err instanceof XverCharacterApiError && (err.status === 404 || err.status === 401)) {
+      // Non-fatal: 404 when route is absent, 401 when waiting for login/token (do not lock offline).
+      console.warn(`[XVerAPI] PUT /api/characters/meta/active-slot -> HTTP ${err.status} (${err.code})`);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function xverSaveAccountCash(
   user: User,
   cash: number,
 ): Promise<XverMetaCashResponse> {
-  return requestXverApi<XverMetaCashResponse>(user, '/api/characters/meta/cash', {
-    method: 'PUT',
-    body: JSON.stringify({ cash }),
-  });
+  const token = await getBearerToken(user, false).catch(() => '');
+  if (!token) {
+    console.warn('[XVerAPI] PUT /api/characters/meta/cash skipped: waiting for Firebase ID token');
+    return { ok: true, cash, serverTime: Date.now() };
+  }
+  try {
+    return await requestXverApi<XverMetaCashResponse>(user, '/api/characters/meta/cash', {
+      method: 'PUT',
+      body: JSON.stringify({ cash }),
+    });
+  } catch (err) {
+    if (err instanceof XverCharacterApiError && err.status === 404) {
+      return { ok: true, cash, serverTime: Date.now() };
+    }
+    if (err instanceof XverCharacterApiError && err.status === 401) {
+      console.warn(`[XVerAPI] PUT /api/characters/meta/cash -> HTTP 401 (waiting for login/token)`);
+      throw err;
+    }
+    throw err;
+  }
 }
 
 export async function xverWipeCharacters(user: User): Promise<XverWipeResponse> {

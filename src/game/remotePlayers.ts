@@ -117,6 +117,9 @@ interface RemotePlayerEntry {
   nameBanner: ReturnType<typeof createBannerNameplateTexture>;
   nameSpriteMat: THREE.SpriteMaterial;
   lastUpdatedAt: number;
+  derivedSpeed: number;
+  actionName?: string;
+  lastActionAnimAt: number;
   highSkillVfx?: RemoteHighSkillVfxBundle;
 }
 
@@ -483,14 +486,14 @@ export class RemotePlayerManager {
   }
 
   public getPlayerPosition(playerId: string, out: THREE.Vector3): boolean {
-    const entry = this.entries.get(playerId);
+    const entry = this.findEntry(playerId);
     if (!entry) return false;
     out.copy(entry.char.group.position);
     return true;
   }
 
   public showChatBubble(playerId: string, text: string, durationSec = 5, isGm = false): void {
-    const entry = this.entries.get(playerId);
+    const entry = this.findEntry(playerId);
     if (!entry) return;
     const guildLift = entry.guildName?.trim() ? 0.1 : 0;
     const gmLift = entry.isGm ? 0.24 : 0;
@@ -633,13 +636,27 @@ export class RemotePlayerManager {
     return bestRayEntry ? this.entryToSummary(bestRayEntry) : null;
   }
 
-  public syncSnapshot(players: NetworkPlayerState[], selfId: string | null): void {
+  public syncSnapshot(
+    players: NetworkPlayerState[],
+    selfId: string | null,
+    selfUid: string | null = null,
+  ): void {
     const activeIds = new Set<string>();
+    const seenUids = new Set<string>();
     const now = performance.now();
 
     for (let i = 0; i < players.length; i++) {
       const p = players[i];
-      if (!p || !p.id || (selfId && p.id === selfId)) continue;
+      if (!p || !p.id) continue;
+      if (selfId && p.id === selfId) continue;
+      const safeUid = typeof p.accountUid === 'string' && p.accountUid.trim() ? p.accountUid.trim() : undefined;
+      if (selfUid && (p.id === selfUid || safeUid === selfUid)) continue;
+      // Canonical deduplication: never allow two clones with the same accountUid
+      if (safeUid) {
+        if (seenUids.has(safeUid)) continue;
+        seenUids.add(safeUid);
+      }
+
       const safeX = Number.isFinite(p.x) ? p.x : 0;
       const safeY = Number.isFinite(p.y) ? p.y : 0;
       const safeZ = Number.isFinite(p.z) ? p.z : 0;
@@ -661,10 +678,30 @@ export class RemotePlayerManager {
       const safeDead = Boolean(p.isDead);
       const safeSliding = Boolean(p.isSliding);
       const safeMapId = typeof p.mapId === 'string' ? p.mapId : '';
-      const safeUid = typeof p.accountUid === 'string' && p.accountUid ? p.accountUid : undefined;
-      activeIds.add(p.id);
+      const canonicalId = safeUid || p.id;
+      activeIds.add(canonicalId);
 
-      let entry = this.entries.get(p.id);
+      // Re-key if an entry previously existed under a socket ID for the same accountUid
+      let entry = this.entries.get(canonicalId);
+      if (!entry && (p.id !== canonicalId || safeUid)) {
+        const alt = this.findEntry(p.id) ?? (safeUid ? this.findEntry(safeUid) : undefined);
+        if (alt && alt.id !== canonicalId) {
+          this.entries.delete(alt.id);
+          alt.id = canonicalId;
+          this.entries.set(canonicalId, alt);
+          entry = alt;
+        }
+      }
+      // Enforce strictly 1 mesh per uid: remove any stray duplicate entry matching the same uid/id
+      if (entry && safeUid) {
+        for (const [otherKey, otherEntry] of Array.from(this.entries.entries())) {
+          if (otherKey === canonicalId) continue;
+          if (otherEntry.uid === safeUid || otherEntry.id === p.id) {
+            this.removePlayer(otherKey);
+          }
+        }
+      }
+
       if (!entry) {
         const char = new ArticulatedCharacter(this.textures);
         char.group.position.set(safeX, safeY, safeZ);
@@ -730,7 +767,7 @@ export class RemotePlayerManager {
         labelGroup.add(nameSprite);
 
         entry = {
-          id: p.id,
+          id: canonicalId,
           ...(safeUid ? { uid: safeUid } : {}),
           char,
           targetPos: new THREE.Vector3(safeX, safeY, safeZ),
@@ -765,9 +802,12 @@ export class RemotePlayerManager {
           nameBanner,
           nameSpriteMat,
           lastUpdatedAt: now,
+          derivedSpeed: 0,
+          actionName: p.actionName,
+          lastActionAnimAt: 0,
         };
         char.setMiningActive(entry.isMining);
-        this.entries.set(p.id, entry);
+        this.entries.set(canonicalId, entry);
       } else {
         if (safeUid) entry.uid = safeUid;
         entry.targetPos.set(safeX, safeY, safeZ);
@@ -863,6 +903,26 @@ export class RemotePlayerManager {
         }
         entry.isSliding = safeSliding;
 
+        const prevAction = entry.actionName;
+        entry.actionName = p.actionName;
+        // Fallback animation trigger from player:move animState if combat:cast didn't fire in last 350ms
+        if (
+          p.actionName &&
+          p.actionName !== prevAction &&
+          !safeDead &&
+          now - entry.lastActionAnimAt > 350
+        ) {
+          if (p.actionName === 'attack') {
+            entry.lastActionAnimAt = now;
+            entry.char.forceTriggerAttack(false, false);
+          } else if (p.actionName === 'jump') {
+            entry.lastActionAnimAt = now;
+            entry.vy = Math.max(entry.vy, 9.0);
+            entry.wasAirborne = true;
+            entry.char.setAirborneState(false, entry.vy, false);
+          }
+        }
+
         const nextMining = Boolean(p.isMining && !safeDead);
         entry.isMining = nextMining;
         entry.char.setMiningActive(nextMining);
@@ -877,19 +937,25 @@ export class RemotePlayerManager {
   }
 
   public removePlayer(playerId: string): void {
-    const entry = this.entries.get(playerId);
+    const entry = this.findEntry(playerId);
     if (!entry) return;
+    const key = entry.id;
     this.disposeHighSkillVfx(entry);
     this.scene.remove(entry.char.group);
     entry.char.dispose();
     entry.nameBanner.dispose();
     entry.nameSpriteMat.dispose();
-    this.entries.delete(playerId);
+    this.entries.delete(key);
+    if (playerId !== key) {
+      this.entries.delete(playerId);
+    }
   }
 
   public playAction(ev: RemoteActionPayload): void {
-    const entry = this.entries.get(ev.playerId);
+    const entry = this.findEntry(ev.playerId);
     if (!entry) return;
+    entry.lastActionAnimAt = performance.now();
+    entry.lastUpdatedAt = entry.lastActionAnimAt;
 
     if (typeof ev.aimYaw === 'number' && Number.isFinite(ev.aimYaw)) {
       entry.aimYaw = ev.aimYaw;
@@ -997,7 +1063,7 @@ export class RemotePlayerManager {
 
   public playCombatEffect(ev: CombatEffectPayload): void {
     const entry =
-      (ev.casterUid ? this.findEntry(ev.casterUid) : undefined) ?? this.entries.get(ev.casterId);
+      (ev.casterUid ? this.findEntry(ev.casterUid) : undefined) ?? this.findEntry(ev.casterId);
     if (!entry) return;
 
     const derivedAction: CombatCastAction = ev.action
@@ -1016,16 +1082,47 @@ export class RemotePlayerManager {
                   ? 'transform'
                   : 'skill';
 
+    // Live VPS strips targetPos/yaw from combat:cast; recover facing from dir, targetId monster, or current entry yaw
+    let resolvedYaw =
+      typeof ev.yaw === 'number' && Number.isFinite(ev.yaw) && Math.abs(ev.yaw) > 1e-4
+        ? ev.yaw
+        : ev.dir && (Math.abs(ev.dir.x) > 1e-4 || Math.abs(ev.dir.z) > 1e-4)
+          ? Math.atan2(ev.dir.x, ev.dir.z)
+          : entry.targetYaw;
+    let targetX = ev.targetPos && (Math.abs(ev.targetPos.x) > 1e-4 || Math.abs(ev.targetPos.z) > 1e-4)
+      ? ev.targetPos.x
+      : undefined;
+    let targetY = ev.targetPos && (Math.abs(ev.targetPos.x) > 1e-4 || Math.abs(ev.targetPos.z) > 1e-4)
+      ? ev.targetPos.y
+      : undefined;
+    let targetZ = ev.targetPos && (Math.abs(ev.targetPos.x) > 1e-4 || Math.abs(ev.targetPos.z) > 1e-4)
+      ? ev.targetPos.z
+      : undefined;
+    if (ev.targetId && this.getMonsters) {
+      const targetMob = this.getMonsters().find((m) => m.networkId === ev.targetId && m.state !== 'dead');
+      if (targetMob) {
+        targetX = targetMob.position.x;
+        targetY = targetMob.position.y;
+        targetZ = targetMob.position.z;
+        const pos = entry.char.group.position;
+        const dx = targetMob.position.x - pos.x;
+        const dz = targetMob.position.z - pos.z;
+        if (dx * dx + dz * dz > 0.01) {
+          resolvedYaw = Math.atan2(dx, dz);
+        }
+      }
+    }
+
     this.playAction({
       playerId: entry.id,
       action: derivedAction,
       comboStep: ev.comboStep,
       skillSlot: ev.skillSlot,
       skillId: derivedAction === 'skill' ? ev.skillId : undefined,
-      aimYaw: ev.yaw,
-      targetX: ev.targetPos?.x,
-      targetY: ev.targetPos?.y,
-      targetZ: ev.targetPos?.z,
+      aimYaw: resolvedYaw,
+      targetX,
+      targetY,
+      targetZ,
       isSlideCombo: ev.isSlideCombo,
       toSeraphic: ev.toSeraphic,
     });
@@ -1710,8 +1807,16 @@ export class RemotePlayerManager {
         this.lastCameraRight.set(-_tmpVec.z * invLen, 0, _tmpVec.x * invLen);
       }
     }
+    const nowMs = performance.now();
+    const staleIds: string[] = [];
     for (const entry of this.entries.values()) {
+      if (nowMs - entry.lastUpdatedAt > 22_000) {
+        staleIds.push(entry.id);
+        continue;
+      }
       const pos = entry.char.group.position;
+      const prevX = pos.x;
+      const prevZ = pos.z;
       const dx = entry.targetPos.x - pos.x;
       const dz = entry.targetPos.z - pos.z;
 
@@ -1754,9 +1859,15 @@ export class RemotePlayerManager {
         }
       }
 
-      const speed = Math.hypot(entry.vx, entry.vz);
+      // Live VPS player:move omits vx/vz; derive movement speed smoothly from actual displacement + animState
+      const rawVelSpeed = Math.hypot(entry.vx, entry.vz);
+      const frameDispSpeed = dt > 1e-4 ? Math.hypot(pos.x - prevX, pos.z - prevZ) / dt : 0;
+      const animHintRun = entry.actionName === 'run' || entry.actionName === 'walk';
+      const instSpeed = Math.max(rawVelSpeed, frameDispSpeed, animHintRun && !entry.isDead ? 5.2 : 0);
+      entry.derivedSpeed = THREE.MathUtils.damp(entry.derivedSpeed, instSpeed, 12, dt);
+      const speed = entry.derivedSpeed;
       const moveIntensity = THREE.MathUtils.clamp(speed / 7.4, 0, 1);
-      const isRunning = speed > 0.35;
+      const isRunning = speed > 0.35 || animHintRun;
 
       entry.char.update(
         dt,
@@ -1821,6 +1932,9 @@ export class RemotePlayerManager {
       const scaleMult = THREE.MathUtils.clamp(distToCam / 10.5, 0.72, 3.0);
       entry.labelGroup.scale.setScalar(scaleMult);
       entry.labelGroup.position.y = labelY + Math.max(0, scaleMult - 1) * 0.38;
+    }
+    for (let i = 0; i < staleIds.length; i++) {
+      this.removePlayer(staleIds[i]);
     }
   }
 

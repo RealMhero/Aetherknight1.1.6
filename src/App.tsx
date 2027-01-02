@@ -98,6 +98,7 @@ import { GAME_SERVER_URL } from './config/gameServerConfig';
 import {
   normalizeCharacterClassId,
   resolveFirstCharacterClassId,
+  setXverSyncOnline,
   syncCharacterSlots,
   toPlayableCharacterClass,
   XverCharacterApiError,
@@ -529,7 +530,7 @@ export function App() {
   const pendingFlushFollowupForceRef = useRef(false);
   const guildPointsSaveTimerRef = useRef<number | null>(null);
   const forceRepatchRef = useRef(false);
-  const CLOUD_SYNC_COOLDOWN_MS = 30_000;
+  const CLOUD_SYNC_COOLDOWN_MS = 4_000;
   const SAVE_THROTTLE_MS = 1_000;
   const isDirtyRef = useRef(false);
   const lastLocalDigestRef = useRef('');
@@ -1364,11 +1365,19 @@ export function App() {
       if (rawSnap.slotId !== activeSlotId) {
         return false;
       }
-      if (saved && saved.characterClass && rawSnap.characterClass !== saved.characterClass) {
+      const savedVpsClass = saved
+        ? resolveFirstCharacterClassId(saved.classId, saved.class_id, saved.characterClass)
+        : null;
+      const snapVpsClass = resolveFirstCharacterClassId(
+        rawSnap.classId,
+        rawSnap.class_id,
+        rawSnap.characterClass,
+      );
+      if (savedVpsClass && snapVpsClass && snapVpsClass !== savedVpsClass) {
         console.error('[flushPlayerProgress] Blocked cross-class snapshot write:', {
           activeSlotId,
-          expectedClass: saved.characterClass,
-          snapshotClass: rawSnap.characterClass,
+          expectedClass: savedVpsClass,
+          snapshotClass: snapVpsClass,
         });
         return false;
       }
@@ -1488,7 +1497,10 @@ export function App() {
         saveRevisionRef.current = nextRevision;
       }
 
-      const refreshNoticeFromQueue = (forcedReason?: CloudFallbackReason | null) => {
+      const refreshNoticeFromQueue = (
+        forcedReason?: CloudFallbackReason | null,
+        detailMessage?: string | null,
+      ) => {
         const pending = getPendingSyncStatusForUser(activeUser.uid);
         const effectiveReason = forcedReason ?? pending.reason;
         if (effectiveReason === 'quota') {
@@ -1497,11 +1509,11 @@ export function App() {
             pendingCount: Math.max(1, pending.count),
             message: 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
           });
-        } else if (pending.count > 0) {
+        } else if (detailMessage || pending.count > 0) {
           setCloudFallbackNotice({
             reason: effectiveReason ?? 'offline',
-            pendingCount: pending.count,
-            message: 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
+            pendingCount: Math.max(1, pending.count),
+            message: detailMessage || 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)',
           });
         } else {
           setCloudFallbackNotice(null);
@@ -1523,26 +1535,69 @@ export function App() {
             saveResult.fallbackReason === 'quota'
               ? 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)'
               : saveResult.errorMessage || 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)';
+          console.error('[save] flushPlayerProgress failed:', {
+            slotId: activeSlotId,
+            level: snap.level,
+            reason: saveResult.fallbackReason,
+            message: msg,
+          });
           setSaveErrorMessage(msg);
-          refreshNoticeFromQueue(saveResult.fallbackReason);
+          refreshNoticeFromQueue(saveResult.fallbackReason, msg);
           return false;
         }
 
+        setXverSyncOnline();
         if (appliedSessionKeyRef.current === expectedSessionKey) {
-          const syncedRevision = saveResult.revision;
-          if (typeof syncedRevision === 'number' && syncedRevision > saveRevisionRef.current) {
-            saveRevisionRef.current = syncedRevision;
-            const syncedSnap: PlayerSaveData = { ...snap, saveRevision: syncedRevision, updatedAt: now };
-            playerSaveRef.current = syncedSnap;
-            setPlayerSave(syncedSnap);
-            const syncedMap = { ...characterSlotsRef.current, [activeSlotId]: syncedSnap };
-            characterSlotsRef.current = syncedMap;
-            setCharacterSlots(syncedMap);
-          }
+          const syncedRevision =
+            typeof saveResult.revision === 'number' && Number.isFinite(saveResult.revision)
+              ? saveResult.revision
+              : saveRevisionRef.current;
+          saveRevisionRef.current = Math.max(saveRevisionRef.current, syncedRevision);
+          const vpsChar = saveResult.character;
+          const vpsClass = vpsChar
+            ? resolveFirstCharacterClassId(vpsChar.classId, vpsChar.class_id, vpsChar.characterClass)
+            : null;
+          const vpsSlotKey =
+            vpsChar && typeof vpsChar.slotId === 'string' && (CHARACTER_SLOT_IDS as readonly string[]).includes(vpsChar.slotId)
+              ? (vpsChar.slotId as CharacterSlotId)
+              : activeSlotId;
+          const syncedSnap: PlayerSaveData = {
+            ...snap,
+            slotId: vpsSlotKey,
+            ...(vpsChar && typeof vpsChar.level === 'number' && Number.isFinite(vpsChar.level) && vpsChar.level >= 1
+              ? { level: vpsChar.level }
+              : {}),
+            ...(vpsChar && typeof vpsChar.exp === 'number' && Number.isFinite(vpsChar.exp)
+              ? { exp: vpsChar.exp }
+              : {}),
+            ...(vpsChar && typeof vpsChar.gold === 'number' && Number.isFinite(vpsChar.gold)
+              ? { gold: vpsChar.gold }
+              : {}),
+            ...(vpsChar && typeof vpsChar.cash === 'number' && Number.isFinite(vpsChar.cash)
+              ? { cash: vpsChar.cash }
+              : {}),
+            ...(vpsClass
+              ? {
+                  classId: vpsClass,
+                  class_id: vpsClass,
+                  characterClass: toPlayableCharacterClass(vpsClass),
+                }
+              : {}),
+            saveRevision: saveRevisionRef.current,
+            updatedAt:
+              vpsChar && typeof vpsChar.updatedAt === 'number' && Number.isFinite(vpsChar.updatedAt)
+                ? vpsChar.updatedAt
+                : now,
+          };
+          playerSaveRef.current = syncedSnap;
+          setPlayerSave(syncedSnap);
+          const syncedMap = { ...characterSlotsRef.current, [vpsSlotKey]: syncedSnap };
+          characterSlotsRef.current = syncedMap;
+          setCharacterSlots(syncedMap);
           isDirtyRef.current = false;
           lastSavedDigestRef.current = digest;
           lastSavedCountersRef.current = {
-            level: snap.level,
+            level: syncedSnap.level,
             bossesSlain: snap.bossesSlain,
             monstersSlain: snap.monstersSlain,
             mapId: snap.lastMapId,
@@ -1555,7 +1610,7 @@ export function App() {
             gearItemsCount,
             bossCores,
             crystalSeals,
-            cash: cashVal,
+            cash: syncedSnap.cash ?? cashVal,
             transformQuestStatus: transformStatus,
             storyCompletedCount,
           };
@@ -1563,16 +1618,39 @@ export function App() {
         setSaveStatus('saved');
         setLastSavedAt(Date.now());
         setSaveErrorMessage(null);
+        setCloudFallbackNotice(null);
         if (getPendingSyncStatusForUser(activeUser.uid).count > 0) {
-          void flushPendingSyncQueue(activeUser).then((drain) => {
-            refreshNoticeFromQueue(drain.hitQuota ? 'quota' : drain.lastErrorReason);
-          });
-        } else {
-          setCloudFallbackNotice(null);
+          void flushPendingSyncQueue(activeUser);
         }
         void fetchDashboardStats(GAME_SERVER_URL, 'all', 20);
         return true;
       } catch (err) {
+        if (err instanceof XverCharacterApiError && err.status === 409) {
+          const bumpedRev = Math.max(
+            saveRevisionRef.current + 1,
+            (typeof err.serverRevision === 'number' ? err.serverRevision : 0) + 1,
+          );
+          saveRevisionRef.current = bumpedRev;
+          try {
+            const retryResult = await saveCharacterSlotSmart(
+              activeUser,
+              activeSlotId,
+              { ...snap, saveRevision: bumpedRev },
+              { updatedAtMs: Date.now(), forceUpload: true },
+            );
+            if (retryResult.syncedToCloud) {
+              setXverSyncOnline();
+              saveRevisionRef.current = Math.max(saveRevisionRef.current, retryResult.revision);
+              setSaveStatus('saved');
+              setLastSavedAt(Date.now());
+              setSaveErrorMessage(null);
+              setCloudFallbackNotice(null);
+              return true;
+            }
+          } catch {
+            // Fall through to normal error handling below
+          }
+        }
         if (appliedSessionKeyRef.current === expectedSessionKey) {
           if (saveRevisionRef.current === nextRevision) {
             saveRevisionRef.current = prevRevision;
@@ -1668,7 +1746,15 @@ export function App() {
 
         const rawSnap = engine.getPlayerSaveSnapshot(activeUser.uid, fallbackName, nextPrefs);
         if (rawSnap.slotId !== engineSlotId) return false;
-        if (saved && saved.characterClass && rawSnap.characterClass !== saved.characterClass) {
+        const savedVpsClass = saved
+          ? resolveFirstCharacterClassId(saved.classId, saved.class_id, saved.characterClass)
+          : null;
+        const snapVpsClass = resolveFirstCharacterClassId(
+          rawSnap.classId,
+          rawSnap.class_id,
+          rawSnap.characterClass,
+        );
+        if (savedVpsClass && snapVpsClass && snapVpsClass !== savedVpsClass) {
           return false;
         }
 
@@ -1904,14 +1990,37 @@ export function App() {
       engineRef.current?.setPaused(true);
       setExitCountdown({ mode, secondsLeft: 3, saveState: 'saving' });
 
-      // Fire a single non-blocking localStorage + keepalive POST immediately so frame stays smooth & data is safe
-      const keepaliveDispatched = flushImmediateKeepaliveSave(mode);
-      if (keepaliveDispatched) {
-        setExitCountdown((prev) => (prev ? { ...prev, saveState: 'saved' } : prev));
-      } else {
-        setExitCountdown((prev) => (prev ? { ...prev, saveState: 'error' } : prev));
-      }
-      const savePromise = Promise.resolve(keepaliveDispatched);
+      // Await a real SQLite PUT save during the 3s countdown (with keepalive backup if page closes mid-save)
+      const savePromise: Promise<boolean> = Promise.race([
+        flushPlayerProgress(true)
+          .then((ok) => {
+            if (ok) {
+              if (exitCountdownTokenRef.current === myToken) {
+                setExitCountdown((prev) => (prev ? { ...prev, saveState: 'saved' } : prev));
+              }
+              return true;
+            }
+            const fallbackOk = flushImmediateKeepaliveSave(`${mode}_fallback`);
+            if (exitCountdownTokenRef.current === myToken) {
+              setExitCountdown((prev) =>
+                prev ? { ...prev, saveState: fallbackOk ? 'saved' : 'error' } : prev,
+              );
+            }
+            return fallbackOk;
+          })
+          .catch(() => {
+            const fallbackOk = flushImmediateKeepaliveSave(`${mode}_err_fallback`);
+            if (exitCountdownTokenRef.current === myToken) {
+              setExitCountdown((prev) =>
+                prev ? { ...prev, saveState: fallbackOk ? 'saved' : 'error' } : prev,
+              );
+            }
+            return fallbackOk;
+          }),
+        new Promise<boolean>((resolve) => {
+          window.setTimeout(() => resolve(flushImmediateKeepaliveSave(`${mode}_timeout`)), 3500);
+        }),
+      ]);
 
       let remaining = 3;
       exitCountdownTimerRef.current = window.setInterval(() => {
@@ -1940,7 +2049,7 @@ export function App() {
         });
       }, 1000);
     },
-    [flushImmediateKeepaliveSave],
+    [flushImmediateKeepaliveSave, flushPlayerProgress],
   );
 
   const handleSignOut = useCallback(async () => {
@@ -2023,11 +2132,56 @@ export function App() {
             if (!forceRes.syncedToCloud) {
               saveVerifiedOk = false;
               saveErrDetail = forceRes.errorMessage;
+            } else if (forceRes.character) {
+              const vpsChar = forceRes.character;
+              const vpsClass = resolveFirstCharacterClassId(
+                vpsChar.classId,
+                vpsChar.class_id,
+                vpsChar.characterClass,
+              );
+              const vpsSlotKey =
+                typeof vpsChar.slotId === 'string' && (CHARACTER_SLOT_IDS as readonly string[]).includes(vpsChar.slotId)
+                  ? (vpsChar.slotId as CharacterSlotId)
+                  : nextSel;
+              const syncedSave: PlayerSaveData = {
+                ...nextSave,
+                slotId: vpsSlotKey,
+                ...(typeof vpsChar.level === 'number' && Number.isFinite(vpsChar.level) && vpsChar.level >= 1
+                  ? { level: vpsChar.level }
+                  : {}),
+                ...(typeof vpsChar.exp === 'number' && Number.isFinite(vpsChar.exp)
+                  ? { exp: vpsChar.exp }
+                  : {}),
+                ...(typeof vpsChar.gold === 'number' && Number.isFinite(vpsChar.gold)
+                  ? { gold: vpsChar.gold }
+                  : {}),
+                ...(typeof vpsChar.cash === 'number' && Number.isFinite(vpsChar.cash)
+                  ? { cash: vpsChar.cash }
+                  : {}),
+                ...(vpsClass
+                  ? {
+                      classId: vpsClass,
+                      class_id: vpsClass,
+                      characterClass: toPlayableCharacterClass(vpsClass),
+                    }
+                  : {}),
+                saveRevision: forceRes.revision,
+                updatedAt:
+                  typeof vpsChar.updatedAt === 'number' && Number.isFinite(vpsChar.updatedAt)
+                    ? vpsChar.updatedAt
+                    : Date.now(),
+              };
+              playerSaveRef.current = syncedSave;
+              setPlayerSave(syncedSave);
+              const syncedMap = { ...characterSlotsRef.current, [vpsSlotKey]: syncedSave };
+              characterSlotsRef.current = syncedMap;
+              setCharacterSlots(syncedMap);
             }
           }
         }
 
         if (saveVerifiedOk) {
+          setXverSyncOnline();
           setSaveStatus('saved');
           setLastSavedAt(Date.now());
           setSaveErrorMessage(null);
@@ -2037,7 +2191,7 @@ export function App() {
           setSaveStatus('error');
           setSaveErrorMessage(
             saveErrDetail
-              ? `เชื่อมต่อ Save API ไม่สำเร็จ (${saveErrDetail}) — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)`
+              ? saveErrDetail
               : 'เชื่อมต่อ Save API ไม่สำเร็จ — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)',
           );
           return false;
@@ -3281,7 +3435,7 @@ export function App() {
       setPlayerSave(chosen);
       playerSaveRef.current = chosen;
       if (activeUser && chosen) {
-        void setActiveCharacterSlot(activeUser, slotId);
+        void setActiveCharacterSlot(activeUser, slotId).catch(() => undefined);
       }
     },
     [cancelPendingFlush, user],
@@ -3396,7 +3550,7 @@ export function App() {
         setPlayerSave(fallbackSave);
         playerSaveRef.current = fallbackSave;
         if (fallbackSlot) {
-          void setActiveCharacterSlot(activeUser, fallbackSlot);
+          void setActiveCharacterSlot(activeUser, fallbackSlot).catch(() => undefined);
         }
         return next;
       });
@@ -3479,7 +3633,7 @@ export function App() {
         setPlayerSave(slotSave);
         saveRevisionRef.current = Math.max(0, Math.floor(slotSave.saveRevision ?? 0));
         lastTradeIdRef.current = slotSave.lastTradeId;
-        void setActiveCharacterSlot(activeUser, slotId);
+        void setActiveCharacterSlot(activeUser, slotId).catch(() => undefined);
 
         const diedBeforeClose = slotSave.playerHp <= 0;
         const exitedFromDungeon = !diedBeforeClose && slotSave.lastMapId === DEMON_DUNGEON_MAP_ID;
@@ -3678,9 +3832,12 @@ export function App() {
 
   const executeSwitchCharacter = useCallback(async (skipFlush = false) => {
     setBlacksmithOpen(false);
-    // Mandatory Hook #1: save current character immediately (non-blocking localStorage + keepalive POST) before switching
+    // Mandatory Hook #1: await full SQLite save before switching characters (with keepalive backup)
     if (!skipFlush && screenRef.current === 'playing') {
-      flushImmediateKeepaliveSave('executeSwitchCharacter');
+      const ok = await flushPlayerProgress(true).catch(() => false);
+      if (!ok) {
+        flushImmediateKeepaliveSave('executeSwitchCharacter');
+      }
     }
     cancelPendingFlush();
     appliedSessionKeyRef.current = null;
@@ -3746,7 +3903,7 @@ export function App() {
         );
       }
     }
-  }, [cancelPendingFlush, flushImmediateKeepaliveSave, user]);
+  }, [cancelPendingFlush, flushImmediateKeepaliveSave, flushPlayerProgress, user]);
 
   const handleSwitchCharacter = useCallback(() => {
     if (screenRef.current === 'playing') {
@@ -4649,6 +4806,7 @@ export function App() {
   const handleGmSetLevel = useCallback(
     (level: number) => {
       engineRef.current?.gmSetLevel(level);
+      isDirtyRef.current = true;
       void flushPlayerProgress(true);
     },
     [flushPlayerProgress],

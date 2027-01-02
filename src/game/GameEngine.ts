@@ -3259,9 +3259,15 @@ export class FantasyGameEngine {
       type: 'combat:cast',
       roomId: this.mapData.mapId,
       mapId: this.mapData.mapId,
+      uid: casterUid,
       casterUid,
       classId,
       targetId,
+      dir: {
+        x: Math.round(Math.sin(yaw) * 1000) / 1000,
+        y: 0,
+        z: Math.round(Math.cos(yaw) * 1000) / 1000,
+      },
       skillId: params.skillId,
       level: this.playerLevel,
       targetPos,
@@ -7758,6 +7764,9 @@ export class FantasyGameEngine {
   }
 
   private handleServerMessage(msg: ServerToClientMessage): void {
+    if (this.handleUnifiedRoomEvent(msg)) {
+      return;
+    }
     if (msg.type === 'chat_message') {
       if (this.seenChatIds.has(msg.message.id)) return;
       this.seenChatIds.add(msg.message.id);
@@ -7797,39 +7806,7 @@ export class FantasyGameEngine {
       return;
     }
 
-    if (msg.type === 'room:snapshot') {
-      if (msg.selfId) {
-        this.selfNetId = msg.selfId;
-      }
-      if (Number.isFinite(msg.serverTime)) {
-        this.updateServerTimeOffset(msg.serverTime);
-      }
-      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) {
-        this.emitHudSnapshot();
-        return;
-      }
-      const nextOnlineList = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
-      this.onlinePlayersList = nextOnlineList;
-      const safeOnlineTotal = Number.isFinite(msg.onlineTotal) ? Math.max(1, Math.round(msg.onlineTotal)) : 1;
-      this.onlineCount = Math.max(safeOnlineTotal, nextOnlineList.length + 1);
-      if (Array.isArray(msg.monsters) && msg.monsters.length > 0) {
-        this.reconcileNetworkMonsters(msg.monsters, true);
-      }
-      const visiblePlayers = (Array.isArray(msg.players) ? msg.players : []).filter(
-        (p) =>
-          (!p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId) &&
-          p.id !== this.selfNetId &&
-          !(this.activeUserId && p.accountUid && p.accountUid === this.activeUserId),
-      );
-      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId);
-      if (Array.isArray(msg.drops)) {
-        this.worldDrops?.syncDrops(msg.drops);
-      }
-      this.emitHudSnapshot();
-      return;
-    }
-
-    if (msg.type === 'player:join' || msg.type === 'player:move') {
+    if (msg.type === 'player:join') {
       if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
       const incoming = msg.player;
       const isSelf =
@@ -7843,25 +7820,24 @@ export class FantasyGameEngine {
             p.id !== this.selfNetId &&
             !(this.activeUserId && (p.id === this.activeUserId || p.accountUid === this.activeUserId)),
         );
-      this.remotePlayers?.syncSnapshot(roomPlayers, this.selfNetId);
-      if (msg.type === 'player:join') {
-        const nextOnline = [
-          ...this.onlinePlayersList.filter((p) => p.id !== incoming.id),
-          {
-            id: incoming.id,
-            ...(incoming.accountUid ? { uid: incoming.accountUid } : {}),
-            name: incoming.name,
-            level: incoming.level,
-            characterClass: incoming.characterClass,
-            mapId: incoming.mapId || this.mapData.mapId,
-            hp: Math.max(0, Math.round(incoming.hp)),
-            maxHp: Math.max(1, Math.round(incoming.maxHp)),
-          },
-        ];
-        this.onlinePlayersList = nextOnline;
-        this.onlineCount = Math.max(1, nextOnline.length + 1);
-        this.emitHudSnapshot();
-      }
+      this.remotePlayers?.syncSnapshot(roomPlayers, this.selfNetId, this.activeUserId);
+      const incomingKey = incoming.accountUid || incoming.id;
+      const nextOnline = [
+        ...this.onlinePlayersList.filter((p) => (p.uid || p.id) !== incomingKey && p.id !== incoming.id),
+        {
+          id: incoming.id,
+          ...(incoming.accountUid ? { uid: incoming.accountUid } : {}),
+          name: incoming.name,
+          level: incoming.level,
+          characterClass: incoming.characterClass,
+          mapId: incoming.mapId || this.mapData.mapId,
+          hp: Math.max(0, Math.round(incoming.hp)),
+          maxHp: Math.max(1, Math.round(incoming.maxHp)),
+        },
+      ];
+      this.onlinePlayersList = nextOnline;
+      this.onlineCount = Math.max(1, nextOnline.length + 1);
+      this.emitHudSnapshot();
       return;
     }
 
@@ -7894,10 +7870,18 @@ export class FantasyGameEngine {
       if (Number.isFinite(msg.serverTime)) {
         this.updateServerTimeOffset(msg.serverTime);
       }
-      const nextOnlineList = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+      const rawOnlineInit = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+      const seenOnlineInit = new Set<string>();
+      const nextOnlineList = rawOnlineInit.filter((p) => {
+        if (this.selfNetId && p.id === this.selfNetId) return false;
+        if (this.activeUserId && (p.id === this.activeUserId || p.uid === this.activeUserId)) return false;
+        const k = p.uid || p.id;
+        if (!k || seenOnlineInit.has(k)) return false;
+        seenOnlineInit.add(k);
+        return true;
+      });
       this.onlinePlayersList = nextOnlineList;
-      const safeOnlineTotal = Number.isFinite(msg.onlineTotal) ? Math.max(1, Math.round(msg.onlineTotal)) : 1;
-      this.onlineCount = Math.max(safeOnlineTotal, nextOnlineList.length + 1);
+      this.onlineCount = Math.max(1, nextOnlineList.length + 1);
       if (Array.isArray(msg.chatHistory) && msg.chatHistory.length > 0) {
         const dedupedHistory: ChatMessage[] = [];
         for (const m of msg.chatHistory.slice(-100)) {
@@ -7924,9 +7908,12 @@ export class FantasyGameEngine {
         this.bossSpawnTimer = msg.bossNextSpawnSec;
       }
       const visiblePlayers = (Array.isArray(msg.players) ? msg.players : []).filter(
-        (p) => !p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId,
+        (p) =>
+          (!p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId) &&
+          p.id !== this.selfNetId &&
+          !(this.activeUserId && (p.id === this.activeUserId || p.accountUid === this.activeUserId)),
       );
-      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId);
+      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId, this.activeUserId);
       if (Array.isArray(msg.drops) && msg.drops.length > 0) {
         this.worldDrops?.syncDrops(msg.drops);
       }
@@ -7949,10 +7936,18 @@ export class FantasyGameEngine {
       if (Number.isFinite(msg.serverTime)) {
         this.updateServerTimeOffset(msg.serverTime);
       }
-      const nextOnlineList = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+      const rawOnlineTick = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+      const seenOnlineTick = new Set<string>();
+      const nextOnlineList = rawOnlineTick.filter((p) => {
+        if (this.selfNetId && p.id === this.selfNetId) return false;
+        if (this.activeUserId && (p.id === this.activeUserId || p.uid === this.activeUserId)) return false;
+        const k = p.uid || p.id;
+        if (!k || seenOnlineTick.has(k)) return false;
+        seenOnlineTick.add(k);
+        return true;
+      });
       this.onlinePlayersList = nextOnlineList;
-      const safeOnlineTotal = Number.isFinite(msg.onlineTotal) ? Math.max(1, Math.round(msg.onlineTotal)) : 1;
-      this.onlineCount = Math.max(safeOnlineTotal, nextOnlineList.length + 1);
+      this.onlineCount = Math.max(1, nextOnlineList.length + 1);
       if (this.partyState && nextOnlineList.length > 0) {
         let partyChanged = false;
         const nextMembers = this.partyState.members.map((m) => {
@@ -8005,9 +8000,12 @@ export class FantasyGameEngine {
         this.applyServerDungeonTimer(msg.dungeonTimer, false, false);
       }
       const visiblePlayers = (Array.isArray(msg.players) ? msg.players : []).filter(
-        (p) => !p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId,
+        (p) =>
+          (!p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId) &&
+          p.id !== this.selfNetId &&
+          !(this.activeUserId && (p.id === this.activeUserId || p.accountUid === this.activeUserId)),
       );
-      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId);
+      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId, this.activeUserId);
       return;
     }
 
@@ -8428,125 +8426,12 @@ export class FantasyGameEngine {
       return;
     }
 
-    if (msg.type === 'combat:effect' || msg.type === 'combat:cast') {
+    if (msg.type === 'combat:effect') {
       const isSelfCast =
         (this.selfNetId && msg.casterId === this.selfNetId) ||
         Boolean(this.activeUserId && (msg.casterUid === this.activeUserId || msg.casterId === this.activeUserId));
       if (!isSelfCast) {
         this.remotePlayers?.playCombatEffect(msg);
-      }
-      return;
-    }
-
-    if (msg.type === 'combat:hit') {
-      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
-      const isSelfTarget =
-        msg.targetKind === 'player' &&
-        ((this.selfNetId && msg.targetId === this.selfNetId) ||
-          Boolean(this.activeUserId && msg.targetId === this.activeUserId));
-      const isMine =
-        (this.selfNetId && msg.attackerId === this.selfNetId) ||
-        Boolean(this.activeUserId && (msg.attackerUid === this.activeUserId || msg.attackerId === this.activeUserId));
-      if (isSelfTarget) {
-        if (typeof msg.hp === 'number' && Number.isFinite(msg.hp)) {
-          const maxHp = Math.max(1, msg.maxHp ?? this.getPlayerStats().maxHp);
-          this.playerHp = Math.max(0, Math.min(maxHp, Math.round(msg.hp)));
-          if (this.playerHp <= 0 && !this.isPlayerDead) {
-            this.triggerPlayerDeath(false);
-          }
-          this.hudThrottle = 1;
-        }
-        _scratchOrigin.set(this.charPos.x, this.charPos.y + 1.35, this.charPos.z);
-        this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, true);
-        this.world.spawnPunchSparks(_scratchOrigin, _scratchUp, msg.isCrit ? 20 : 12, msg.isCrit ? 0xfef08a : 0xfb7185);
-        return;
-      }
-      if (msg.targetKind === 'player') {
-        if (this.remotePlayers?.getPlayerPosition(msg.targetId, _scratchOrigin)) {
-          _scratchOrigin.y += 1.35;
-          if (!isMine) {
-            this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, true);
-          }
-          this.world.spawnPunchSparks(_scratchOrigin, _scratchUp, msg.isCrit ? 20 : 12, msg.isCrit ? 0xfef08a : 0xfb7185);
-        }
-        return;
-      }
-      const net = this.netMonstersMap.get(msg.targetId);
-      if (net) {
-        if (typeof msg.hp === 'number') net.hp = msg.hp;
-        if (msg.killed) net.state = 'dead';
-      }
-      const mob = this.monsterByNetId.get(msg.targetId);
-      if (mob) {
-        if (typeof msg.hp === 'number' && Number.isFinite(msg.hp)) {
-          mob.hp = msg.hp;
-        }
-        _scratchOrigin.set(mob.position.x, mob.position.y + mob.stats.hpBarHeight * 0.5, mob.position.z);
-        const isNearRemoteDmg =
-          Math.hypot(mob.position.x - this.charPos.x, mob.position.z - this.charPos.z) <= 14 &&
-          Math.abs(mob.position.y - this.charPos.y) <= 5.5;
-        if (!isMine && isNearRemoteDmg) {
-          this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, false);
-        }
-        const hasAttackerPos = isMine
-          ? (_scratchDir.copy(this.charPos), true)
-          : Boolean(this.remotePlayers?.getPlayerPosition(msg.attackerId, _scratchDir));
-        const dir = hasAttackerPos
-          ? _scratchDir.subVectors(mob.position, _scratchDir).setY(0.25)
-          : _scratchDir.set(0, 0.3, 1);
-        if (dir.lengthSq() < 0.01) dir.set(0, 0.3, 1);
-        else dir.normalize();
-        this.world.spawnPunchSparks(
-          _scratchOrigin,
-          dir,
-          msg.killed ? 34 : msg.isCrit ? 28 : 18,
-          msg.isCrit ? 0xfef08a : 0x7dd3fc,
-        );
-        if (msg.killed) {
-          mob.markDeadFromNetwork();
-          mob.setLocked(false);
-          if (this.lockedTarget === mob) {
-            this.setLockedTarget(null);
-          }
-        }
-      }
-      if (isMine) {
-        if (msg.damage > this.highestDamage) {
-          this.highestDamage = msg.damage;
-        }
-        if (msg.killed) {
-          this.monstersSlain++;
-          if (mob?.isBoss) this.bossesSlain++;
-          this.recordMonsterKillForQuests(mob?.level ?? 0, mob?.kind, Boolean(mob?.isBoss));
-          this.playMonsterHitSfx(
-            Boolean(mob?.isBoss),
-            msg.isCrit,
-            true,
-            this.lastHitSourceKind,
-            mob?.kind,
-          );
-          if (!msg.partyShared) {
-            this.awardMonsterKillExp(
-              mob?.name ?? 'มอนสเตอร์',
-              mob?.level ?? 1,
-              msg.xpReward ?? mob?.xpReward ?? 24,
-              Boolean(mob?.isBoss),
-            );
-          }
-          this.sendImmediatePlayerState();
-          this.emitHudSnapshot();
-        } else {
-          this.playMonsterHitSfx(
-            Boolean(mob?.isBoss),
-            msg.isCrit,
-            false,
-            this.lastHitSourceKind,
-            mob?.kind,
-          );
-          if (mob && mob.state !== 'dead' && (!this.lockedTarget || this.lockedTarget.state === 'dead')) {
-            this.setLockedTarget(mob);
-          }
-        }
       }
       return;
     }
@@ -8752,92 +8637,340 @@ export class FantasyGameEngine {
       return;
     }
 
-    if (msg.type === 'drop_spawn' || msg.type === 'loot:spawn') {
+    if (msg.type === 'drop_spawn') {
       if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
       this.worldDrops?.spawnOrUpdateDrop(msg.drop);
       return;
     }
 
-    if (msg.type === 'drop_removed' || msg.type === 'loot:despawn') {
-      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
-      const removed = this.worldDrops?.removeDrop(msg.dropId);
-      const claimedByUid = msg.type === 'loot:despawn' ? msg.claimedByUid : undefined;
-      const isClaimedBySelf =
-        (Boolean(msg.claimedById) && msg.claimedById === this.selfNetId) ||
-        Boolean(claimedByUid && this.activeUserId && claimedByUid === this.activeUserId);
-      if (removed && isClaimedBySelf) {
-        if (removed.kind === 'gold') {
-          this.inventory.gold = Math.min(MAX_GOLD, this.inventory.gold + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'hp_potion') {
-          this.inventory.hpPotions = Math.min(999, this.inventory.hpPotions + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'exp_potion') {
-          this.inventory.expPotions = Math.min(999, this.inventory.expPotions + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'ancient_key') {
-          this.inventory.ancientKeys = Math.min(9999, this.inventory.ancientKeys + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'mana_shard') {
-          this.inventory.manaShards = Math.min(9999, this.inventory.manaShards + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'magic_scroll') {
-          this.inventory.magicScrolls = Math.min(9999, this.inventory.magicScrolls + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'beast_trophy') {
-          this.inventory.beastTrophies = Math.min(9999, this.inventory.beastTrophies + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'boss_core') {
-          this.inventory.bossCores = Math.min(999, this.inventory.bossCores + removed.amount);
-          this.inventory.divineElixirs = Math.min(999, this.inventory.divineElixirs + 1);
-          if (!playSfx('pickup_item_general', { volume: 0.85 })) this.sound.playDivineImpact();
-        } else if (removed.kind === 'upgrade_stone_normal') {
-          this.inventory.upgradeStonesNormal = Math.min(99999, this.inventory.upgradeStonesNormal + removed.amount);
-          if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
-        } else if (removed.kind === 'upgrade_stone_high') {
-          this.inventory.upgradeStonesHigh = Math.min(99999, this.inventory.upgradeStonesHigh + removed.amount);
-          if (!playSfx('pickup_item_general', { volume: 0.82 })) this.sound.playDivineImpact();
-        } else if (removed.kind === 'upgrade_stone_super') {
-          this.inventory.upgradeStonesSuper = Math.min(99999, this.inventory.upgradeStonesSuper + removed.amount);
-          if (!playSfx('pickup_item_general', { volume: 0.85 })) this.sound.playDivineImpact();
-        } else if (removed.kind === 'gear_piece' && removed.gearTier && removed.gearPiece) {
-          this.grantGearPieceDrop(
-            removed.gearTier,
-            removed.gearPiece,
-            removed.x,
-            removed.z,
-            removed.y,
-            removed.upgradePlus ?? 0,
-          );
+    if (msg.type === 'drop_removed') {
+      this.applyDropDespawnEvent(msg);
+    }
+  }
+
+  /**
+   * Unified realtime room sync handler for XVer VPS events:
+   * room:snapshot, player:move, combat:cast, combat:hit,
+   * loot:spawn, loot:pickup_result, loot:despawn.
+   */
+  private handleUnifiedRoomEvent(msg: ServerToClientMessage): boolean {
+    switch (msg.type) {
+      case 'room:snapshot': {
+        if (msg.selfId) {
+          this.selfNetId = msg.selfId;
         }
-        this.sendInventorySyncToServer();
-        this.emitHudSnapshot();
-      }
-      if (removed && msg.partyShared && !msg.goldSplit) {
-        const DROP_LABEL_TH: Record<string, string> = {
-          gold: 'ทอง',
-          hp_potion: 'ยาฟื้น HP',
-          exp_potion: 'ยาคูณ EXP',
-          mana_shard: 'ผลึกเวทมนตร์',
-          ancient_key: 'กุญแจไขพลัง',
-          magic_scroll: 'คำภีวาป',
-          beast_trophy: 'ตราอสูร',
-          boss_core: 'แกนบอส',
-          upgrade_stone_normal: 'หินตีบวกธรรมดา',
-          upgrade_stone_high: 'หินสกัดระดับสูง',
-          upgrade_stone_super: 'หินซุปเปอร์',
-        };
-        const itemLabel =
-          removed.kind === 'gear_piece' && removed.gearTier
-            ? `${ARMOR_SET_DEFS[removed.gearTier].shortName}${removed.upgradePlus ? ` +${removed.upgradePlus}` : ''}`
-            : DROP_LABEL_TH[removed.kind] ?? removed.kind;
-        const winnerText = msg.claimedById === this.selfNetId ? 'คุณ' : msg.winnerName ?? 'สมาชิกปาร์ตี้';
-        this.pushSystemChatMessage(
-          `🎁 [ปาร์ตี้-สุ่มไอเทม] ${winnerText} ได้รับ ${itemLabel} x${removed.amount} (เก็บโดย ${msg.pickerName ?? 'สมาชิก'})`,
+        if (Number.isFinite(msg.serverTime)) {
+          this.updateServerTimeOffset(msg.serverTime);
+        }
+        if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) {
+          this.emitHudSnapshot();
+          return true;
+        }
+        const rawOnline = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+        const seenOnline = new Set<string>();
+        const nextOnlineList = rawOnline.filter((p) => {
+          if (this.selfNetId && p.id === this.selfNetId) return false;
+          if (this.activeUserId && (p.id === this.activeUserId || p.uid === this.activeUserId)) return false;
+          const k = p.uid || p.id;
+          if (!k || seenOnline.has(k)) return false;
+          seenOnline.add(k);
+          return true;
+        });
+        this.onlinePlayersList = nextOnlineList;
+        this.onlineCount = Math.max(1, nextOnlineList.length + 1);
+        if (Array.isArray(msg.monsters) && msg.monsters.length > 0) {
+          this.reconcileNetworkMonsters(msg.monsters, true);
+        }
+        const visiblePlayers = (Array.isArray(msg.players) ? msg.players : []).filter(
+          (p) =>
+            (!p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId) &&
+            p.id !== this.selfNetId &&
+            !(this.activeUserId && (p.id === this.activeUserId || p.accountUid === this.activeUserId)),
         );
-        if (msg.claimedById === this.selfNetId) {
-          this.showSocialToast(true, `สุ่มปาร์ตี้ได้ไอเทม: ${itemLabel} x${removed.amount}`);
+        this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId, this.activeUserId);
+        if (Array.isArray(msg.drops)) {
+          this.worldDrops?.syncDrops(msg.drops);
         }
+        this.emitHudSnapshot();
+        return true;
+      }
+
+      case 'player:move': {
+        if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return true;
+        const incoming = msg.player;
+        const isSelf =
+          (this.selfNetId && incoming.id === this.selfNetId) ||
+          Boolean(this.activeUserId && (incoming.id === this.activeUserId || incoming.accountUid === this.activeUserId));
+        if (isSelf) return true;
+        const roomPlayers = this.mpClient
+          .getKnownPlayersForMap(this.mapData.mapId)
+          .filter(
+            (p) =>
+              p.id !== this.selfNetId &&
+              !(this.activeUserId && (p.id === this.activeUserId || p.accountUid === this.activeUserId)),
+          );
+        this.remotePlayers?.syncSnapshot(roomPlayers, this.selfNetId, this.activeUserId);
+        return true;
+      }
+
+      case 'combat:cast': {
+        const isSelfCast =
+          (this.selfNetId && msg.casterId === this.selfNetId) ||
+          Boolean(this.activeUserId && (msg.casterUid === this.activeUserId || msg.casterId === this.activeUserId));
+        if (!isSelfCast) {
+          this.remotePlayers?.playCombatEffect(msg);
+        }
+        return true;
+      }
+
+      case 'combat:hit': {
+        if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return true;
+        const isSelfTarget =
+          msg.targetKind === 'player' &&
+          ((this.selfNetId && msg.targetId === this.selfNetId) ||
+            Boolean(this.activeUserId && msg.targetId === this.activeUserId));
+        const isMine =
+          (this.selfNetId && msg.attackerId === this.selfNetId) ||
+          Boolean(this.activeUserId && (msg.attackerUid === this.activeUserId || msg.attackerId === this.activeUserId));
+        if (isSelfTarget) {
+          // Wait for authoritative server hp before permanently deducting player HP
+          if (typeof msg.hp === 'number' && Number.isFinite(msg.hp)) {
+            const maxHp = Math.max(1, msg.maxHp ?? this.getPlayerStats().maxHp);
+            this.playerHp = Math.max(0, Math.min(maxHp, Math.round(msg.hp)));
+            if (this.playerHp <= 0 && !this.isPlayerDead) {
+              this.triggerPlayerDeath(false);
+            }
+            this.hudThrottle = 1;
+          }
+          _scratchOrigin.set(this.charPos.x, this.charPos.y + 1.35, this.charPos.z);
+          this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, true);
+          this.world.spawnPunchSparks(_scratchOrigin, _scratchUp, msg.isCrit ? 20 : 12, msg.isCrit ? 0xfef08a : 0xfb7185);
+          return true;
+        }
+        if (msg.targetKind === 'player') {
+          if (this.remotePlayers?.getPlayerPosition(msg.targetId, _scratchOrigin)) {
+            _scratchOrigin.y += 1.35;
+            if (!isMine) {
+              this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, true);
+            }
+            this.world.spawnPunchSparks(_scratchOrigin, _scratchUp, msg.isCrit ? 20 : 12, msg.isCrit ? 0xfef08a : 0xfb7185);
+          }
+          return true;
+        }
+        const net = this.netMonstersMap.get(msg.targetId);
+        if (net) {
+          if (typeof msg.hp === 'number') net.hp = msg.hp;
+          if (msg.killed) net.state = 'dead';
+        }
+        const mob = this.monsterByNetId.get(msg.targetId);
+        const hasAuthoritativeHp = typeof msg.hp === 'number' && Number.isFinite(msg.hp);
+        let becameKilled = Boolean(msg.killed);
+        if (mob) {
+          if (hasAuthoritativeHp) {
+            mob.hp = msg.hp as number;
+          } else if (!isMine && msg.damage > 0 && mob.state !== 'dead') {
+            mob.hp = Math.max(0, mob.hp - msg.damage);
+            if (net) net.hp = mob.hp;
+            if (mob.hp <= 0) {
+              becameKilled = true;
+              if (net) net.state = 'dead';
+            }
+          }
+          _scratchOrigin.set(mob.position.x, mob.position.y + mob.stats.hpBarHeight * 0.5, mob.position.z);
+          const isNearRemoteDmg =
+            Math.hypot(mob.position.x - this.charPos.x, mob.position.z - this.charPos.z) <= 14 &&
+            Math.abs(mob.position.y - this.charPos.y) <= 5.5;
+          if (!isMine && isNearRemoteDmg) {
+            this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, false);
+          }
+          const hasAttackerPos = isMine
+            ? (_scratchDir.copy(this.charPos), true)
+            : Boolean(this.remotePlayers?.getPlayerPosition(msg.attackerId, _scratchDir));
+          const dir = hasAttackerPos
+            ? _scratchDir.subVectors(mob.position, _scratchDir).setY(0.25)
+            : _scratchDir.set(0, 0.3, 1);
+          if (dir.lengthSq() < 0.01) dir.set(0, 0.3, 1);
+          else dir.normalize();
+          this.world.spawnPunchSparks(
+            _scratchOrigin,
+            dir,
+            becameKilled ? 34 : msg.isCrit ? 28 : 18,
+            msg.isCrit ? 0xfef08a : 0x7dd3fc,
+          );
+          if (becameKilled && mob.state !== 'dead') {
+            mob.markDeadFromNetwork();
+            mob.setLocked(false);
+            if (this.lockedTarget === mob) {
+              this.setLockedTarget(null);
+            }
+          }
+        }
+        if (isMine) {
+          if (msg.damage > this.highestDamage) {
+            this.highestDamage = msg.damage;
+          }
+          if (becameKilled && hasAuthoritativeHp) {
+            this.monstersSlain++;
+            if (mob?.isBoss) this.bossesSlain++;
+            this.recordMonsterKillForQuests(mob?.level ?? 0, mob?.kind, Boolean(mob?.isBoss));
+            this.playMonsterHitSfx(
+              Boolean(mob?.isBoss),
+              msg.isCrit,
+              true,
+              this.lastHitSourceKind,
+              mob?.kind,
+            );
+            if (!msg.partyShared) {
+              this.awardMonsterKillExp(
+                mob?.name ?? 'มอนสเตอร์',
+                mob?.level ?? 1,
+                msg.xpReward ?? mob?.xpReward ?? 24,
+                Boolean(mob?.isBoss),
+              );
+            }
+            this.sendImmediatePlayerState();
+            this.emitHudSnapshot();
+          } else {
+            this.playMonsterHitSfx(
+              Boolean(mob?.isBoss),
+              msg.isCrit,
+              false,
+              this.lastHitSourceKind,
+              mob?.kind,
+            );
+            if (mob && mob.state !== 'dead' && (!this.lockedTarget || this.lockedTarget.state === 'dead')) {
+              this.setLockedTarget(mob);
+            }
+          }
+        }
+        return true;
+      }
+
+      case 'loot:spawn': {
+        if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return true;
+        this.worldDrops?.spawnOrUpdateDrop(msg.drop);
+        return true;
+      }
+
+      case 'loot:pickup_result': {
+        if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return true;
+        if (!msg.ok) {
+          if (msg.reason) {
+            this.showSocialToast(false, msg.reason);
+          }
+          return true;
+        }
+        // Server confirmed pickup — now safely remove drop and grant item/feedback
+        this.applyDropDespawnEvent({
+          type: 'loot:despawn',
+          mapId: msg.mapId,
+          dropId: msg.dropId,
+          claimedById: msg.claimedById,
+          claimedByUid: msg.claimedByUid,
+        });
+        return true;
+      }
+
+      case 'loot:despawn': {
+        this.applyDropDespawnEvent(msg);
+        return true;
+      }
+
+      default:
+        return false;
+    }
+  }
+
+  private applyDropDespawnEvent(
+    msg: Extract<ServerToClientMessage, { type: 'drop_removed' | 'loot:despawn' }>,
+  ): void {
+    if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
+    const removed = this.worldDrops?.removeDrop(msg.dropId);
+    const claimedByUid = msg.type === 'loot:despawn' ? msg.claimedByUid : undefined;
+    const isClaimedBySelf =
+      (Boolean(msg.claimedById) && msg.claimedById === this.selfNetId) ||
+      Boolean(claimedByUid && this.activeUserId && claimedByUid === this.activeUserId);
+    if (removed && isClaimedBySelf) {
+      if (removed.ownerHintId) {
+        // Visual sync drop already granted to killer on monster defeat; play pickup feedback only (no dupe)
+        _scratchOrigin.set(removed.x, removed.y + 0.5, removed.z);
+        this.world.spawnPunchSparks(_scratchOrigin, _scratchUp, 14, 0xfacc15);
+        if (!playSfx(removed.kind === 'gear_piece' ? 'pickup_item_equip' : 'pickup_item_general')) {
+          this.sound.playCrystalHit();
+        }
+        return;
+      }
+      if (removed.kind === 'gold') {
+        this.inventory.gold = Math.min(MAX_GOLD, this.inventory.gold + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'hp_potion') {
+        this.inventory.hpPotions = Math.min(999, this.inventory.hpPotions + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'exp_potion') {
+        this.inventory.expPotions = Math.min(999, this.inventory.expPotions + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'ancient_key') {
+        this.inventory.ancientKeys = Math.min(9999, this.inventory.ancientKeys + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'mana_shard') {
+        this.inventory.manaShards = Math.min(9999, this.inventory.manaShards + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'magic_scroll') {
+        this.inventory.magicScrolls = Math.min(9999, this.inventory.magicScrolls + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'beast_trophy') {
+        this.inventory.beastTrophies = Math.min(9999, this.inventory.beastTrophies + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'boss_core') {
+        this.inventory.bossCores = Math.min(999, this.inventory.bossCores + removed.amount);
+        this.inventory.divineElixirs = Math.min(999, this.inventory.divineElixirs + 1);
+        if (!playSfx('pickup_item_general', { volume: 0.85 })) this.sound.playDivineImpact();
+      } else if (removed.kind === 'upgrade_stone_normal') {
+        this.inventory.upgradeStonesNormal = Math.min(99999, this.inventory.upgradeStonesNormal + removed.amount);
+        if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
+      } else if (removed.kind === 'upgrade_stone_high') {
+        this.inventory.upgradeStonesHigh = Math.min(99999, this.inventory.upgradeStonesHigh + removed.amount);
+        if (!playSfx('pickup_item_general', { volume: 0.82 })) this.sound.playDivineImpact();
+      } else if (removed.kind === 'upgrade_stone_super') {
+        this.inventory.upgradeStonesSuper = Math.min(99999, this.inventory.upgradeStonesSuper + removed.amount);
+        if (!playSfx('pickup_item_general', { volume: 0.85 })) this.sound.playDivineImpact();
+      } else if (removed.kind === 'gear_piece' && removed.gearTier && removed.gearPiece) {
+        this.grantGearPieceDrop(
+          removed.gearTier,
+          removed.gearPiece,
+          removed.x,
+          removed.z,
+          removed.y,
+          removed.upgradePlus ?? 0,
+        );
+      }
+      this.sendInventorySyncToServer();
+      this.emitHudSnapshot();
+    }
+    if (removed && msg.partyShared && !msg.goldSplit) {
+      const DROP_LABEL_TH: Record<string, string> = {
+        gold: 'ทอง',
+        hp_potion: 'ยาฟื้น HP',
+        exp_potion: 'ยาคูณ EXP',
+        mana_shard: 'ผลึกเวทมนตร์',
+        ancient_key: 'กุญแจไขพลัง',
+        magic_scroll: 'คำภีวาป',
+        beast_trophy: 'ตราอสูร',
+        boss_core: 'แกนบอส',
+        upgrade_stone_normal: 'หินตีบวกธรรมดา',
+        upgrade_stone_high: 'หินสกัดระดับสูง',
+        upgrade_stone_super: 'หินซุปเปอร์',
+      };
+      const itemLabel =
+        removed.kind === 'gear_piece' && removed.gearTier
+          ? `${ARMOR_SET_DEFS[removed.gearTier].shortName}${removed.upgradePlus ? ` +${removed.upgradePlus}` : ''}`
+          : DROP_LABEL_TH[removed.kind] ?? removed.kind;
+      const winnerText = msg.claimedById === this.selfNetId ? 'คุณ' : msg.winnerName ?? 'สมาชิกปาร์ตี้';
+      this.pushSystemChatMessage(
+        `🎁 [ปาร์ตี้-สุ่มไอเทม] ${winnerText} ได้รับ ${itemLabel} x${removed.amount} (เก็บโดย ${msg.pickerName ?? 'สมาชิก'})`,
+      );
+      if (msg.claimedById === this.selfNetId) {
+        this.showSocialToast(true, `สุ่มปาร์ตี้ได้ไอเทม: ${itemLabel} x${removed.amount}`);
       }
     }
   }
@@ -9364,9 +9497,6 @@ export class FantasyGameEngine {
 
     if (this.mapData.biome !== 'demon_dungeon' && this.wsConnected && this.netMonstersMap.size > 0 && m.networkId) {
       const clampedDmg = Math.max(1, Math.min(250000, Math.round(damage)));
-      m.triggerLocalHitFeedback(this.charPos);
-      _scratchOrigin.set(m.position.x, m.position.y + m.stats.hpBarHeight * 0.5, m.position.z);
-      this.pushDamagePopup(_scratchOrigin, clampedDmg, isCrit, false);
       _scratchDir.copy(hitDir);
       _scratchDir.y = 0;
       if (_scratchDir.lengthSq() < 0.001) {
@@ -9385,7 +9515,8 @@ export class FantasyGameEngine {
         knockX: 0,
         knockZ: 0,
       });
-      return;
+      // Continue below to apply immediate local HP reduction & kill/loot/XP fallback
+      // because the live XVer VPS combat:hit echo relays damage without authoritative hp/killed.
     }
 
     if (damage > this.highestDamage) {
@@ -9456,11 +9587,11 @@ export class FantasyGameEngine {
         );
       }
 
-      if (!this.wsConnected || this.netMonstersMap.size === 0) {
-        this.spawnLocalVisualDrops(m, goldGain, pieceDrop, stoneDrops);
-      }
       if (this.wsConnected) {
+        this.broadcastMonsterDrops(m, goldGain, pieceDrop, stoneDrops);
         this.sendInventorySyncToServer();
+      } else {
+        this.spawnLocalVisualDrops(m, goldGain, pieceDrop, stoneDrops);
       }
 
       const hitPan = this.computeStereoPan(m.position.x, m.position.z);
@@ -9626,6 +9757,54 @@ export class FantasyGameEngine {
     }
     if (pieceDrop) {
       spawn('gear_piece', 1, {
+        gearTier: pieceDrop.tier,
+        gearPiece: pieceDrop.piece,
+        upgradePlus: pieceDrop.upgradePlus,
+      });
+    }
+  }
+
+  private broadcastMonsterDrops(
+    m: DemonMonster,
+    goldAmount: number,
+    pieceDrop: { tier: ArmorSetTier; piece: GearPieceSlot; upgradePlus?: number } | null,
+    stoneDrops: Array<'upgrade_stone_normal' | 'upgrade_stone_high' | 'upgrade_stone_super'>,
+  ): void {
+    const ownerUid = this.activeUserId || this.selfNetId || undefined;
+    const emit = (
+      kind:
+        | 'gold'
+        | 'gear_piece'
+        | 'upgrade_stone_normal'
+        | 'upgrade_stone_high'
+        | 'upgrade_stone_super',
+      amount: number,
+      extra?: { gearTier?: ArmorSetTier; gearPiece?: GearPieceSlot; upgradePlus?: number },
+    ) => {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = kind === 'gold' ? 0.55 : 1.05;
+      const dx = m.position.x + Math.cos(ang) * dist;
+      const dz = m.position.z + Math.sin(ang) * dist;
+      const dy = this.world.surfaceHeightAt(dx, dz, m.position.y);
+      this.mpClient.sendLootSpawn({
+        mapId: this.mapData.mapId,
+        kind,
+        amount,
+        x: dx,
+        y: dy,
+        z: dz,
+        ownerUid,
+        gearTier: extra?.gearTier,
+        gearPiece: extra?.gearPiece,
+        upgradePlus: extra?.upgradePlus,
+      });
+    };
+    emit('gold', goldAmount);
+    for (const stoneKind of stoneDrops) {
+      emit(stoneKind, 1);
+    }
+    if (pieceDrop) {
+      emit('gear_piece', 1, {
         gearTier: pieceDrop.tier,
         gearPiece: pieceDrop.piece,
         upgradePlus: pieceDrop.upgradePlus,

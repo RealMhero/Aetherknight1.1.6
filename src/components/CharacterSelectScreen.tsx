@@ -752,7 +752,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
 
       {cloudError && (
         <div className="pointer-events-auto relative z-20 mx-auto mt-1.5 flex w-[min(92vw,540px)] items-center justify-between gap-2 rounded-xl border border-rose-400/55 bg-rose-950/90 px-3 py-2 text-[11px] font-bold text-rose-100 shadow-lg">
-          <span className="min-w-0 truncate">{cloudError}</span>
+          <span className="min-w-0 break-words leading-snug">{cloudError}</span>
           {onRetrySync && (
             <button
               type="button"

@@ -261,6 +261,8 @@ export interface CombatCastPayload {
   skillId: string;
   level: number;
   targetPos: CombatCastTargetPos;
+  targetId?: string | null;
+  dir?: { x: number; y: number; z: number };
   yaw: number;
   seed: number;
   castAt: number;
@@ -369,7 +371,7 @@ export type ClientToServerMessage =
   | { type: 'social:request'; kind: SocialRequestKind; targetUid?: string; targetId?: string; guildId?: string }
   | { type: 'social:respond'; requestId: string; fromUid?: string; fromId?: string; kind?: SocialRequestKind; guildId?: string; accept: boolean }
   | { type: 'social:cancel'; requestId: string; kind?: SocialRequestKind }
-  | ({ type: 'combat:cast'; roomId?: string; mapId?: string; casterUid?: string; classId?: CharacterClass; targetId?: string | null; pos?: CombatCastTargetPos } & CombatCastPayload)
+  | ({ type: 'combat:cast'; roomId?: string; mapId?: string; uid?: string; casterUid?: string; classId?: CharacterClass; targetId?: string | null; pos?: CombatCastTargetPos } & CombatCastPayload)
   | {
       type: 'room:join';
       mapId: string;
@@ -388,6 +390,8 @@ export type ClientToServerMessage =
       type: 'player:move';
       mapId: string;
       uid: string;
+      name?: string;
+      classId?: string;
       x: number;
       y: number;
       z: number;
@@ -445,6 +449,8 @@ export type ServerToClientMessage =
   | {
       type: 'player_event';
       playerId: string;
+      id?: string;
+      uid?: string;
       action: string;
       comboStep?: number;
       skillSlot?: number;
@@ -583,6 +589,15 @@ export type ServerToClientMessage =
       partyShared?: boolean;
     }
   | { type: 'loot:spawn'; mapId: string; drop: NetworkWorldDrop }
+  | {
+      type: 'loot:pickup_result';
+      mapId: string;
+      dropId: string;
+      ok: boolean;
+      claimedById?: string;
+      claimedByUid?: string;
+      reason?: string;
+    }
   | {
       type: 'loot:despawn';
       mapId: string;

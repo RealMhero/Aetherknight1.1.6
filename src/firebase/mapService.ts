@@ -118,6 +118,7 @@ import {
   setXverSyncOnline,
   syncCharacterSlots,
   toPlayableCharacterClass,
+  toVpsNumericSlot,
   XVER_DISCONNECTED_MESSAGE,
   xverCheckCharacterName,
   xverCreateCharacter,
@@ -877,10 +878,12 @@ export function parsePlayerSaveDoc(
       ? normalizeYaw(Number(raw.lastYaw))
       : round2(fallbackMap.playerSpawn.yaw),
     playerHp: parsedHp,
-    saveRevision:
-      typeof raw.saveRevision === 'number' && Number.isFinite(raw.saveRevision)
-        ? Math.min(1_000_000_000, Math.max(0, Math.floor(raw.saveRevision)))
-        : 0,
+    saveRevision: (() => {
+      const revs = [raw.saveRevision, raw.revision, raw.save_revision, raw.serverRevision]
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v) && v >= 0);
+      return revs.length > 0 ? Math.min(1_000_000_000, Math.floor(Math.max(...revs))) : 0;
+    })(),
     ...(typeof raw.lastTradeId === 'string' && MAP_ID_PATTERN.test(raw.lastTradeId)
       ? { lastTradeId: raw.lastTradeId }
       : {}),
@@ -1803,6 +1806,8 @@ export interface SaveSlotSmartResult {
   skippedUnchanged: boolean;
   fallbackReason: CloudFallbackReason | null;
   errorMessage?: string;
+  character?: Record<string, unknown>;
+  resolvedConflict409?: boolean;
 }
 
 export function getPrimarySaveStorageKey(uid: string, slotId: CharacterSlotId): string {
@@ -2816,8 +2821,8 @@ export async function loadSingleCharacterSlot(
     if (isTransientXverError(err)) {
       setXverSyncOffline(err instanceof Error ? err.message : `loadSingleCharacterSlot_${slotId}`);
     }
-    console.warn(`[XVer] loadSingleCharacterSlot(${slotId}) failed:`, XVER_DISCONNECTED_MESSAGE);
-    throw new Error(XVER_DISCONNECTED_MESSAGE);
+    console.warn(`[XVer] loadSingleCharacterSlot(${slotId}) failed:`, err);
+    throw new Error(err instanceof Error ? err.message : XVER_DISCONNECTED_MESSAGE);
   }
 }
 
@@ -2829,7 +2834,11 @@ export async function setActiveCharacterSlot(
   if (!MAP_ID_PATTERN.test(activeUser.uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
     return;
   }
-  await xverSetActiveSlot(activeUser, slotId);
+  try {
+    await xverSetActiveSlot(activeUser, slotId);
+  } catch {
+    // Non-fatal: active slot preference is optional on servers without /meta/active-slot.
+  }
 }
 
 function normalizeCharacterNameForKey(rawName: string): string {
@@ -3102,7 +3111,10 @@ export async function saveCharacterSlotSmart(
   const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const uid = activeUser.uid;
   const nowMs = options?.updatedAtMs ?? Date.now();
-  if (!MAP_ID_PATTERN.test(uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
+  let numericSlot: number;
+  try {
+    numericSlot = toVpsNumericSlot(slotId);
+  } catch {
     return {
       revision: clampInt(save.saveRevision, 0, 0, 1_000_000_000),
       syncedToCloud: false,
@@ -3110,9 +3122,20 @@ export async function saveCharacterSlotSmart(
       fallbackReason: 'error',
     };
   }
-  if (save.slotId && save.slotId !== slotId) {
+  const canonicalSlotId = (`slot_${numericSlot}` as CharacterSlotId);
+  if (!MAP_ID_PATTERN.test(uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(canonicalSlotId)) {
+    return {
+      revision: clampInt(save.saveRevision, 0, 0, 1_000_000_000),
+      syncedToCloud: false,
+      skippedUnchanged: false,
+      fallbackReason: 'error',
+    };
+  }
+  const saveSlotNum = save.slotId ? (() => { try { return toVpsNumericSlot(save.slotId); } catch { return null; } })() : null;
+  if (saveSlotNum !== null && saveSlotNum !== numericSlot) {
     console.error('[saveCharacterSlot] Blocked cross-slot save attempt:', {
-      targetSlotId: slotId,
+      targetSlotId: canonicalSlotId,
+      targetNumericSlot: numericSlot,
       payloadSlotId: save.slotId,
       displayName: save.displayName,
       characterClass: save.characterClass,
@@ -3123,19 +3146,20 @@ export async function saveCharacterSlotSmart(
     console.error('[saveCharacterSlot] Blocked cross-account save attempt:', {
       targetUid: uid,
       payloadUid: save.userId,
-      slotId,
+      slotId: canonicalSlotId,
     });
     throw new Error('ป้องกันการบันทึกข้ามบัญชีสมาชิก');
   }
 
-  const slotKey = `${uid}:${slotId}`;
+  const slotKey = `${uid}:${numericSlot}`;
+  const legacySlotKey = `${uid}:${canonicalSlotId}`;
   const resolvedVpsClass: VpsCharacterClassId =
     resolveFirstCharacterClassId(save.classId, save.class_id, save.characterClass) ?? 'knight';
   const characterClass = toPlayableCharacterClass(resolvedVpsClass);
   const normalizedSave: PlayerSaveData = {
     ...save,
     userId: uid,
-    slotId,
+    slotId: canonicalSlotId,
     characterClass,
     classId: resolvedVpsClass,
     class_id: resolvedVpsClass,
@@ -3157,30 +3181,58 @@ export async function saveCharacterSlotSmart(
     }
     let resolvedRevision = clampInt(mutable.saveRevision, 0, 0, 1_000_000_000);
 
+    const describeSaveError = (err: unknown): string => {
+      if (err instanceof XverCharacterApiError) {
+        const rawMsg = (err.message || '').trim();
+        if (err.status === 401) {
+          return rawMsg.includes('401') ? rawMsg : `รอการยืนยันตัวตน/ล็อกอิน Firebase (HTTP 401: ${rawMsg || 'unauthorized'})`;
+        }
+        if (rawMsg.includes(XVER_DISCONNECTED_MESSAGE)) {
+          return rawMsg;
+        }
+        const statusPart = err.status > 0 ? `HTTP ${err.status}` : err.code || 'error';
+        const detail = rawMsg ? (rawMsg.includes(statusPart) ? rawMsg : `${statusPart}: ${rawMsg}`) : statusPart;
+        return `${XVER_DISCONNECTED_MESSAGE} [${detail}]`;
+      }
+      const rawMsg = err instanceof Error ? err.message.trim() : String(err ?? '').trim();
+      if (rawMsg.includes(XVER_DISCONNECTED_MESSAGE)) {
+        return rawMsg;
+      }
+      return rawMsg ? `${XVER_DISCONNECTED_MESSAGE} [${rawMsg}]` : XVER_DISCONNECTED_MESSAGE;
+    };
+
     const enqueueFallback = (err: unknown, reasonHint?: CloudFallbackReason): SaveSlotSmartResult => {
-      const reason: CloudFallbackReason =
-        reasonHint ??
-        (isTransientXverError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)
-          ? 'offline'
-          : 'error');
-      if (reason === 'offline') {
+      const isAuth401 = err instanceof XverCharacterApiError && err.status === 401;
+      const reason: CloudFallbackReason = isAuth401
+        ? 'error'
+        : reasonHint ??
+          (isTransientXverError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)
+            ? 'offline'
+            : 'error');
+      const detailedMessage = describeSaveError(err);
+      if (reason === 'offline' && !isAuth401) {
         setXverSyncOffline(err instanceof Error ? err.message : String(err ?? 'save_failed'));
       }
-      console.warn(`[saveCharacterSlotSmart] ${XVER_DISCONNECTED_MESSAGE} -> ${slotKey} (${reason})`);
+      console.error(`[saveCharacterSlotSmart] ${detailedMessage} -> ${slotKey} (${reason})`, {
+        level: normalizedSave.level,
+        classId: resolvedVpsClass,
+        saveRevision: resolvedRevision,
+        err,
+      });
       return {
         revision: resolvedRevision,
         syncedToCloud: false,
         skippedUnchanged: false,
         fallbackReason: reason,
-        errorMessage: XVER_DISCONNECTED_MESSAGE,
+        errorMessage: detailedMessage,
       };
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return enqueueFallback(new Error('browser is offline'), 'offline');
+      return enqueueFallback(new Error('browser_offline'), 'offline');
     }
 
-    const prevServer = lastSyncedServerData.get(slotKey);
+    const prevServer = lastSyncedServerData.get(slotKey) ?? lastSyncedServerData.get(legacySlotKey);
     if (prevServer && !options?.forceUpload) {
       let changedCount = 0;
       const serverLocked =
@@ -3210,60 +3262,193 @@ export async function saveCharacterSlotSmart(
       }
     }
 
-    const serializable = buildXverSerializableSaveData(mutable, {
-      userId: uid,
-      slotId,
-      classId: resolvedVpsClass,
-      class_id: resolvedVpsClass,
-      characterClass: resolvedVpsClass,
-      updatedAt: nowMs,
-    });
-
-    try {
-      const res = await xverUpdateCharacter(activeUser, slotId, {
-        classId: resolvedVpsClass,
-        class_id: resolvedVpsClass,
-        characterClass: resolvedVpsClass,
-        data: serializable,
-        preserveServerCash: Boolean(options?.preserveServerCash),
-      });
-      resolvedRevision = clampInt(res.revision ?? resolvedRevision, resolvedRevision, 0, 1_000_000_000);
-      const serverCash = clampInt(res.cash ?? normalizedSave.cash ?? 0, 0, 0, 100_000_000);
-      const syncedSnapshot: Record<string, unknown> = {
-        ...res.character,
+    const buildPayload = (rev: number): Record<string, unknown> => {
+      const nextMutable: Record<string, unknown> = { ...mutable, saveRevision: rev };
+      return buildXverSerializableSaveData(nextMutable, {
         userId: uid,
         slotId,
         classId: resolvedVpsClass,
         class_id: resolvedVpsClass,
         characterClass: resolvedVpsClass,
+        updatedAt: nowMs,
+      });
+    };
+
+    const prevServerRev =
+      prevServer && typeof prevServer.saveRevision === 'number' && Number.isFinite(prevServer.saveRevision)
+        ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
+        : 0;
+    resolvedRevision = Math.max(resolvedRevision, prevServerRev + (options?.forceUpload ? 1 : 0), 1);
+
+    const commitSuccess = (res: Awaited<ReturnType<typeof xverUpdateCharacter>>): SaveSlotSmartResult => {
+      setXverSyncOnline();
+      resolvedRevision = clampInt(res.revision ?? resolvedRevision, resolvedRevision, 0, 1_000_000_000);
+      const serverCash = clampInt(res.cash ?? normalizedSave.cash ?? 0, 0, 0, 100_000_000);
+      const serverChar = res.character && typeof res.character === 'object' ? res.character : {};
+      const serverPayload =
+        serverChar.payload && typeof serverChar.payload === 'object' && !Array.isArray(serverChar.payload)
+          ? (serverChar.payload as Record<string, unknown>)
+          : {};
+      const rawServerLevel = serverChar.level ?? serverPayload.level;
+      const serverLevel =
+        typeof rawServerLevel === 'number' && Number.isFinite(rawServerLevel) && rawServerLevel >= 1
+          ? clampInt(rawServerLevel, normalizedSave.level, 1, MAX_PLAYER_LEVEL)
+          : normalizedSave.level;
+      const rawServerExp = serverChar.exp ?? serverPayload.exp;
+      const serverExp =
+        typeof rawServerExp === 'number' && Number.isFinite(rawServerExp) && rawServerExp >= 0
+          ? rawServerExp
+          : normalizedSave.exp;
+      const rawServerGold = serverChar.gold ?? serverPayload.gold;
+      const serverGold =
+        typeof rawServerGold === 'number' && Number.isFinite(rawServerGold) && rawServerGold >= 0
+          ? Math.round(rawServerGold)
+          : normalizedSave.gold;
+      const serverClassId =
+        resolveFirstCharacterClassId(
+          serverChar.classId,
+          serverChar.class_id,
+          serverChar.characterClass,
+          serverPayload.classId,
+          serverPayload.class_id,
+          serverPayload.characterClass,
+        ) ?? resolvedVpsClass;
+      const serverPlayableClass = toPlayableCharacterClass(serverClassId);
+      const serverSlotId =
+        typeof res.slotId === 'string' && (CHARACTER_SLOT_IDS as readonly string[]).includes(res.slotId)
+          ? (res.slotId as CharacterSlotId)
+          : slotId;
+      const serverSlotNum =
+        typeof serverChar.slot_id === 'number' && Number.isInteger(serverChar.slot_id)
+          ? serverChar.slot_id
+          : CHARACTER_SLOT_IDS.indexOf(serverSlotId) + 1;
+      const syncedSnapshot: Record<string, unknown> = {
+        ...serverPayload,
+        ...serverChar,
+        userId: uid,
+        slotId: serverSlotId,
+        slot_id: serverSlotNum,
+        classId: serverClassId,
+        class_id: serverClassId,
+        characterClass: serverClassId,
+        level: serverLevel,
+        exp: serverExp,
+        gold: serverGold,
         cash: serverCash,
         saveRevision: resolvedRevision,
         updatedAt: nowMs,
       };
       lastSyncedServerData.set(slotKey, syncedSnapshot);
+      lastSyncedServerData.set(legacySlotKey, syncedSnapshot);
       lastSyncedAccountCash.set(uid, serverCash);
       writeLocalAccountCash(uid, serverCash);
-      removePendingSyncEntry(uid, slotId);
+      removePendingSyncEntry(uid, canonicalSlotId);
 
       const syncedSave: PlayerSaveData = {
         ...normalizedSave,
+        slotId: serverSlotId,
+        classId: serverClassId,
+        class_id: serverClassId,
+        characterClass: serverPlayableClass,
+        level: serverLevel,
+        exp: serverExp,
+        gold: serverGold,
         cash: serverCash,
         saveRevision: resolvedRevision,
         updatedAt: nowMs,
       };
-      writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs, { fromServer: true });
+      writeLocalCharacterSlot(uid, canonicalSlotId, syncedSave, nowMs, { fromServer: true });
 
       return {
         revision: resolvedRevision,
         syncedToCloud: true,
         skippedUnchanged: false,
         fallbackReason: null,
+        character: syncedSnapshot,
       };
+    };
+
+    const performPut = async (rev: number) =>
+      xverUpdateCharacter(activeUser, canonicalSlotId, {
+        classId: resolvedVpsClass,
+        class_id: resolvedVpsClass,
+        characterClass: resolvedVpsClass,
+        data: buildPayload(rev),
+        preserveServerCash: Boolean(options?.preserveServerCash),
+      });
+
+    const resolveLatestServerRevision = async (conflictErr: XverCharacterApiError): Promise<number> => {
+      if (typeof conflictErr.serverRevision === 'number' && Number.isFinite(conflictErr.serverRevision)) {
+        return Math.floor(conflictErr.serverRevision);
+      }
+      const all = await xverLoadCharacters(activeUser);
+      const latestChar = all.slots[canonicalSlotId] ?? {};
+      const revCandidates = [
+        latestChar.saveRevision,
+        latestChar.revision,
+        latestChar.save_revision,
+        latestChar.serverRevision,
+      ]
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v) && v >= 0);
+      return revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : resolvedRevision;
+    };
+
+    try {
+      const res = await performPut(resolvedRevision);
+      return commitSuccess(res);
     } catch (err) {
       if (err instanceof XverCharacterApiError && err.status === 404) {
-        removeLocalCharacterSlot(uid, slotId, false);
+        removeLocalCharacterSlot(uid, canonicalSlotId, false);
         lastSyncedServerData.delete(slotKey);
+        lastSyncedServerData.delete(legacySlotKey);
         throw new Error('ไม่พบข้อมูลตัวละครในสล็อตนี้บนเซิร์ฟเวอร์ (อาจถูกลบไปแล้ว)');
+      }
+      // Retry once on 401 by refreshing the Firebase ID token
+      if (err instanceof XverCharacterApiError && err.status === 401) {
+        try {
+          await activeUser.getIdToken(true);
+          const retryRes = await performPut(resolvedRevision);
+          return commitSuccess(retryRes);
+        } catch (retryErr) {
+          console.warn(`[saveCharacterSlotSmart] 401 retry failed for ${slotKey}:`, retryErr);
+          return enqueueFallback(retryErr, isTransientXverError(retryErr) ? 'offline' : 'error');
+        }
+      }
+      // Retry on 409 Conflict by syncing serverRevision from error or GET /api/characters
+      if (err instanceof XverCharacterApiError && err.status === 409) {
+        let lastConflictErr: unknown = err;
+        for (let attemptIdx = 0; attemptIdx < 2; attemptIdx++) {
+          try {
+            const conflictErr =
+              lastConflictErr instanceof XverCharacterApiError
+                ? lastConflictErr
+                : new XverCharacterApiError('stale_save_revision', 409, 'http_409');
+            const serverRev = await resolveLatestServerRevision(conflictErr);
+            resolvedRevision = clampInt(
+              Math.max(resolvedRevision, serverRev) + 1,
+              resolvedRevision + 1,
+              1,
+              1_000_000_000,
+            );
+            console.warn(
+              `[saveCharacterSlotSmart] 409 stale_save_revision -> retrying ${slotKey} (attempt ${attemptIdx + 1}) with saveRevision=${resolvedRevision} (serverRevision=${serverRev})`,
+            );
+            const retryRes = await performPut(resolvedRevision);
+            return {
+              ...commitSuccess(retryRes),
+              resolvedConflict409: true,
+            };
+          } catch (retryErr) {
+            lastConflictErr = retryErr;
+            if (!(retryErr instanceof XverCharacterApiError && retryErr.status === 409)) {
+              console.warn(`[saveCharacterSlotSmart] 409 retry failed for ${slotKey}:`, retryErr);
+              return enqueueFallback(retryErr, isTransientXverError(retryErr) ? 'offline' : 'error');
+            }
+          }
+        }
+        console.warn(`[saveCharacterSlotSmart] 409 retry exhausted for ${slotKey}:`, lastConflictErr);
+        return enqueueFallback(lastConflictErr, 'error');
       }
       if (isTransientXverError(err)) {
         return enqueueFallback(err, 'offline');
@@ -3395,6 +3580,7 @@ export function flushCharacterSlotKeepalive(
     void saveCharacterSlotSmart(activeUser, slotId, normalizedSave, {
       updatedAtMs: nowMs,
       preserveServerCash: options?.preserveServerCash,
+      forceUpload: true,
     }).catch(() => undefined);
     return true;
   }
