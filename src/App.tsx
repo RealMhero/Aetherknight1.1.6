@@ -97,14 +97,18 @@ import {
 import { GAME_SERVER_URL } from './config/gameServerConfig';
 import {
   getTrackedSaveRevision,
+  markSlotPendingRevisionAck,
   normalizeCharacterClassId,
+  resolveCanonicalServerSlotId,
   resolveFirstCharacterClassId,
   setXverSyncOnline,
   syncCharacterSlots,
   toPlayableCharacterClass,
+  toVpsNumericSlot,
   XverCharacterApiError,
 } from './firebase/xverCharacterApi';
 import {
+  awaitPendingSlotSaves,
   buildCharacterSlotsFromXverResponse,
   type CharacterSlotsMap,
   type CloudFallbackReason,
@@ -114,6 +118,7 @@ import {
   deleteGuildInFirebase,
   flushCharacterSlotKeepalive,
   flushPendingSyncQueue,
+  formatXverCharacterError,
   getPendingSyncStatusForUser,
   hasReservedGuildCreate,
   isGmAccountEmail,
@@ -128,7 +133,6 @@ import {
   preloadUiAndMediaAssets,
   publishAllWorldMapsToFirebase,
   purgeLegacyPlayerStorageCaches,
-  readLocalCharacterSlots,
   releaseGuildNameInFirebase,
   reserveGuildNameInFirebase,
   resetAccountCachesOnUidChange,
@@ -528,6 +532,7 @@ export function App() {
   const cloudLoadSettledUidRef = useRef<string | null>(null);
   const pendingFlushTimerRef = useRef<number | null>(null);
   const saveInFlightRef = useRef(false);
+  const activeFlushPromiseRef = useRef<Promise<boolean> | null>(null);
   const pendingFlushFollowupRef = useRef(false);
   const pendingFlushFollowupForceRef = useRef(false);
   const guildPointsSaveTimerRef = useRef<number | null>(null);
@@ -1238,25 +1243,19 @@ export function App() {
         if (isAuth401) {
           setXverSyncOnline();
           setSaveStatus('idle');
-          setSaveErrorMessage(err.message);
+          setSaveErrorMessage(formatXverCharacterError(err, 'รอการยืนยันตัวตน (HTTP 401)'));
           setCloudFallbackNotice(null);
           return;
         }
-        const preserveGm = isGmAccountEmail(nextUser.email);
-        const existingSlots = characterSlotsRef.current;
-        const localFallback: CharacterSlotsMap = preserveGm
-          ? readLocalCharacterSlots(nextUser.uid, isSuperGmEmail(nextUser.email))
-          : {};
-        // Never let empty localStorage overwrite SQLite slots already in memory
+        // Thin-client: never replace or hydrate character cards from localStorage
         const nextSlots: CharacterSlotsMap =
-          Object.keys(existingSlots).length > 0 ? existingSlots : localFallback;
+          cloudSaveHydratedUidRef.current === nextUser.uid ? characterSlotsRef.current : {};
         const firstSlot =
           (selectedSlotIdRef.current && nextSlots[selectedSlotIdRef.current]
             ? selectedSlotIdRef.current
             : null) ??
           CHARACTER_SLOT_IDS.find((id) => Boolean(nextSlots[id])) ??
           null;
-        cloudSaveHydratedUidRef.current = nextUser.uid;
         cloudLoadSettledUidRef.current = nextUser.uid;
         setCloudLoadSettledUid(nextUser.uid);
         characterSlotsRef.current = nextSlots;
@@ -1268,30 +1267,21 @@ export function App() {
         setPlayerSave(nextSave);
         setSaveStatus('error');
         setSaveErrorMessage(
-          formatFirestoreSaveError(err, 'ไม่สามารถเชื่อมต่อข้อมูลตัวละครจากเซิร์ฟเวอร์ได้'),
+          formatXverCharacterError(err, 'ไม่สามารถเชื่อมต่อข้อมูลตัวละครจากเซิร์ฟเวอร์ได้'),
         );
-        if (preserveGm) {
-          syncBannerFromQueue(nextUser.uid, false, true);
-        }
       });
 
-      // Fail-safe backup timer if XVer API stalls beyond 18s (never wipe already-loaded slots)
+      // Fail-safe backup timer if XVer API stalls beyond 18s (never hydrate slots from localStorage)
       loadFailSafeTimer = window.setTimeout(() => {
         if (activeUid === nextUser.uid && cloudLoadSettledUidRef.current !== nextUser.uid) {
-          const preserveGm = isGmAccountEmail(nextUser.email);
-          const existingSlots = characterSlotsRef.current;
-          const localFallback: CharacterSlotsMap = preserveGm
-            ? readLocalCharacterSlots(nextUser.uid, isSuperGmEmail(nextUser.email))
-            : {};
           const nextSlots: CharacterSlotsMap =
-            Object.keys(existingSlots).length > 0 ? existingSlots : localFallback;
+            cloudSaveHydratedUidRef.current === nextUser.uid ? characterSlotsRef.current : {};
           const firstSlot =
             (selectedSlotIdRef.current && nextSlots[selectedSlotIdRef.current]
               ? selectedSlotIdRef.current
               : null) ??
             CHARACTER_SLOT_IDS.find((id) => Boolean(nextSlots[id])) ??
             null;
-          cloudSaveHydratedUidRef.current = nextUser.uid;
           cloudLoadSettledUidRef.current = nextUser.uid;
           setCloudLoadSettledUid(nextUser.uid);
           characterSlotsRef.current = nextSlots;
@@ -1302,14 +1292,7 @@ export function App() {
           playerSaveRef.current = nextSave;
           setPlayerSave(nextSave);
           setSaveStatus('error');
-          setSaveErrorMessage(
-            preserveGm
-              ? 'เชื่อมต่อเซิร์ฟเวอร์ XVer ล่าช้า: แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)'
-              : 'เชื่อมต่อเซิร์ฟเวอร์ล่าช้า: ไม่สามารถโหลดข้อมูลตัวละครได้ในขณะนี้',
-          );
-          if (preserveGm) {
-            syncBannerFromQueue(nextUser.uid, false, true);
-          }
+          setSaveErrorMessage('เชื่อมต่อเซิร์ฟเวอร์ล่าช้า: ไม่สามารถโหลดข้อมูลตัวละครได้ในขณะนี้');
         }
       }, 18000);
     });
@@ -1487,11 +1470,15 @@ export function App() {
       // Layer 2 Checkpoints: flush to Save API immediately ONLY on Save, Map Change, Level Up, Quest Complete, or Cash change
       const isCheckpoint =
         force ||
-        snap.level > prev.level ||
+        snap.level !== prev.level ||
         (transformStatus === 'completed' && prev.transformQuestStatus !== 'completed') ||
         storyCompletedCount > prev.storyCompletedCount ||
         snap.lastMapId !== prev.mapId ||
         cashVal !== prev.cash;
+
+      if (isDirtyRef.current || snap.level !== prev.level || isCheckpoint) {
+        markSlotPendingRevisionAck(activeUser.uid, activeSlotId);
+      }
 
       const elapsedMs = now - lastSaveWriteMsRef.current;
       const minWaitMs = isCheckpoint ? 0 : Math.max(SAVE_THROTTLE_MS, CLOUD_SYNC_COOLDOWN_MS);
@@ -1557,63 +1544,38 @@ export function App() {
         }
       };
 
-      setSaveStatus('saving');
-      try {
-        const saveResult = await saveCharacterSlotSmart(activeUser, activeSlotId, snap, {
-          updatedAtMs: now,
-          forceUpload: isCheckpoint,
-        });
-        if (!saveResult.syncedToCloud) {
-          if (appliedSessionKeyRef.current === expectedSessionKey && saveRevisionRef.current === nextRevision) {
-            saveRevisionRef.current = prevRevision;
-          }
-          if (saveResult.isAuth401) {
-            setXverSyncOnline();
-            const tokenMsg =
-              saveResult.errorMessage || 'รอการยืนยันตัวตน/ล็อกอิน Firebase (HTTP 401)';
-            setSaveStatus('idle');
-            setSaveErrorMessage(tokenMsg);
-            setCloudFallbackNotice(null);
-            return false;
-          }
-          setSaveStatus('error');
-          const msg =
-            saveResult.fallbackReason === 'quota'
-              ? 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)'
-              : saveResult.errorMessage || 'เชื่อมต่อ Save API ไม่สำเร็จ: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)';
-          console.error('[save] flushPlayerProgress failed:', {
-            slotId: activeSlotId,
-            level: snap.level,
-            reason: saveResult.fallbackReason,
-            message: msg,
-          });
-          setSaveErrorMessage(msg);
-          refreshNoticeFromQueue(saveResult.fallbackReason, msg);
-          return false;
-        }
-
+      const commitSyncedSnapshotToState = (syncRes: {
+        revision: number;
+        character?: Record<string, unknown> | null;
+      }) => {
         setXverSyncOnline();
         if (appliedSessionKeyRef.current === expectedSessionKey) {
           const syncedRevision =
-            typeof saveResult.revision === 'number' && Number.isFinite(saveResult.revision)
-              ? saveResult.revision
+            typeof syncRes.revision === 'number' && Number.isFinite(syncRes.revision)
+              ? syncRes.revision
               : saveRevisionRef.current;
-          const vpsChar = saveResult.character;
+          const vpsChar = syncRes.character;
           const vpsClass = vpsChar
             ? resolveFirstCharacterClassId(vpsChar.classId, vpsChar.class_id, vpsChar.characterClass)
             : null;
           const vpsSlotKey =
-            vpsChar && typeof vpsChar.slotId === 'string' && (CHARACTER_SLOT_IDS as readonly string[]).includes(vpsChar.slotId)
+            vpsChar &&
+            typeof vpsChar.slotId === 'string' &&
+            (CHARACTER_SLOT_IDS as readonly string[]).includes(vpsChar.slotId)
               ? (vpsChar.slotId as CharacterSlotId)
               : activeSlotId;
-          saveRevisionRef.current = Math.max(
-            saveRevisionRef.current,
-            syncedRevision,
-            getTrackedSaveRevision(activeUser.uid, vpsSlotKey),
-          );
+          const vpsName =
+            vpsChar && typeof vpsChar.displayName === 'string' && vpsChar.displayName.trim()
+              ? vpsChar.displayName.trim()
+              : vpsChar && typeof vpsChar.name === 'string' && vpsChar.name.trim()
+                ? vpsChar.name.trim()
+                : '';
+          const trackedRev = getTrackedSaveRevision(activeUser.uid, vpsSlotKey);
+          saveRevisionRef.current = syncedRevision > 0 ? syncedRevision : Math.max(trackedRev, saveRevisionRef.current);
           const syncedSnap: PlayerSaveData = {
             ...snap,
             slotId: vpsSlotKey,
+            ...(vpsName ? { displayName: vpsName, characterNameLocked: true } : {}),
             ...(vpsChar && typeof vpsChar.level === 'number' && Number.isFinite(vpsChar.level) && vpsChar.level >= 1
               ? { level: vpsChar.level }
               : {}),
@@ -1645,7 +1607,7 @@ export function App() {
           characterSlotsRef.current = syncedMap;
           setCharacterSlots(syncedMap);
           isDirtyRef.current = false;
-          lastSavedDigestRef.current = digest;
+          lastSavedDigestRef.current = computePlayerSaveDigest(syncedSnap);
           lastSavedCountersRef.current = {
             level: syncedSnap.level,
             bossesSlain: snap.bossesSlain,
@@ -1673,81 +1635,124 @@ export function App() {
           void flushPendingSyncQueue(activeUser);
         }
         void fetchDashboardStats(GAME_SERVER_URL, 'all', 20);
-        return true;
-      } catch (err) {
-        if (err instanceof XverCharacterApiError && err.status === 401) {
-          setXverSyncOnline();
-          if (appliedSessionKeyRef.current === expectedSessionKey && saveRevisionRef.current === nextRevision) {
-            saveRevisionRef.current = prevRevision;
-          }
-          setSaveStatus('idle');
-          setSaveErrorMessage(err.message);
-          setCloudFallbackNotice(null);
-          return false;
-        }
-        if (err instanceof XverCharacterApiError && err.status === 409) {
-          const bumpedRev = Math.max(
-            saveRevisionRef.current + 1,
-            getTrackedSaveRevision(activeUser.uid, activeSlotId) + 1,
-            (typeof err.serverRevision === 'number' ? err.serverRevision : 0) + 1,
-          );
-          saveRevisionRef.current = bumpedRev;
-          try {
-            const retryResult = await saveCharacterSlotSmart(
-              activeUser,
-              activeSlotId,
-              { ...snap, saveRevision: bumpedRev },
-              { updatedAtMs: Date.now(), forceUpload: true },
-            );
-            if (retryResult.syncedToCloud) {
-              setXverSyncOnline();
-              saveRevisionRef.current = Math.max(
-                saveRevisionRef.current,
-                retryResult.revision,
-                getTrackedSaveRevision(activeUser.uid, activeSlotId),
-              );
-              setSaveStatus('saved');
-              setLastSavedAt(Date.now());
-              setSaveErrorMessage(null);
-              setCloudFallbackNotice(null);
-              return true;
+      };
+
+      setSaveStatus('saving');
+      const runFlushUpload = (async (): Promise<boolean> => {
+        try {
+          const saveResult = await saveCharacterSlotSmart(activeUser, activeSlotId, snap, {
+            updatedAtMs: now,
+            forceUpload: isCheckpoint,
+          });
+          if (!saveResult.syncedToCloud) {
+            if (appliedSessionKeyRef.current === expectedSessionKey && saveRevisionRef.current === nextRevision) {
+              saveRevisionRef.current = prevRevision;
             }
-          } catch {
-            // Fall through to normal error handling below
+            if (saveResult.isAuth401) {
+              setXverSyncOnline();
+              const tokenMsg =
+                saveResult.errorMessage || 'รอการยืนยันตัวตน/ล็อกอิน Firebase (HTTP 401)';
+              setSaveStatus('idle');
+              setSaveErrorMessage(tokenMsg);
+              setCloudFallbackNotice(null);
+              return false;
+            }
+            setSaveStatus('error');
+            const msg =
+              saveResult.fallbackReason === 'quota'
+                ? 'โควตาคลาวด์เต็ม: บันทึกไว้ในเครื่องแล้ว (รอซิงก์)'
+                : formatXverCharacterError(
+                    saveResult.errorMessage,
+                    'เชื่อมต่อ Save API ไม่สำเร็จ (ยังไม่ได้บันทึก)',
+                  );
+            console.error('[save] flushPlayerProgress failed:', {
+              slotId: activeSlotId,
+              level: snap.level,
+              reason: saveResult.fallbackReason,
+              message: msg,
+            });
+            setSaveErrorMessage(msg);
+            refreshNoticeFromQueue(saveResult.fallbackReason, msg);
+            return false;
           }
-        }
-        if (appliedSessionKeyRef.current === expectedSessionKey) {
-          if (saveRevisionRef.current === nextRevision) {
-            saveRevisionRef.current = prevRevision;
+
+          commitSyncedSnapshotToState(saveResult);
+          return true;
+        } catch (err) {
+          if (err instanceof XverCharacterApiError && err.status === 401) {
+            setXverSyncOnline();
+            if (appliedSessionKeyRef.current === expectedSessionKey && saveRevisionRef.current === nextRevision) {
+              saveRevisionRef.current = prevRevision;
+            }
+            setSaveStatus('idle');
+            setSaveErrorMessage(formatXverCharacterError(err, 'รอการยืนยันตัวตน/ล็อกอิน Firebase (HTTP 401)'));
+            setCloudFallbackNotice(null);
+            return false;
           }
-        }
-        setSaveStatus('error');
-        setSaveErrorMessage(formatFirestoreSaveError(err, 'ซิงค์เซฟขึ้น Firebase ไม่สำเร็จ'));
-        refreshNoticeFromQueue();
-        return false;
-      } finally {
-        saveInFlightRef.current = false;
-        if (pendingFlushFollowupRef.current) {
-          const followupForce = pendingFlushFollowupForceRef.current;
-          pendingFlushFollowupRef.current = false;
-          pendingFlushFollowupForceRef.current = false;
-          if (
-            typeof window !== 'undefined' &&
-            screenRef.current === 'playing' &&
-            appliedSessionKeyRef.current === expectedSessionKey &&
-            pendingFlushTimerRef.current === null
-          ) {
-            const scheduledSessionKey = expectedSessionKey;
-            pendingFlushTimerRef.current = window.setTimeout(() => {
-              pendingFlushTimerRef.current = null;
-              if (
-                screenRef.current === 'playing' &&
-                appliedSessionKeyRef.current === scheduledSessionKey
-              ) {
-                void flushPlayerProgress(followupForce);
+          if (err instanceof XverCharacterApiError && err.status === 409) {
+            const latestServerRev =
+              typeof err.serverRevision === 'number' && Number.isFinite(err.serverRevision) && err.serverRevision >= 0
+                ? Math.floor(err.serverRevision)
+                : getTrackedSaveRevision(activeUser.uid, activeSlotId);
+            const bumpedRev = Math.min(1_000_000_000, Math.max(1, latestServerRev + 1));
+            saveRevisionRef.current = bumpedRev;
+            try {
+              const retryResult = await saveCharacterSlotSmart(
+                activeUser,
+                activeSlotId,
+                { ...snap, saveRevision: bumpedRev },
+                { updatedAtMs: Date.now(), forceUpload: true },
+              );
+              if (retryResult.syncedToCloud) {
+                commitSyncedSnapshotToState(retryResult);
+                return true;
               }
-            }, followupForce ? 120 : 1200);
+            } catch {
+              // Fall through to normal error handling below
+            }
           }
+          if (appliedSessionKeyRef.current === expectedSessionKey) {
+            if (saveRevisionRef.current === nextRevision) {
+              saveRevisionRef.current = prevRevision;
+            }
+          }
+          setSaveStatus('error');
+          setSaveErrorMessage(formatXverCharacterError(err, 'ซิงค์เซฟขึ้นเซิร์ฟเวอร์ไม่สำเร็จ'));
+          refreshNoticeFromQueue();
+          return false;
+        } finally {
+          saveInFlightRef.current = false;
+          if (pendingFlushFollowupRef.current) {
+            const followupForce = pendingFlushFollowupForceRef.current;
+            pendingFlushFollowupRef.current = false;
+            pendingFlushFollowupForceRef.current = false;
+            if (
+              typeof window !== 'undefined' &&
+              screenRef.current === 'playing' &&
+              appliedSessionKeyRef.current === expectedSessionKey &&
+              pendingFlushTimerRef.current === null
+            ) {
+              const scheduledSessionKey = expectedSessionKey;
+              pendingFlushTimerRef.current = window.setTimeout(() => {
+                pendingFlushTimerRef.current = null;
+                if (
+                  screenRef.current === 'playing' &&
+                  appliedSessionKeyRef.current === scheduledSessionKey
+                ) {
+                  void flushPlayerProgress(followupForce);
+                }
+              }, followupForce ? 120 : 1200);
+            }
+          }
+        }
+      })();
+
+      activeFlushPromiseRef.current = runFlushUpload;
+      try {
+        return await runFlushUpload;
+      } finally {
+        if (activeFlushPromiseRef.current === runFlushUpload) {
+          activeFlushPromiseRef.current = null;
         }
       }
     },
@@ -2133,21 +2138,49 @@ export function App() {
 
   const handleSyncSaveNow = useCallback(async (): Promise<boolean> => {
     if (screenRef.current === 'playing' && engineRef.current) {
-      return await flushPlayerProgress(true);
+      if (activeFlushPromiseRef.current) {
+        await activeFlushPromiseRef.current.catch(() => false);
+      }
+      const ok = await flushPlayerProgress(true);
+      const activeUid = auth.currentUser?.uid;
+      const activeSlot = engineRef.current?.getActiveSlotId();
+      if (activeUid) {
+        await awaitPendingSlotSaves(activeUid, activeSlot ?? undefined);
+      }
+      return ok;
     }
     if (user) {
       cancelPendingFlush();
       setSaveStatus('saving');
       setSaveErrorMessage(null);
       try {
+        if (activeFlushPromiseRef.current) {
+          await activeFlushPromiseRef.current.catch(() => false);
+        }
         if (!user.emailVerified) {
           await user.reload().catch(() => undefined);
           await user.getIdToken(true).catch(() => undefined);
         }
         const refreshedUser = auth.currentUser ?? user;
 
-        // 1) Push any pending local saves to POST /save first
-        await flushPendingSyncQueue(refreshedUser).catch(() => undefined);
+        // 1) Await any dirty selected slot or in-flight PATCH BEFORE calling GET /api/characters
+        const dirtySelSlot = selectedSlotIdRef.current;
+        const dirtySelSave = dirtySelSlot
+          ? characterSlotsRef.current[dirtySelSlot] ?? playerSaveRef.current
+          : null;
+        if (
+          dirtySelSlot &&
+          dirtySelSave &&
+          dirtySelSave.userId === refreshedUser.uid &&
+          isDirtyRef.current
+        ) {
+          markSlotPendingRevisionAck(refreshedUser.uid, dirtySelSlot);
+          await saveCharacterSlotSmart(refreshedUser, dirtySelSlot, dirtySelSave, {
+            updatedAtMs: Date.now(),
+            forceUpload: true,
+          }).catch(() => undefined);
+        }
+        await awaitPendingSlotSaves(refreshedUser.uid);
 
         // 2) Reload latest account slots from GET /api/characters (force bypass 1.5s cooldown)
         const res = await loadCharacterSlotsWithMeta(refreshedUser, { force: true });
@@ -2179,82 +2212,78 @@ export function App() {
           );
         }
 
-        // 3) Flush any remaining pending slots or confirm active slot via PATCH /api/characters/:slotId on manual "ซิงค์ใหม่"
+        // 3) Confirm active slot via serialized PATCH /api/characters/:slotId on manual "ซิงค์ใหม่"
         let saveVerifiedOk = res.fromServer;
         let saveErrDetail = res.errorMessage;
         let auth401Encountered = false;
-        if (res.fromServer) {
-          if (getPendingSyncStatusForUser(user.uid).count > 0) {
-            const drain = await flushPendingSyncQueue(refreshedUser);
-            if (drain.remainingCount > 0) {
-              saveVerifiedOk = false;
-              saveErrDetail = drain.hitQuota
-                ? 'โควตาคลาวด์เต็ม'
-                : 'ซิงค์ข้อมูลที่ค้างไว้ขึ้น Save API ไม่สำเร็จ';
-            }
-          } else if (nextSel && nextSave) {
-            const forceRes = await saveCharacterSlotSmart(refreshedUser, nextSel, nextSave, {
-              updatedAtMs:
-                typeof nextSave.updatedAt === 'number' && Number.isFinite(nextSave.updatedAt)
-                  ? nextSave.updatedAt
+        if (res.fromServer && nextSel && nextSave) {
+          const forceRes = await saveCharacterSlotSmart(refreshedUser, nextSel, nextSave, {
+            updatedAtMs:
+              typeof nextSave.updatedAt === 'number' && Number.isFinite(nextSave.updatedAt)
+                ? nextSave.updatedAt
+                : Date.now(),
+            preserveServerCash: true,
+            forceUpload: true,
+          });
+          if (!forceRes.syncedToCloud) {
+            saveVerifiedOk = false;
+            saveErrDetail = forceRes.errorMessage;
+            auth401Encountered = Boolean(forceRes.isAuth401);
+          } else if (forceRes.character) {
+            const vpsChar = forceRes.character;
+            const vpsClass = resolveFirstCharacterClassId(
+              vpsChar.classId,
+              vpsChar.class_id,
+              vpsChar.characterClass,
+            );
+            const vpsSlotKey =
+              typeof vpsChar.slotId === 'string' && (CHARACTER_SLOT_IDS as readonly string[]).includes(vpsChar.slotId)
+                ? (vpsChar.slotId as CharacterSlotId)
+                : nextSel;
+            const vpsName =
+              (typeof vpsChar.displayName === 'string' && vpsChar.displayName.trim()) ||
+              (typeof vpsChar.name === 'string' && vpsChar.name.trim()) ||
+              '';
+            const nextRev =
+              forceRes.revision > 0
+                ? forceRes.revision
+                : getTrackedSaveRevision(refreshedUser.uid, vpsSlotKey);
+            saveRevisionRef.current = nextRev;
+            const syncedSave: PlayerSaveData = {
+              ...nextSave,
+              slotId: vpsSlotKey,
+              ...(vpsName ? { displayName: vpsName, characterNameLocked: true } : {}),
+              ...(typeof vpsChar.level === 'number' && Number.isFinite(vpsChar.level) && vpsChar.level >= 1
+                ? { level: vpsChar.level }
+                : {}),
+              ...(typeof vpsChar.exp === 'number' && Number.isFinite(vpsChar.exp)
+                ? { exp: vpsChar.exp }
+                : {}),
+              ...(typeof vpsChar.gold === 'number' && Number.isFinite(vpsChar.gold)
+                ? { gold: vpsChar.gold }
+                : {}),
+              ...(typeof vpsChar.cash === 'number' && Number.isFinite(vpsChar.cash)
+                ? { cash: vpsChar.cash }
+                : {}),
+              ...(vpsClass
+                ? {
+                    classId: vpsClass,
+                    class_id: vpsClass,
+                    characterClass: toPlayableCharacterClass(vpsClass),
+                  }
+                : {}),
+              saveRevision: nextRev,
+              updatedAt:
+                typeof vpsChar.updatedAt === 'number' && Number.isFinite(vpsChar.updatedAt)
+                  ? vpsChar.updatedAt
                   : Date.now(),
-              preserveServerCash: true,
-              forceUpload: true,
-            });
-            if (!forceRes.syncedToCloud) {
-              saveVerifiedOk = false;
-              saveErrDetail = forceRes.errorMessage;
-              auth401Encountered = Boolean(forceRes.isAuth401);
-            } else if (forceRes.character) {
-              const vpsChar = forceRes.character;
-              const vpsClass = resolveFirstCharacterClassId(
-                vpsChar.classId,
-                vpsChar.class_id,
-                vpsChar.characterClass,
-              );
-              const vpsSlotKey =
-                typeof vpsChar.slotId === 'string' && (CHARACTER_SLOT_IDS as readonly string[]).includes(vpsChar.slotId)
-                  ? (vpsChar.slotId as CharacterSlotId)
-                  : nextSel;
-              const nextRev = Math.max(
-                forceRes.revision,
-                getTrackedSaveRevision(refreshedUser.uid, vpsSlotKey),
-              );
-              saveRevisionRef.current = Math.max(saveRevisionRef.current, nextRev);
-              const syncedSave: PlayerSaveData = {
-                ...nextSave,
-                slotId: vpsSlotKey,
-                ...(typeof vpsChar.level === 'number' && Number.isFinite(vpsChar.level) && vpsChar.level >= 1
-                  ? { level: vpsChar.level }
-                  : {}),
-                ...(typeof vpsChar.exp === 'number' && Number.isFinite(vpsChar.exp)
-                  ? { exp: vpsChar.exp }
-                  : {}),
-                ...(typeof vpsChar.gold === 'number' && Number.isFinite(vpsChar.gold)
-                  ? { gold: vpsChar.gold }
-                  : {}),
-                ...(typeof vpsChar.cash === 'number' && Number.isFinite(vpsChar.cash)
-                  ? { cash: vpsChar.cash }
-                  : {}),
-                ...(vpsClass
-                  ? {
-                      classId: vpsClass,
-                      class_id: vpsClass,
-                      characterClass: toPlayableCharacterClass(vpsClass),
-                    }
-                  : {}),
-                saveRevision: nextRev,
-                updatedAt:
-                  typeof vpsChar.updatedAt === 'number' && Number.isFinite(vpsChar.updatedAt)
-                    ? vpsChar.updatedAt
-                    : Date.now(),
-              };
-              playerSaveRef.current = syncedSave;
-              setPlayerSave(syncedSave);
-              const syncedMap = { ...characterSlotsRef.current, [vpsSlotKey]: syncedSave };
-              characterSlotsRef.current = syncedMap;
-              setCharacterSlots(syncedMap);
-            }
+            };
+            isDirtyRef.current = false;
+            playerSaveRef.current = syncedSave;
+            setPlayerSave(syncedSave);
+            const syncedMap = { ...characterSlotsRef.current, [vpsSlotKey]: syncedSave };
+            characterSlotsRef.current = syncedMap;
+            setCharacterSlots(syncedMap);
           }
         }
 
@@ -2274,9 +2303,7 @@ export function App() {
         } else {
           setSaveStatus('error');
           setSaveErrorMessage(
-            saveErrDetail
-              ? saveErrDetail
-              : 'เชื่อมต่อ Save API ไม่สำเร็จ — แสดงข้อมูลสำรองในเครื่อง (รอซิงก์)',
+            formatXverCharacterError(saveErrDetail, 'ไม่สามารถซิงค์ข้อมูลตัวละครจากเซิร์ฟเวอร์ได้'),
           );
           return false;
         }
@@ -2284,12 +2311,12 @@ export function App() {
         if (err instanceof XverCharacterApiError && err.status === 401) {
           setXverSyncOnline();
           setSaveStatus('idle');
-          setSaveErrorMessage(err.message);
+          setSaveErrorMessage(formatXverCharacterError(err, 'รอการยืนยันตัวตน (HTTP 401)'));
           setCloudFallbackNotice(null);
           return false;
         }
         setSaveStatus('error');
-        setSaveErrorMessage(formatFirestoreSaveError(err, 'ไม่สามารถโหลดสล็อตตัวละครจาก Save API ได้'));
+        setSaveErrorMessage(formatXverCharacterError(err, 'ไม่สามารถโหลดสล็อตตัวละครจาก Save API ได้'));
         return false;
       }
     }
@@ -3606,50 +3633,108 @@ export function App() {
   const handleDeleteCharacterInSlot = useCallback(
     async (slotId: CharacterSlotId) => {
       const activeUser = auth.currentUser ?? user;
-      if (!activeUser) return;
+      if (!activeUser) {
+        throw new Error('กรุณาเข้าสู่ระบบก่อนลบตัวละคร');
+      }
+      const numericSlot = toVpsNumericSlot(slotId);
+      const canonicalSlotId = resolveCanonicalServerSlotId(numericSlot, slotId);
       cancelPendingFlush();
+      if (activeFlushPromiseRef.current) {
+        await activeFlushPromiseRef.current.catch(() => false);
+      }
+      await awaitPendingSlotSaves(activeUser.uid, canonicalSlotId);
       appliedSessionKeyRef.current = null;
-      const targetSave =
-        characterSlotsRef.current[slotId] ??
-        (await loadSingleCharacterSlot(activeUser, slotId).catch(() => null));
-      if (targetSave?.guildId) {
-        if (targetSave.guildRole === 'leader') {
-          await deleteGuildInFirebase(targetSave.guildId, targetSave.guildName).catch(() => undefined);
-        } else {
-          await leaveGuildInFirebase(
-            targetSave.guildId,
-            activeUser.uid,
-            slotId,
-            targetSave.displayName,
-          ).catch(() => undefined);
+      const targetSave = characterSlotsRef.current[canonicalSlotId] ?? null;
+
+      try {
+        await deleteCharacterSlot(activeUser, canonicalSlotId);
+
+        if (targetSave) {
+          deleteLocalStoryQuestState(
+            buildStoryQuestStorageKey({
+              userId: activeUser.uid,
+              slotId: canonicalSlotId,
+              displayName: targetSave.displayName,
+              characterClass: targetSave.characterClass,
+            }),
+          );
         }
-      }
-      await deleteCharacterSlot(activeUser, slotId);
-      if (targetSave) {
-        deleteLocalStoryQuestState(
-          buildStoryQuestStorageKey({
-            userId: activeUser.uid,
-            slotId,
-            displayName: targetSave.displayName,
-            characterClass: targetSave.characterClass,
-          }),
-        );
-      }
-      setCharacterSlots((prev) => {
-        const next = { ...prev };
-        delete next[slotId];
-        characterSlotsRef.current = next;
-        const fallbackSlot = CHARACTER_SLOT_IDS.find((id) => Boolean(next[id])) ?? null;
-        setSelectedSlotId(fallbackSlot);
-        selectedSlotIdRef.current = fallbackSlot;
-        const fallbackSave = fallbackSlot ? next[fallbackSlot] ?? null : null;
-        setPlayerSave(fallbackSave);
-        playerSaveRef.current = fallbackSave;
-        if (fallbackSlot) {
-          void setActiveCharacterSlot(activeUser, fallbackSlot).catch(() => undefined);
+
+        // Remove deleted slot from React state immediately upon 200 OK
+        setCharacterSlots((prev) => {
+          const next = { ...prev };
+          delete next[canonicalSlotId];
+          characterSlotsRef.current = next;
+          const fallbackSlot = CHARACTER_SLOT_IDS.find((id) => Boolean(next[id])) ?? null;
+          setSelectedSlotId(fallbackSlot);
+          selectedSlotIdRef.current = fallbackSlot;
+          const fallbackSave = fallbackSlot ? next[fallbackSlot] ?? null : null;
+          setPlayerSave(fallbackSave);
+          playerSaveRef.current = fallbackSave;
+          saveRevisionRef.current = fallbackSave?.saveRevision ?? 0;
+          return next;
+        });
+
+        if (targetSave?.guildId) {
+          if (targetSave.guildRole === 'leader') {
+            void deleteGuildInFirebase(targetSave.guildId, targetSave.guildName).catch(() => undefined);
+          } else {
+            void leaveGuildInFirebase(
+              targetSave.guildId,
+              activeUser.uid,
+              canonicalSlotId,
+              targetSave.displayName,
+            ).catch(() => undefined);
+          }
         }
-        return next;
-      });
+
+        // Refresh GET /api/characters as single source of truth after DELETE 200
+        try {
+          const syncRes = await loadCharacterSlotsWithMeta(activeUser, { force: true });
+          if (auth.currentUser?.uid === activeUser.uid && syncRes.fromServer) {
+            const cleanedSlots: CharacterSlotsMap = { ...syncRes.slots };
+            delete cleanedSlots[canonicalSlotId];
+            characterSlotsRef.current = cleanedSlots;
+            setCharacterSlots(cleanedSlots);
+            const curSel = selectedSlotIdRef.current;
+            const nextSel =
+              (curSel && curSel !== canonicalSlotId && cleanedSlots[curSel] ? curSel : null) ??
+              (syncRes.activeSlotId && syncRes.activeSlotId !== canonicalSlotId && cleanedSlots[syncRes.activeSlotId]
+                ? syncRes.activeSlotId
+                : null) ??
+              CHARACTER_SLOT_IDS.find((id) => Boolean(cleanedSlots[id])) ??
+              null;
+            selectedSlotIdRef.current = nextSel;
+            setSelectedSlotId(nextSel);
+            const nextSave = nextSel ? cleanedSlots[nextSel] ?? null : null;
+            playerSaveRef.current = nextSave;
+            setPlayerSave(nextSave);
+            if (nextSel) {
+              saveRevisionRef.current = Math.max(
+                nextSave?.saveRevision ?? 0,
+                getTrackedSaveRevision(activeUser.uid, nextSel),
+              );
+              void setActiveCharacterSlot(activeUser, nextSel).catch(() => undefined);
+            } else {
+              saveRevisionRef.current = 0;
+            }
+          }
+        } catch (refreshErr) {
+          console.warn('[XVer] Post-delete GET /api/characters refresh warning:', refreshErr);
+        }
+
+        setSaveStatus('saved');
+        setLastSavedAt(Date.now());
+        setSaveErrorMessage(null);
+        setCloudFallbackNotice(null);
+        void fetchDashboardStats(GAME_SERVER_URL, 'all', 20);
+      } catch (err) {
+        const cleanMsg = formatXverCharacterError(err, 'ไม่สามารถลบตัวละครได้');
+        const isAuth401 = err instanceof XverCharacterApiError && err.status === 401;
+        setSaveStatus(isAuth401 ? 'idle' : 'error');
+        setSaveErrorMessage(cleanMsg);
+        throw new Error(cleanMsg);
+      }
     },
     [cancelPendingFlush, user],
   );
@@ -3666,28 +3751,38 @@ export function App() {
       if (!engineReady || !engine || !activeUser || !cachedSlotSave || mapWarpBusyRef.current) return;
       if (cloudSaveHydratedUidRef.current !== activeUser.uid) return;
 
-      // Mandatory Hook #1: flush previously active slot before loading newly selected slot (non-blocking)
-      const prevSlotId = selectedSlotIdRef.current;
-      if (prevSlotId && prevSlotId !== slotId) {
-        const prevSave = characterSlotsRef.current[prevSlotId] ?? playerSaveRef.current;
-        if (prevSave && prevSave.userId === activeUser.uid && isDirtyRef.current) {
-          flushCharacterSlotKeepalive(activeUser, prevSlotId, prevSave, {
-            updatedAtMs: Date.now(),
-          });
-        }
-      }
-
-      // Immediately cancel any pending autosave and unlock session BEFORE any async or state updates
+      // Immediately cancel scheduled timers and unlock session BEFORE awaiting writes
       cancelPendingFlush();
       appliedSessionKeyRef.current = null;
       setCharSelectBusy(true);
       void soundManager.unlock();
 
       try {
-        // Fetch authoritative character document directly from server for this exact slotId
+        // Mandatory Single-Writer drain: await any in-flight PATCH/flush BEFORE calling GET /api/characters/:slotId
+        if (activeFlushPromiseRef.current) {
+          await activeFlushPromiseRef.current.catch(() => false);
+        }
+        const prevSlotId = selectedSlotIdRef.current;
+        if (prevSlotId && prevSlotId !== slotId) {
+          const prevSave = characterSlotsRef.current[prevSlotId] ?? playerSaveRef.current;
+          if (prevSave && prevSave.userId === activeUser.uid && isDirtyRef.current) {
+            markSlotPendingRevisionAck(activeUser.uid, prevSlotId);
+            await saveCharacterSlotSmart(activeUser, prevSlotId, prevSave, {
+              updatedAtMs: Date.now(),
+              forceUpload: true,
+            }).catch(() => undefined);
+          }
+        }
+        await awaitPendingSlotSaves(activeUser.uid);
+
+        // Fetch authoritative character document directly from XVer SQLite for this exact slotId
+        let loadError: unknown = null;
         const [liveCheck, serverSlotSave] = await Promise.all([
           fetchServerStatus(),
-          loadSingleCharacterSlot(activeUser, slotId).catch(() => null),
+          loadSingleCharacterSlot(activeUser, slotId).catch((err) => {
+            loadError = err;
+            return null;
+          }),
         ]);
         applyLiveServerStatus(liveCheck.serverStatus);
         if (liveCheck.serverStatus === 'OFFLINE') {
@@ -3695,19 +3790,51 @@ export function App() {
           return;
         }
         if (auth.currentUser?.uid !== activeUser.uid) return;
-        const rawSlotSave = serverSlotSave ?? cachedSlotSave;
-        if (!rawSlotSave) {
-          setSaveStatus('error');
-          setSaveErrorMessage('ไม่พบข้อมูลตัวละครในสล็อตที่เลือก กรุณารีเฟรช');
+
+        if (loadError) {
+          const isAuth401 = loadError instanceof XverCharacterApiError && loadError.status === 401;
+          setSaveStatus(isAuth401 ? 'idle' : 'error');
+          setSaveErrorMessage(
+            formatXverCharacterError(loadError, 'ไม่สามารถโหลดข้อมูลตัวละครจากเซิร์ฟเวอร์ได้'),
+          );
+          if (loadError instanceof XverCharacterApiError && loadError.status === 404) {
+            await loadCharacterSlotsWithMeta(activeUser, { force: true })
+              .then((syncRes) => {
+                if (auth.currentUser?.uid === activeUser.uid && syncRes.fromServer) {
+                  characterSlotsRef.current = syncRes.slots;
+                  setCharacterSlots(syncRes.slots);
+                }
+              })
+              .catch(() => undefined);
+          }
           return;
         }
+
+        if (!serverSlotSave) {
+          setSaveStatus('error');
+          setSaveErrorMessage('ไม่พบข้อมูลตัวละครในสล็อตที่เลือกบนเซิร์ฟเวอร์ (อาจถูกลบแล้ว)');
+          await loadCharacterSlotsWithMeta(activeUser, { force: true })
+            .then((syncRes) => {
+              if (auth.currentUser?.uid === activeUser.uid && syncRes.fromServer) {
+                characterSlotsRef.current = syncRes.slots;
+                setCharacterSlots(syncRes.slots);
+              }
+            })
+            .catch(() => undefined);
+          return;
+        }
+
+        setSaveStatus('saved');
+        setSaveErrorMessage(null);
+        setCloudFallbackNotice(null);
+
         const resolvedSlotClass = resolveFirstCharacterClassId(
-          rawSlotSave.classId,
-          rawSlotSave.class_id,
-          rawSlotSave.characterClass,
+          serverSlotSave.classId,
+          serverSlotSave.class_id,
+          serverSlotSave.characterClass,
         );
         const slotSave: PlayerSaveData = {
-          ...rawSlotSave,
+          ...serverSlotSave,
           userId: activeUser.uid,
           slotId,
           ...(resolvedSlotClass
@@ -3719,7 +3846,7 @@ export function App() {
             : {}),
         };
 
-        // Sync UI & activeSlotId on Firebase to this exact slot
+        // Sync UI & activeSlotId to exact VPS response for this slot
         const updatedSlotsMap = { ...characterSlotsRef.current, [slotId]: slotSave };
         characterSlotsRef.current = updatedSlotsMap;
         setCharacterSlots(updatedSlotsMap);
@@ -3727,7 +3854,11 @@ export function App() {
         setSelectedSlotId(slotId);
         playerSaveRef.current = slotSave;
         setPlayerSave(slotSave);
-        saveRevisionRef.current = Math.max(0, Math.floor(slotSave.saveRevision ?? 0));
+        saveRevisionRef.current = Math.max(
+          0,
+          Math.floor(slotSave.saveRevision ?? 0),
+          getTrackedSaveRevision(activeUser.uid, slotId),
+        );
         lastTradeIdRef.current = slotSave.lastTradeId;
         void setActiveCharacterSlot(activeUser, slotId).catch(() => undefined);
 
@@ -3930,6 +4061,9 @@ export function App() {
     setBlacksmithOpen(false);
     // Mandatory Hook #1: await full SQLite save before switching characters (with keepalive backup)
     if (!skipFlush && screenRef.current === 'playing') {
+      if (activeFlushPromiseRef.current) {
+        await activeFlushPromiseRef.current.catch(() => false);
+      }
       const ok = await flushPlayerProgress(true).catch(() => false);
       if (!ok) {
         flushImmediateKeepaliveSave('executeSwitchCharacter');
@@ -3953,10 +4087,14 @@ export function App() {
     }));
     setScreen('charSelect');
 
-    // Refresh all 4 slots cleanly from SQLite (`GET /api/characters`) as Single Source of Truth
+    // Refresh all 4 slots cleanly from SQLite (`GET /api/characters`) AFTER any pending PATCH settles
     const activeUser = auth.currentUser ?? user;
     if (activeUser) {
       try {
+        if (activeFlushPromiseRef.current) {
+          await activeFlushPromiseRef.current.catch(() => false);
+        }
+        await awaitPendingSlotSaves(activeUser.uid);
         let idToken = await activeUser.getIdToken();
         const applySynced = (meta: Parameters<typeof buildCharacterSlotsFromXverResponse>[1]) => {
           if (auth.currentUser?.uid !== activeUser.uid || screenRef.current === 'playing') return;
@@ -3997,12 +4135,8 @@ export function App() {
         }
       } catch (err) {
         console.warn('Refresh slots on switch character warning (keeping existing slots):', err);
-        setSaveStatus('error');
-        setSaveErrorMessage(
-          err instanceof Error && err.message
-            ? `เชื่อมต่อ Save API ไม่สำเร็จ (${err.message})`
-            : 'เชื่อมต่อ Save API ไม่สำเร็จ',
-        );
+        setSaveStatus(err instanceof XverCharacterApiError && err.status === 401 ? 'idle' : 'error');
+        setSaveErrorMessage(formatXverCharacterError(err, 'เชื่อมต่อ Save API ไม่สำเร็จ'));
       }
     }
   }, [cancelPendingFlush, flushImmediateKeepaliveSave, flushPlayerProgress, user]);
@@ -4901,6 +5035,12 @@ export function App() {
   const handleGmAddLevels = useCallback(
     (delta: number) => {
       engineRef.current?.gmAddLevels(delta);
+      const activeUid = auth.currentUser?.uid;
+      const activeSlot = engineRef.current?.getActiveSlotId();
+      if (activeUid && activeSlot) {
+        markSlotPendingRevisionAck(activeUid, activeSlot);
+      }
+      isDirtyRef.current = true;
       void flushPlayerProgress(true);
     },
     [flushPlayerProgress],
@@ -4908,6 +5048,11 @@ export function App() {
   const handleGmSetLevel = useCallback(
     (level: number) => {
       engineRef.current?.gmSetLevel(level);
+      const activeUid = auth.currentUser?.uid;
+      const activeSlot = engineRef.current?.getActiveSlotId();
+      if (activeUid && activeSlot) {
+        markSlotPendingRevisionAck(activeUid, activeSlot);
+      }
       isDirtyRef.current = true;
       void flushPlayerProgress(true);
     },

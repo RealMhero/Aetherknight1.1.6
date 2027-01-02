@@ -109,7 +109,9 @@ import {
   USE_REALTIME_DATABASE,
 } from './client';
 import {
+  awaitPendingXverSlotWork,
   buildXverSerializableSaveData,
+  clearSlotPendingRevisionAck,
   clearTrackedSaveRevision,
   clearXverAccountRuntimeState,
   createIdempotencyKey,
@@ -117,13 +119,16 @@ import {
   getXverUidSlotKey,
   invalidateXverCharactersLoadCache,
   isXverActionLocked,
+  markSlotPendingRevisionAck,
   normalizeCharacterClassId,
   recordTrackedSaveRevision,
   resolveCanonicalServerSlotId,
   resolveFirstCharacterClassId,
+  sanitizeErrorTextNoHtml,
   setXverSyncOffline,
   setXverSyncOnline,
   syncCharacterSlots,
+  syncTrackedSaveRevisionFromServer,
   toPlayableCharacterClass,
   toVpsNumericSlot,
   XVER_DISCONNECTED_MESSAGE,
@@ -2050,12 +2055,14 @@ async function ensureUserAccountDoc(
 
 const inFlightAccountCashChain = new Map<string, Promise<void>>();
 
-function formatXverCharacterError(err: unknown, fallback: string): string {
+export function formatXverCharacterError(err: unknown, fallback: string): string {
   if (err instanceof XverCharacterApiError) {
-    return err.message || fallback;
+    const clean = sanitizeErrorTextNoHtml(err.message || '', err.status);
+    return clean || fallback;
   }
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return msg.trim() || fallback;
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  const clean = sanitizeErrorTextNoHtml(raw);
+  return clean || fallback;
 }
 
 function isTransientXverError(err: unknown): boolean {
@@ -2387,6 +2394,39 @@ function getUidSlotCacheKey(uid: string, slotId: CharacterSlotId | number | stri
   return getXverUidSlotKey(uid, slotId);
 }
 
+export async function awaitPendingSlotSaves(
+  uid: string,
+  slotId?: CharacterSlotId | number | string,
+): Promise<void> {
+  const cleanUid = typeof uid === 'string' ? uid.trim() : '';
+  if (!cleanUid) return;
+  if (slotId !== undefined) {
+    let slotKey: string;
+    try {
+      slotKey = getUidSlotCacheKey(cleanUid, slotId);
+    } catch {
+      return;
+    }
+    while (inFlightSlotSaveChain.has(slotKey)) {
+      const p = inFlightSlotSaveChain.get(slotKey);
+      if (!p) break;
+      await p.catch(() => undefined);
+    }
+    await awaitPendingXverSlotWork(cleanUid, slotId);
+    return;
+  }
+  const prefix = `${cleanUid}:`;
+  while (true) {
+    const pending: Promise<unknown>[] = [];
+    for (const [k, p] of inFlightSlotSaveChain.entries()) {
+      if (k.startsWith(prefix)) pending.push(p);
+    }
+    if (pending.length === 0) break;
+    await Promise.allSettled(pending);
+  }
+  await awaitPendingXverSlotWork(cleanUid);
+}
+
 export function resetAccountCachesOnUidChange(nextUid: string | null): void {
   const normalizedNext = nextUid && nextUid.trim() ? nextUid.trim() : null;
   const uidChanged = lastActiveAccountUid !== null && lastActiveAccountUid !== normalizedNext;
@@ -2501,6 +2541,14 @@ export function buildCharacterSlotsFromXverResponse(
 ): CharacterSlotsLoadResult {
   const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const uid = activeUser.uid;
+  const responseUid = typeof res.user?.uid === 'string' ? res.user.uid.trim() : '';
+  if (responseUid && responseUid !== uid) {
+    console.error('[XVer] Blocked cross-UID GET /api/characters response:', {
+      expectedUid: uid,
+      responseUid,
+    });
+    throw new Error('ตรวจพบข้อมูลตัวละครไม่ตรงกับบัญชีผู้ใช้ปัจจุบัน (uid mismatch)');
+  }
   resetAccountCachesOnUidChange(uid);
   const allowGm = isSuperGmEmail(activeUser.email);
   const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
@@ -2520,7 +2568,7 @@ export function buildCharacterSlotsFromXverResponse(
 
     if (raw) {
       const serverSlotId = resolveCanonicalServerSlotId(
-        charEntry?.slotKey ?? raw.slotId ?? raw.slot_id,
+        charEntry?.slotKey ?? charEntry?.slot_id ?? raw.slotId ?? raw.slot_id,
         slotId,
       );
       const numericSlot = toVpsNumericSlot(serverSlotId);
@@ -2536,12 +2584,25 @@ export function buildCharacterSlotsFromXverResponse(
         .map((v) => Number(v))
         .filter((v) => Number.isFinite(v) && v >= 0);
       const serverRevision = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : 0;
-      const recordedRev = recordTrackedSaveRevision(uid, numericSlot, serverRevision, serverSlotId);
+      const recordedRev = syncTrackedSaveRevisionFromServer(uid, numericSlot, serverRevision, serverSlotId);
+      const vpsName =
+        (typeof charEntry?.displayName === 'string' && charEntry.displayName.trim()) ||
+        (typeof charEntry?.name === 'string' && charEntry.name.trim()) ||
+        (typeof raw.displayName === 'string' && raw.displayName.trim()) ||
+        (typeof raw.name === 'string' && raw.name.trim()) ||
+        '';
       const rawWithIds: Record<string, unknown> = {
         ...raw,
         userId: uid,
         slotId: serverSlotId,
         slot_id: numericSlot,
+        ...(vpsName
+          ? {
+              displayName: vpsName,
+              name: vpsName,
+              characterNameLocked: Boolean(raw.characterNameLocked ?? true),
+            }
+          : {}),
         ...(recordedRev > 0 ? { saveRevision: recordedRev } : {}),
       };
       lastSyncedServerData.set(slotCacheKey, rawWithIds);
@@ -2551,6 +2612,7 @@ export function buildCharacterSlotsFromXverResponse(
         ...parsed,
         userId: uid,
         slotId: serverSlotId,
+        ...(vpsName ? { displayName: vpsName } : {}),
         cash: serverCash,
         saveRevision: Math.max(parsed.saveRevision ?? 0, recordedRev),
         ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
@@ -2615,13 +2677,14 @@ export async function loadCharacterSlotsWithMeta(
     if (isTransientXverError(err)) {
       setXverSyncOffline(err instanceof Error ? err.message : 'loadCharacterSlots_offline');
     }
-    console.warn('[XVer] loadCharacterSlotsWithMeta failed:', XVER_DISCONNECTED_MESSAGE);
+    const cleanMsg = formatXverCharacterError(err, XVER_DISCONNECTED_MESSAGE);
+    console.warn('[XVer] loadCharacterSlotsWithMeta failed:', cleanMsg);
     return {
       slots: {},
       activeSlotId: null,
       fromServer: false,
       quotaExceeded: false,
-      errorMessage: XVER_DISCONNECTED_MESSAGE,
+      errorMessage: cleanMsg,
     };
   }
 }
@@ -2672,12 +2735,23 @@ export async function loadSingleCharacterSlot(
       .map((v) => Number(v))
       .filter((v) => Number.isFinite(v) && v >= 0);
     const serverRevision = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : 0;
-    const recordedRev = recordTrackedSaveRevision(uid, numericSlot, serverRevision, serverSlotId);
+    const recordedRev = syncTrackedSaveRevisionFromServer(uid, numericSlot, serverRevision, serverSlotId);
+    const vpsName =
+      (typeof res.character.displayName === 'string' && res.character.displayName.trim()) ||
+      (typeof res.character.name === 'string' && res.character.name.trim()) ||
+      '';
     const rawWithIds: Record<string, unknown> = {
       ...res.character,
       userId: uid,
       slotId: serverSlotId,
       slot_id: numericSlot,
+      ...(vpsName
+        ? {
+            displayName: vpsName,
+            name: vpsName,
+            characterNameLocked: Boolean(res.character.characterNameLocked ?? true),
+          }
+        : {}),
       ...(recordedRev > 0 ? { saveRevision: recordedRev } : {}),
     };
     lastSyncedServerData.set(slotCacheKey, rawWithIds);
@@ -2687,6 +2761,7 @@ export async function loadSingleCharacterSlot(
       ...parsed,
       userId: uid,
       slotId: serverSlotId,
+      ...(vpsName ? { displayName: vpsName } : {}),
       cash: accountCash,
       saveRevision: Math.max(parsed.saveRevision ?? 0, recordedRev),
       ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
@@ -2695,13 +2770,16 @@ export async function loadSingleCharacterSlot(
   } catch (err) {
     if (err instanceof XverCharacterApiError && err.status === 401) {
       setXverSyncOnline();
-      throw new Error(err.message);
+      throw err;
     }
     if (isTransientXverError(err)) {
       setXverSyncOffline(err instanceof Error ? err.message : `loadSingleCharacterSlot_${slotId}`);
     }
     console.warn(`[XVer] loadSingleCharacterSlot(${slotId}) failed:`, err);
-    throw new Error(err instanceof Error ? err.message : XVER_DISCONNECTED_MESSAGE);
+    if (err instanceof XverCharacterApiError) {
+      throw err;
+    }
+    throw new Error(formatXverCharacterError(err, XVER_DISCONNECTED_MESSAGE));
   }
 }
 
@@ -3091,7 +3169,7 @@ export async function saveCharacterSlotSmart(
 
     const describeSaveError = (err: unknown): string => {
       if (err instanceof XverCharacterApiError) {
-        const rawMsg = (err.message || '').trim();
+        const rawMsg = sanitizeErrorTextNoHtml(err.message || '', err.status);
         if (err.status === 401) {
           return rawMsg.includes('401') ? rawMsg : `รอการยืนยันตัวตน/ล็อกอิน Firebase (HTTP 401: ${rawMsg || 'unauthorized'})`;
         }
@@ -3102,7 +3180,7 @@ export async function saveCharacterSlotSmart(
         const detail = rawMsg ? (rawMsg.includes(statusPart) ? rawMsg : `${statusPart}: ${rawMsg}`) : statusPart;
         return `${XVER_DISCONNECTED_MESSAGE} [${detail}]`;
       }
-      const rawMsg = err instanceof Error ? err.message.trim() : String(err ?? '').trim();
+      const rawMsg = sanitizeErrorTextNoHtml(err instanceof Error ? err.message : String(err ?? ''));
       if (rawMsg.includes(XVER_DISCONNECTED_MESSAGE)) {
         return rawMsg;
       }
@@ -3194,6 +3272,16 @@ export async function saveCharacterSlotSmart(
         ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
         : 0,
     );
+    const prevServerLevel =
+      prevServer && typeof prevServer.level === 'number' && Number.isFinite(prevServer.level)
+        ? clampInt(prevServer.level, 1, 1, MAX_PLAYER_LEVEL)
+        : null;
+    if (
+      (prevServerLevel !== null && normalizedSave.level !== prevServerLevel) ||
+      resolvedRevision > prevServerRev
+    ) {
+      markSlotPendingRevisionAck(uid, numericSlot);
+    }
     resolvedRevision = Math.max(resolvedRevision, prevServerRev + (options?.forceUpload ? 1 : 0), 1);
 
     const commitSuccess = (res: Awaited<ReturnType<typeof xverUpdateCharacter>>): SaveSlotSmartResult => {
@@ -3220,6 +3308,12 @@ export async function saveCharacterSlotSmart(
         typeof rawServerGold === 'number' && Number.isFinite(rawServerGold) && rawServerGold >= 0
           ? Math.round(rawServerGold)
           : normalizedSave.gold;
+      const serverDisplayName =
+        (typeof serverChar.displayName === 'string' && serverChar.displayName.trim()) ||
+        (typeof serverChar.name === 'string' && serverChar.name.trim()) ||
+        (typeof serverPayload.displayName === 'string' && serverPayload.displayName.trim()) ||
+        (typeof serverPayload.name === 'string' && serverPayload.name.trim()) ||
+        normalizedSave.displayName;
       const serverClassId =
         resolveFirstCharacterClassId(
           serverChar.classId,
@@ -3236,7 +3330,8 @@ export async function saveCharacterSlotSmart(
       );
       const serverSlotNum = toVpsNumericSlot(serverSlotId);
       const committedKey = getUidSlotCacheKey(uid, serverSlotNum);
-      const recordedRev = recordTrackedSaveRevision(uid, serverSlotNum, resolvedRevision, serverSlotId);
+      const recordedRev = syncTrackedSaveRevisionFromServer(uid, serverSlotNum, resolvedRevision, serverSlotId);
+      clearSlotPendingRevisionAck(uid, serverSlotNum);
       resolvedRevision = Math.max(resolvedRevision, recordedRev);
       const syncedSnapshot: Record<string, unknown> = {
         ...serverPayload,
@@ -3244,6 +3339,8 @@ export async function saveCharacterSlotSmart(
         userId: uid,
         slotId: serverSlotId,
         slot_id: serverSlotNum,
+        displayName: serverDisplayName,
+        name: serverDisplayName,
         classId: serverClassId,
         class_id: serverClassId,
         characterClass: serverClassId,
@@ -3262,6 +3359,7 @@ export async function saveCharacterSlotSmart(
       const syncedSave: PlayerSaveData = {
         ...normalizedSave,
         slotId: serverSlotId,
+        displayName: serverDisplayName,
         classId: serverClassId,
         class_id: serverClassId,
         characterClass: serverPlayableClass,
@@ -3294,7 +3392,7 @@ export async function saveCharacterSlotSmart(
 
     const resolveLatestServerRevision = async (conflictErr: XverCharacterApiError): Promise<number> => {
       if (typeof conflictErr.serverRevision === 'number' && Number.isFinite(conflictErr.serverRevision)) {
-        return recordTrackedSaveRevision(uid, numericSlot, conflictErr.serverRevision, canonicalSlotId);
+        return syncTrackedSaveRevisionFromServer(uid, numericSlot, conflictErr.serverRevision, canonicalSlotId);
       }
       const all = await xverLoadCharacters(activeUser, { force: true });
       const latestChar = all.slots[canonicalSlotId] ?? {};
@@ -3307,7 +3405,7 @@ export async function saveCharacterSlotSmart(
         .map((v) => Number(v))
         .filter((v) => Number.isFinite(v) && v >= 0);
       const rev = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : resolvedRevision;
-      return recordTrackedSaveRevision(uid, numericSlot, rev, canonicalSlotId);
+      return syncTrackedSaveRevisionFromServer(uid, numericSlot, rev, canonicalSlotId);
     };
 
     try {
@@ -3342,12 +3440,12 @@ export async function saveCharacterSlotSmart(
                 : new XverCharacterApiError('stale_save_revision', 409, 'http_409');
             const serverRev = await resolveLatestServerRevision(conflictErr);
             resolvedRevision = clampInt(
-              Math.max(resolvedRevision, serverRev) + 1,
+              serverRev + 1,
               resolvedRevision + 1,
               1,
               1_000_000_000,
             );
-            recordTrackedSaveRevision(uid, numericSlot, resolvedRevision, canonicalSlotId);
+            syncTrackedSaveRevisionFromServer(uid, numericSlot, serverRev, canonicalSlotId);
             console.warn(
               `[saveCharacterSlotSmart] 409 stale_save_revision -> retrying ${slotKey} (attempt ${attemptIdx + 1}) with saveRevision=${resolvedRevision} (serverRevision=${serverRev})`,
             );
@@ -3459,6 +3557,7 @@ export function flushCharacterSlotKeepalive(
   });
 
   const canonicalSlotId = resolveCanonicalServerSlotId(slotId, slotId);
+  markSlotPendingRevisionAck(uid, canonicalSlotId);
   const dispatched = xverUpdateCharacterKeepalive(
     activeUser,
     canonicalSlotId,
@@ -3474,7 +3573,8 @@ export function flushCharacterSlotKeepalive(
         const serverCash = clampInt(res.cash ?? normalizedSave.cash ?? 0, 0, 0, 100_000_000);
         const serverSlotId = resolveCanonicalServerSlotId(res.slotId, canonicalSlotId);
         const serverSlotNum = toVpsNumericSlot(serverSlotId);
-        const recordedRev = recordTrackedSaveRevision(uid, serverSlotNum, res.revision, serverSlotId);
+        const recordedRev = syncTrackedSaveRevisionFromServer(uid, serverSlotNum, res.revision, serverSlotId);
+        clearSlotPendingRevisionAck(uid, serverSlotNum);
         lastSyncedServerData.set(getUidSlotCacheKey(uid, serverSlotNum), {
           ...res.character,
           userId: uid,
@@ -3524,16 +3624,26 @@ export async function deleteCharacterSlot(user: User, slotId: CharacterSlotId): 
   const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const uid = activeUser.uid;
   if (!MAP_ID_PATTERN.test(uid) || !(CHARACTER_SLOT_IDS as readonly string[]).includes(slotId)) {
-    throw new Error('สล็อตตัวละครไม่ถูกต้อง');
+    throw new XverCharacterApiError('สล็อตตัวละครไม่ถูกต้อง', 400, 'invalid_slot_or_uid');
   }
+  const canonicalSlotId = resolveCanonicalServerSlotId(slotId, slotId);
+  await awaitPendingSlotSaves(uid, canonicalSlotId);
   try {
-    await xverDeleteCharacter(activeUser, slotId);
-    lastSyncedServerData.delete(getUidSlotCacheKey(uid, slotId));
-    clearTrackedSaveRevision(uid, slotId);
+    await xverDeleteCharacter(activeUser, canonicalSlotId);
+    lastSyncedServerData.delete(getUidSlotCacheKey(uid, canonicalSlotId));
+    clearTrackedSaveRevision(uid, canonicalSlotId);
     invalidateXverCharactersLoadCache(uid);
-    removeLocalCharacterSlot(uid, slotId, true);
-    removePendingSyncEntry(uid, slotId);
+    removeLocalCharacterSlot(uid, canonicalSlotId, true);
+    removePendingSyncEntry(uid, canonicalSlotId);
   } catch (err) {
+    if (err instanceof XverCharacterApiError) {
+      throw new XverCharacterApiError(
+        formatXverCharacterError(err, 'ไม่สามารถลบตัวละครบนเซิร์ฟเวอร์ XVer ได้'),
+        err.status,
+        err.code,
+        err.serverRevision,
+      );
+    }
     throw new Error(
       formatXverCharacterError(err, 'ไม่สามารถลบตัวละครบนเซิร์ฟเวอร์ XVer ได้ กรุณาลองใหม่อีกครั้ง'),
     );
