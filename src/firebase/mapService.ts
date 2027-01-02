@@ -1920,17 +1920,20 @@ export async function loadSingleCharacterSlot(
     }
 
     const revCandidates = [
-      res.character.saveRevision,
-      res.character.revision,
-      res.character.save_revision,
-      res.character.serverRevision,
+      rawChar.saveRevision,
+      rawChar.revision,
+      rawChar.save_revision,
+      rawChar.serverRevision,
+      payload.saveRevision,
+      payload.revision,
     ]
       .map((v) => Number(v))
       .filter((v) => Number.isFinite(v) && v >= 0);
     const serverRevision = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : 0;
     const recordedRev = syncTrackedSaveRevisionFromServer(uid, numericSlot, serverRevision, serverSlotId);
     const rawWithIds: Record<string, unknown> = {
-      ...res.character,
+      ...payload,
+      ...rawChar,
       userId: uid,
       slotId: serverSlotId,
       slot_id: numericSlot,
@@ -1939,9 +1942,10 @@ export async function loadSingleCharacterSlot(
       characterClass: vpsClass,
       displayName: vpsName,
       name: vpsName,
-      characterNameLocked: Boolean(res.character.characterNameLocked ?? true),
+      characterNameLocked: Boolean(rawChar.characterNameLocked ?? payload.characterNameLocked ?? true),
       ...(recordedRev > 0 ? { saveRevision: recordedRev } : {}),
     };
+    delete rawWithIds.payload;
     const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || res.serverTime || Date.now();
     const parsed = parsePlayerSaveDoc(uid, rawWithIds, vpsName, allowGm);
     const strictSlotSave: PlayerSaveData = {
