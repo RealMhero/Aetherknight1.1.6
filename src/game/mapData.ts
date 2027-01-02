@@ -225,6 +225,8 @@ export interface PlayerSaveData {
   userId: string;
   slotId?: CharacterSlotId;
   characterClass: CharacterClass;
+  classId?: string;
+  class_id?: string;
   displayName: string;
   level: number;
   exp: number;

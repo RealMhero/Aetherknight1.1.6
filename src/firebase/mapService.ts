@@ -112,9 +112,12 @@ import {
   buildXverSerializableSaveData,
   createIdempotencyKey,
   isXverActionLocked,
+  normalizeCharacterClassId,
+  resolveFirstCharacterClassId,
   setXverSyncOffline,
   setXverSyncOnline,
   syncCharacterSlots,
+  toPlayableCharacterClass,
   XVER_DISCONNECTED_MESSAGE,
   xverCheckCharacterName,
   xverCreateCharacter,
@@ -127,6 +130,7 @@ import {
   xverUpdateCharacterKeepalive,
   xverWipeCharacters,
   XverCharacterApiError,
+  type VpsCharacterClassId,
   type XverLoadCharactersResponse,
 } from './xverCharacterApi';
 
@@ -617,10 +621,7 @@ export function getDefaultLearnedSkillsForClass(characterClass: CharacterClass):
 }
 
 export function sanitizeCharacterClass(raw: unknown): CharacterClass {
-  if (raw === 'elf') return 'elf';
-  if (raw === 'mage') return 'mage';
-  if (raw === 'assassin') return 'assassin';
-  return 'knight';
+  return toPlayableCharacterClass(raw);
 }
 
 export function sanitizeLearnedSkills(raw: unknown, characterClass: CharacterClass): string[] {
@@ -708,7 +709,14 @@ export function parsePlayerSaveDoc(
   const rawHp = typeof raw.playerHp === 'number' ? raw.playerHp : Number(raw.playerHp);
   const parsedHp = Number.isFinite(rawHp) ? Math.min(500000, Math.max(0, Math.round(rawHp))) : 120;
 
-  const characterClass = sanitizeCharacterClass(raw.characterClass ?? raw.classId ?? raw.class_id);
+  const resolvedVpsClass = resolveFirstCharacterClassId(
+    raw.classId,
+    raw.class_id,
+    raw.characterClass,
+  );
+  const characterClass: CharacterClass = resolvedVpsClass
+    ? toPlayableCharacterClass(resolvedVpsClass)
+    : 'knight';
   const slotId = sanitizeSlotId(raw.slotId ?? raw.slot_id ?? raw.slot);
   const learnedSkills = sanitizeLearnedSkills(raw.learnedSkills, characterClass);
 
@@ -792,6 +800,7 @@ export function parsePlayerSaveDoc(
     userId,
     ...(slotId ? { slotId } : {}),
     characterClass,
+    ...(resolvedVpsClass ? { classId: resolvedVpsClass, class_id: resolvedVpsClass } : {}),
     displayName: resolvedDisplayName,
     level,
     exp: Math.min(10000000, Math.max(0, Math.round(Number(raw.exp) || 0))),
@@ -2338,7 +2347,9 @@ function buildMutableCharacterFields(user: User, save: PlayerSaveData): Record<s
     save.displayName.length <= 48
       ? save.displayName
       : sanitizeDisplayName(save.displayName || user.displayName, user.email, allowGm);
-  const characterClass = sanitizeCharacterClass(save.characterClass);
+  const resolvedVpsClass: VpsCharacterClassId =
+    resolveFirstCharacterClassId(save.classId, save.class_id, save.characterClass) ?? 'knight';
+  const characterClass: CharacterClass = toPlayableCharacterClass(resolvedVpsClass);
   const level = clampInt(save.level, 1, 1, MAX_PLAYER_LEVEL);
   const setCounts = sanitizeSetCounts(save as unknown as Record<string, unknown>);
   const rawPieceCounts = sanitizePieceCounts(save.pieceCounts, setCounts, characterClass);
@@ -2404,6 +2415,9 @@ function buildMutableCharacterFields(user: User, save: PlayerSaveData): Record<s
 
   return {
     displayName: cleanName,
+    classId: resolvedVpsClass,
+    class_id: resolvedVpsClass,
+    characterClass: resolvedVpsClass,
     guildId: cleanGuildId,
     guildName: cleanGuildName,
     guildRole: cleanGuildRole,
@@ -2486,6 +2500,8 @@ const CHARACTER_SLOT_ALLOWED_KEYS = new Set<string>([
   'userId',
   'slotId',
   'characterClass',
+  'classId',
+  'class_id',
   'displayName',
   'characterNameLocked',
   'level',
@@ -2873,15 +2889,23 @@ export async function createCharacterSlot(
     throw new Error(nameCheck.reason);
   }
 
+  const resolvedClass = normalizeCharacterClassId(characterClass);
+  if (!resolvedClass) {
+    throw new Error('กรุณาเลือกอาชีพตัวละครให้ถูกต้อง');
+  }
+  const playableClass: CharacterClass = toPlayableCharacterClass(resolvedClass);
+
   const nowMs = Date.now();
-  const starter = buildInitialGuestSave(uid, nameCheck.cleanName, characterClass, slotId);
+  const starter = buildInitialGuestSave(uid, nameCheck.cleanName, playableClass, slotId);
   starter.characterNameLocked = true;
+  starter.classId = resolvedClass;
+  starter.class_id = resolvedClass;
   starter.weaponMode =
-    characterClass === 'elf'
+    playableClass === 'elf'
       ? 'bow'
-      : characterClass === 'mage'
+      : playableClass === 'mage'
         ? 'orb'
-        : characterClass === 'assassin'
+        : playableClass === 'assassin'
           ? 'dagger'
           : 'sword';
 
@@ -2889,16 +2913,28 @@ export async function createCharacterSlot(
   const serializable = buildXverSerializableSaveData(mutable, {
     userId: uid,
     slotId,
-    characterClass,
+    classId: resolvedClass,
+    class_id: resolvedClass,
+    characterClass: resolvedClass,
     createdAt: nowMs,
     updatedAt: nowMs,
+  });
+
+  console.log('[createCharacterSlot] POST /api/characters ->', {
+    slotId,
+    displayName: nameCheck.cleanName,
+    classId: resolvedClass,
+    class_id: resolvedClass,
+    characterClass: resolvedClass,
   });
 
   try {
     const res = await xverCreateCharacter(activeUser, {
       slotId,
       displayName: nameCheck.cleanName,
-      characterClass,
+      classId: resolvedClass,
+      class_id: resolvedClass,
+      characterClass: resolvedClass,
       data: serializable,
     });
     const fallbackName = sanitizeDisplayName(activeUser.displayName, activeUser.email, allowGm);
@@ -2914,7 +2950,9 @@ export async function createCharacterSlot(
       ...parsed,
       userId: uid,
       slotId,
-      characterClass,
+      characterClass: playableClass,
+      classId: resolvedClass,
+      class_id: resolvedClass,
       displayName: nameCheck.cleanName,
       characterNameLocked: true,
       cash: serverCash,
@@ -2926,7 +2964,9 @@ export async function createCharacterSlot(
       ...rawWithIds,
       userId: uid,
       slotId,
-      characterClass,
+      classId: resolvedClass,
+      class_id: resolvedClass,
+      characterClass: resolvedClass,
       displayName: nameCheck.cleanName,
       characterNameLocked: true,
       cash: serverCash,
@@ -2979,11 +3019,16 @@ export async function lockCharacterSlotName(
       allowGm,
     );
     const nowMs = Date.now();
+    const curVpsClass: VpsCharacterClassId =
+      resolveFirstCharacterClassId(curSave.classId, curSave.class_id, curSave.characterClass) ??
+      curSave.characterClass;
     const updatedSave: PlayerSaveData = {
       ...curSave,
       userId: uid,
       slotId,
       characterClass: curSave.characterClass,
+      classId: curVpsClass,
+      class_id: curVpsClass,
       displayName: nameCheck.cleanName,
       characterNameLocked: true,
       updatedAt: nowMs,
@@ -2992,10 +3037,15 @@ export async function lockCharacterSlotName(
     const serializable = buildXverSerializableSaveData(mutable, {
       userId: uid,
       slotId,
-      characterClass: curSave.characterClass,
+      classId: curVpsClass,
+      class_id: curVpsClass,
+      characterClass: curVpsClass,
       updatedAt: nowMs,
     });
     const res = await xverUpdateCharacter(activeUser, slotId, {
+      classId: curVpsClass,
+      class_id: curVpsClass,
+      characterClass: curVpsClass,
       data: serializable,
       lockName: true,
       displayName: nameCheck.cleanName,
@@ -3013,7 +3063,9 @@ export async function lockCharacterSlotName(
       ...res.character,
       userId: uid,
       slotId,
-      characterClass: curSave.characterClass,
+      classId: curVpsClass,
+      class_id: curVpsClass,
+      characterClass: curVpsClass,
       displayName: nameCheck.cleanName,
       characterNameLocked: true,
       cash: serverCash,
@@ -3077,12 +3129,16 @@ export async function saveCharacterSlotSmart(
   }
 
   const slotKey = `${uid}:${slotId}`;
-  const characterClass = sanitizeCharacterClass(save.characterClass);
+  const resolvedVpsClass: VpsCharacterClassId =
+    resolveFirstCharacterClassId(save.classId, save.class_id, save.characterClass) ?? 'knight';
+  const characterClass = toPlayableCharacterClass(resolvedVpsClass);
   const normalizedSave: PlayerSaveData = {
     ...save,
     userId: uid,
     slotId,
     characterClass,
+    classId: resolvedVpsClass,
+    class_id: resolvedVpsClass,
     weaponMode:
       characterClass === 'elf'
         ? 'bow'
@@ -3157,12 +3213,17 @@ export async function saveCharacterSlotSmart(
     const serializable = buildXverSerializableSaveData(mutable, {
       userId: uid,
       slotId,
-      characterClass,
+      classId: resolvedVpsClass,
+      class_id: resolvedVpsClass,
+      characterClass: resolvedVpsClass,
       updatedAt: nowMs,
     });
 
     try {
       const res = await xverUpdateCharacter(activeUser, slotId, {
+        classId: resolvedVpsClass,
+        class_id: resolvedVpsClass,
+        characterClass: resolvedVpsClass,
         data: serializable,
         preserveServerCash: Boolean(options?.preserveServerCash),
       });
@@ -3172,7 +3233,9 @@ export async function saveCharacterSlotSmart(
         ...res.character,
         userId: uid,
         slotId,
-        characterClass,
+        classId: resolvedVpsClass,
+        class_id: resolvedVpsClass,
+        characterClass: resolvedVpsClass,
         cash: serverCash,
         saveRevision: resolvedRevision,
         updatedAt: nowMs,
@@ -3254,12 +3317,16 @@ export function flushCharacterSlotKeepalive(
   }
 
   const nowMs = options?.updatedAtMs ?? Date.now();
-  const characterClass = sanitizeCharacterClass(save.characterClass);
+  const resolvedVpsClass: VpsCharacterClassId =
+    resolveFirstCharacterClassId(save.classId, save.class_id, save.characterClass) ?? 'knight';
+  const characterClass = toPlayableCharacterClass(resolvedVpsClass);
   const normalizedSave: PlayerSaveData = {
     ...save,
     userId: uid,
     slotId,
     characterClass,
+    classId: resolvedVpsClass,
+    class_id: resolvedVpsClass,
     weaponMode:
       characterClass === 'elf'
         ? 'bow'
@@ -3283,7 +3350,9 @@ export function flushCharacterSlotKeepalive(
   const serializable = buildXverSerializableSaveData(mutable, {
     userId: uid,
     slotId,
-    characterClass,
+    classId: resolvedVpsClass,
+    class_id: resolvedVpsClass,
+    characterClass: resolvedVpsClass,
     updatedAt: nowMs,
   });
 
@@ -3292,6 +3361,9 @@ export function flushCharacterSlotKeepalive(
     activeUser,
     slotId,
     {
+      classId: resolvedVpsClass,
+      class_id: resolvedVpsClass,
+      characterClass: resolvedVpsClass,
       data: serializable,
       preserveServerCash: Boolean(options?.preserveServerCash),
     },
@@ -3302,7 +3374,9 @@ export function flushCharacterSlotKeepalive(
           ...res.character,
           userId: uid,
           slotId,
-          characterClass,
+          classId: resolvedVpsClass,
+          class_id: resolvedVpsClass,
+          characterClass: resolvedVpsClass,
           cash: serverCash,
           saveRevision: res.revision,
           updatedAt: nowMs,

@@ -16,6 +16,11 @@ import {
   UserCheck,
 } from 'lucide-react';
 import type { CharacterSlotsMap } from '../firebase/mapService';
+import {
+  resolveFirstCharacterClassId,
+  toPlayableCharacterClass,
+  type VpsCharacterClassId,
+} from '../firebase/xverCharacterApi';
 import { formatFirestoreSaveError, getPendingRegistrationName } from '../firebase/client';
 import { ArticulatedCharacter } from '../game/character';
 import { ensureCharacterSliceLoaded } from '../game/character/glbModels';
@@ -74,6 +79,10 @@ const _scratchCamGoal = new THREE.Vector3();
 const _scratchLookGoal = new THREE.Vector3();
 const _scratchRaycaster = new THREE.Raycaster();
 const _scratchPointer = new THREE.Vector2();
+
+function resolveSlotVpsClass(save: PlayerSaveData): VpsCharacterClassId {
+  return resolveFirstCharacterClassId(save.classId, save.class_id, save.characterClass) ?? 'knight';
+}
 
 export interface CharacterSelectScreenProps {
   user: User;
@@ -169,14 +178,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
     const save = slotsRef.current[slotId];
     const ch = slotCharsRef.current[slotId];
     if (save && ch) {
-      const cls: CharacterClass =
-        save.characterClass === 'assassin'
-          ? 'assassin'
-          : save.characterClass === 'mage'
-            ? 'mage'
-            : save.characterClass === 'elf'
-              ? 'elf'
-              : 'knight';
+      const cls: CharacterClass = toPlayableCharacterClass(resolveSlotVpsClass(save));
       ch.triggerHeroicShowcasePose(cls);
     }
   };
@@ -315,14 +317,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
           const [px, py, pz] = SLOT_POSITIONS[slotId];
           char.group.position.set(px, py + 0.02, pz);
           char.group.rotation.y = slotId === 'slot_1' ? 0.24 : slotId === 'slot_4' ? -0.24 : 0.04;
-          const charClass: CharacterClass =
-            save.characterClass === 'assassin'
-              ? 'assassin'
-              : save.characterClass === 'mage'
-                ? 'mage'
-                : save.characterClass === 'elf'
-                  ? 'elf'
-                  : 'knight';
+          const charClass: CharacterClass = toPlayableCharacterClass(resolveSlotVpsClass(save));
           char.setCharacterClass(charClass);
           char.applyEquippedGear(
             save.equippedGear ?? PREVIEW_GEAR_LV50,
@@ -586,12 +581,7 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
       for (const slotId of CHARACTER_SLOT_IDS) {
         const save = slots[slotId];
         if (!save) continue;
-        const cls: CharacterClass =
-          save.characterClass === 'assassin' ||
-          save.characterClass === 'mage' ||
-          save.characterClass === 'elf'
-            ? save.characterClass
-            : 'knight';
+        const cls: CharacterClass = toPlayableCharacterClass(resolveSlotVpsClass(save));
         const armorTier =
           save.equippedGear?.armor && save.equippedGear.armor !== 'none'
             ? save.equippedGear.armor
@@ -661,6 +651,11 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
     setSubmitting(true);
     setCreateError(null);
     try {
+      console.log('[CharacterSelectScreen] create submit ->', {
+        slotId: creatingSlotId,
+        name: check.cleanName,
+        classId: createClass,
+      });
       await onCreateCharacter(creatingSlotId, check.cleanName, createClass);
       setMode('slots');
     } catch (err) {
@@ -1072,14 +1067,17 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                 );
               }
 
+              const slotVpsClass = resolveSlotVpsClass(save);
               const clsLabel =
-                save.characterClass === 'assassin'
-                  ? 'Assassin'
-                  : save.characterClass === 'mage'
-                    ? 'Arcane Mage'
-                    : save.characterClass === 'elf'
-                      ? 'Elf'
-                      : 'Royal Knight';
+                slotVpsClass === 'demon_tamer'
+                  ? 'Demon Tamer'
+                  : slotVpsClass === 'assassin'
+                    ? 'Assassin'
+                    : slotVpsClass === 'mage'
+                      ? 'Arcane Mage'
+                      : slotVpsClass === 'elf'
+                        ? 'Elf'
+                        : 'Royal Knight';
 
               return (
                 <button
@@ -1092,13 +1090,13 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                       : 'border-amber-400/35 bg-stone-950/75 opacity-90 hover:border-amber-300/65 hover:opacity-100'
                   }`}
                 >
-                  {save.characterClass !== 'assassin' && (
+                  {slotVpsClass !== 'assassin' && slotVpsClass !== 'demon_tamer' && (
                     <div className="absolute inset-0 pointer-events-none overflow-hidden z-0 opacity-25">
                       <img
                         src={
-                          save.characterClass === 'mage'
+                          slotVpsClass === 'mage'
                             ? MAGE_CARD_URL
-                            : save.characterClass === 'elf'
+                            : slotVpsClass === 'elf'
                               ? ELF_CARD_URL
                               : KNIGHT_CARD_URL
                         }
@@ -1114,11 +1112,11 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                   <div className="relative z-10 mt-1 flex w-full items-center justify-center gap-1.5">
                     <img
                       src={
-                        save.characterClass === 'assassin'
+                        slotVpsClass === 'assassin' || slotVpsClass === 'demon_tamer'
                           ? ASSASSIN_CLASS_LOGO_URL
-                          : save.characterClass === 'mage'
+                          : slotVpsClass === 'mage'
                             ? MAGE_CLASS_LOGO_URL
-                            : save.characterClass === 'elf'
+                            : slotVpsClass === 'elf'
                               ? ELF_CLASS_LOGO_URL
                               : KNIGHT_CLASS_LOGO_URL
                       }
@@ -1137,13 +1135,15 @@ export const CharacterSelectScreen: React.FC<CharacterSelectScreenProps> = ({
                   <div className="relative z-10 flex w-full items-center justify-center gap-3 text-[10px] text-amber-200/85">
                     <span
                       className={
-                        save.characterClass === 'assassin'
-                          ? 'text-rose-300 font-bold'
-                          : save.characterClass === 'mage'
-                            ? 'text-purple-300 font-bold'
-                            : save.characterClass === 'elf'
-                              ? 'text-sky-300 font-bold'
-                              : 'text-amber-300 font-bold'
+                        slotVpsClass === 'demon_tamer'
+                          ? 'text-fuchsia-300 font-bold'
+                          : slotVpsClass === 'assassin'
+                            ? 'text-rose-300 font-bold'
+                            : slotVpsClass === 'mage'
+                              ? 'text-purple-300 font-bold'
+                              : slotVpsClass === 'elf'
+                                ? 'text-sky-300 font-bold'
+                                : 'text-amber-300 font-bold'
                       }
                     >
                       {clsLabel}

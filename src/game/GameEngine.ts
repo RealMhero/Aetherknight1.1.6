@@ -8,6 +8,10 @@ import { ClassSlideVfxSystem } from './slideVfx';
 import { DamageNumbers3DManager } from './damageNumbers3d';
 import { vfxLightPool } from './vfxLightPool';
 import {
+  resolveFirstCharacterClassId,
+  toPlayableCharacterClass,
+} from '../firebase/xverCharacterApi';
+import {
   type BgmKey,
   getMonsterDeathSfxKey,
   playBgm,
@@ -15044,14 +15048,14 @@ export class FantasyGameEngine {
       lv75: Math.min(999, Math.max(0, Math.round(save.setCounts?.lv75 ?? 0))),
     };
 
-    const resolvedClass: CharacterClass =
-      save.characterClass === 'elf'
-        ? 'elf'
-        : save.characterClass === 'mage'
-          ? 'mage'
-          : save.characterClass === 'assassin'
-            ? 'assassin'
-            : 'knight';
+    const resolvedVpsClass = resolveFirstCharacterClassId(
+      save.classId,
+      save.class_id,
+      save.characterClass,
+    );
+    const resolvedClass: CharacterClass = resolvedVpsClass
+      ? toPlayableCharacterClass(resolvedVpsClass)
+      : 'knight';
     const classStarterWeapon: GearPieceSlot =
       resolvedClass === 'elf'
         ? 'bow'
@@ -15527,7 +15531,17 @@ export class FantasyGameEngine {
     return {
       userId,
       ...(this.activeSlotId ? { slotId: this.activeSlotId } : {}),
-      ...(this.characterClass ? { characterClass: this.characterClass } : { characterClass: 'knight' }),
+      ...(this.characterClass
+        ? {
+            characterClass: this.characterClass,
+            classId: this.characterClass,
+            class_id: this.characterClass,
+          }
+        : {
+            characterClass: 'knight',
+            classId: 'knight',
+            class_id: 'knight',
+          }),
       learnedSkills: [...this.learnedSkills],
       displayName: resolvedDisplayName,
       level: this.playerLevel,

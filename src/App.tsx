@@ -96,7 +96,10 @@ import {
 } from './network/multiplayerClient';
 import { GAME_SERVER_URL } from './config/gameServerConfig';
 import {
+  normalizeCharacterClassId,
+  resolveFirstCharacterClassId,
   syncCharacterSlots,
+  toPlayableCharacterClass,
   XverCharacterApiError,
 } from './firebase/xverCharacterApi';
 import {
@@ -3294,10 +3297,22 @@ export function App() {
       if (!activeUser) {
         throw new Error('กรุณาเข้าสู่ระบบก่อนสร้างตัวละคร');
       }
+      const normalizedClass = normalizeCharacterClassId(characterClass);
+      if (!normalizedClass) {
+        throw new Error('กรุณาเลือกอาชีพตัวละครให้ถูกต้อง');
+      }
+      const playableClass = toPlayableCharacterClass(normalizedClass);
       cancelPendingFlush();
       appliedSessionKeyRef.current = null;
-      const created = await createCharacterSlot(activeUser, slotId, name, characterClass);
-      const strictCreated: PlayerSaveData = { ...created, userId: activeUser.uid, slotId };
+      const created = await createCharacterSlot(activeUser, slotId, name, playableClass);
+      const strictCreated: PlayerSaveData = {
+        ...created,
+        userId: activeUser.uid,
+        slotId,
+        characterClass: playableClass,
+        classId: normalizedClass,
+        class_id: normalizedClass,
+      };
       cloudSaveHydratedUidRef.current = activeUser.uid;
       cloudLoadSettledUidRef.current = activeUser.uid;
       setCloudLoadSettledUid(activeUser.uid);
@@ -3436,10 +3451,22 @@ export function App() {
           setSaveErrorMessage('ไม่พบข้อมูลตัวละครในสล็อตที่เลือก กรุณารีเฟรช');
           return;
         }
+        const resolvedSlotClass = resolveFirstCharacterClassId(
+          rawSlotSave.classId,
+          rawSlotSave.class_id,
+          rawSlotSave.characterClass,
+        );
         const slotSave: PlayerSaveData = {
           ...rawSlotSave,
           userId: activeUser.uid,
           slotId,
+          ...(resolvedSlotClass
+            ? {
+                classId: resolvedSlotClass,
+                class_id: resolvedSlotClass,
+                characterClass: toPlayableCharacterClass(resolvedSlotClass),
+              }
+            : {}),
         };
 
         // Sync UI & activeSlotId on Firebase to this exact slot

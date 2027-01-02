@@ -420,10 +420,10 @@ export async function fetchLiveServerHealth(): Promise<{
       mode: 'cors',
       credentials: 'omit',
       cache: 'no-store',
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(6000),
     });
     if (!healthResp.ok) {
-      console.error(
+      console.warn(
         `[portalService] /health check failed: HTTP ${healthResp.status} ${healthResp.statusText}`.trim(),
       );
       return { serverReachable: wsConnected, onlinePlayers: wsConnected ? 1 : 0 };
@@ -457,7 +457,10 @@ export async function fetchLiveServerHealth(): Promise<{
           : 0;
     return { serverReachable: wsConnected || healthReachable, onlinePlayers };
   } catch (err) {
-    console.error('[portalService] /health fetch error:', err);
+    const isAbort = err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+    if (!isAbort) {
+      console.warn('[portalService] /health fetch warning:', err);
+    }
     return { serverReachable: wsConnected, onlinePlayers: wsConnected ? 1 : 0 };
   }
 }
@@ -1203,7 +1206,7 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
       mode: 'cors',
       credentials: 'omit',
       cache: 'no-store',
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(6000),
     });
     if (healthResp.ok) {
       const json = (await healthResp.json()) as {
@@ -1227,12 +1230,15 @@ export async function seedPortalCollectionsAsAdmin(user: User): Promise<string> 
         realOnlinePlayers = Math.max(wsConnected ? 1 : 0, Math.round(parsedOnline));
       }
     } else {
-      console.error(
+      console.warn(
         `[portalService] /health sync failed: HTTP ${healthResp.status} ${healthResp.statusText}`.trim(),
       );
     }
   } catch (err) {
-    console.error('[portalService] /health sync fetch error:', err);
+    const isAbort = err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+    if (!isAbort) {
+      console.warn('[portalService] /health sync fetch warning:', err);
+    }
     realOnlinePlayers = wsConnected ? 1 : 0;
   }
 

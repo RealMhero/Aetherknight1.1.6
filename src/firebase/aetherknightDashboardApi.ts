@@ -1166,7 +1166,13 @@ let lastConfirmedVpsStatus: 'ONLINE' | 'OFFLINE' = 'ONLINE';
 async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayers: number } | null> {
   if (typeof window === 'undefined') return null;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? window.setTimeout(() => controller.abort(), 3_500) : null;
+  let timedOut = false;
+  const timer = controller
+    ? window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 6_000)
+    : null;
   try {
     const res = await fetch(buildGameServerUrl(`/health?_ts=${Date.now()}`), {
       method: 'GET',
@@ -1176,7 +1182,7 @@ async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayer
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) {
-      console.error(
+      console.warn(
         `[aetherknightDashboardApi] /health check failed: HTTP ${res.status} ${res.statusText}`.trim(),
       );
       return { ok: false, onlinePlayers: 0 };
@@ -1195,7 +1201,13 @@ async function fetchLocalGameHealthOnline(): Promise<{ ok: boolean; onlinePlayer
       onlinePlayers: count !== null ? Math.max(0, Math.round(count)) : 0,
     };
   } catch (err) {
-    console.error('[aetherknightDashboardApi] /health fetch error:', err);
+    const isAbort =
+      timedOut ||
+      Boolean(controller?.signal.aborted) ||
+      (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'));
+    if (!isAbort) {
+      console.warn('[aetherknightDashboardApi] /health fetch warning:', err);
+    }
     return { ok: false, onlinePlayers: 0 };
   } finally {
     if (timer !== null) window.clearTimeout(timer);

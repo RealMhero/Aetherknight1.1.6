@@ -27,6 +27,8 @@ export interface XverUserSummary {
   cash: number;
 }
 
+export type VpsCharacterClassId = 'knight' | 'elf' | 'mage' | 'assassin' | 'demon_tamer';
+
 export interface XverNormalizedCharacter {
   slotId: number;
   slot_id: number;
@@ -34,8 +36,8 @@ export interface XverNormalizedCharacter {
   slotKey: CharacterSlotId;
   name: string;
   displayName: string;
-  classId: string;
-  class_id: string;
+  classId: VpsCharacterClassId;
+  class_id: VpsCharacterClassId;
   characterClass: CharacterClass;
   level: number;
   payload: Record<string, unknown>;
@@ -288,12 +290,63 @@ function unwrapPayloadObject(rawPayload: unknown): Record<string, unknown> {
   return {};
 }
 
-function sanitizeNormalizedClass(rawClass: unknown): CharacterClass {
-  const lower = typeof rawClass === 'string' ? rawClass.trim().toLowerCase() : '';
-  if (lower === 'elf' || lower === 'mage' || lower === 'assassin' || lower === 'knight') {
-    return lower;
+export function normalizeCharacterClassId(rawClass: unknown): VpsCharacterClassId | null {
+  if (typeof rawClass !== 'string') return null;
+  const trimmed = rawClass.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'knight' || lower === 'royal knight' || lower === 'royal_knight' || lower === 'royal-knight') {
+    return 'knight';
+  }
+  if (
+    lower === 'elf' ||
+    lower === 'archer' ||
+    lower === 'elf archer' ||
+    lower === 'elf_archer' ||
+    lower === 'elf-archer'
+  ) {
+    return 'elf';
+  }
+  if (lower === 'mage' || lower === 'arcane mage' || lower === 'arcane_mage' || lower === 'arcane-mage') {
+    return 'mage';
+  }
+  if (
+    lower === 'assassin' ||
+    lower === 'shadow assassin' ||
+    lower === 'shadow_assassin' ||
+    lower === 'shadow-assassin'
+  ) {
+    return 'assassin';
+  }
+  if (
+    lower === 'demon_tamer' ||
+    lower === 'demon-tamer' ||
+    lower === 'demontamer' ||
+    lower === 'demon tamer'
+  ) {
+    return 'demon_tamer';
+  }
+  return null;
+}
+
+export function resolveFirstCharacterClassId(...candidates: unknown[]): VpsCharacterClassId | null {
+  for (const candidate of candidates) {
+    const normalized = normalizeCharacterClassId(candidate);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+export function toPlayableCharacterClass(rawClass: unknown): CharacterClass {
+  const normalized = normalizeCharacterClassId(rawClass);
+  if (normalized === 'elf' || normalized === 'mage' || normalized === 'assassin' || normalized === 'knight') {
+    return normalized;
   }
   return 'knight';
+}
+
+function sanitizeNormalizedClass(rawClass: unknown): VpsCharacterClassId {
+  return normalizeCharacterClassId(rawClass) ?? 'knight';
 }
 
 function normalizeCharacterEntry(
@@ -308,15 +361,17 @@ function normalizeCharacterEntry(
   if (!slotNum) return null;
 
   const slotKey = SLOT_INDEX_TO_KEY[slotNum - 1];
-  const rawClass =
-    rawEntry.classId ??
-    rawEntry.class_id ??
-    rawEntry.characterClass ??
-    payload.classId ??
-    payload.class_id ??
-    payload.characterClass ??
-    'knight';
-  const classId = sanitizeNormalizedClass(rawClass);
+  const resolvedClass =
+    resolveFirstCharacterClassId(
+      rawEntry.classId,
+      rawEntry.class_id,
+      rawEntry.characterClass,
+      payload.classId,
+      payload.class_id,
+      payload.characterClass,
+    ) ?? 'knight';
+  const classId: VpsCharacterClassId = resolvedClass;
+  const playableClass: CharacterClass = toPlayableCharacterClass(classId);
   const rawName =
     rawEntry.displayName ??
     rawEntry.name ??
@@ -334,7 +389,7 @@ function normalizeCharacterEntry(
     slot: slotNum,
     classId,
     class_id: classId,
-    characterClass: classId,
+    characterClass: playableClass,
     ...(displayName ? { name: displayName, displayName } : {}),
     level,
   };
@@ -350,7 +405,7 @@ function normalizeCharacterEntry(
     displayName,
     classId,
     class_id: classId,
-    characterClass: classId,
+    characterClass: playableClass,
     level,
     payload: mergedPayload,
   };
@@ -507,18 +562,115 @@ export async function xverCheckCharacterName(
   );
 }
 
+function normalizePutCharacterPayload<
+  T extends {
+    data: Record<string, unknown>;
+    classId?: string;
+    class_id?: string;
+    characterClass?: string;
+  },
+>(slotId: CharacterSlotId, payload: T): T & { data: Record<string, unknown> } {
+  const dataObj: Record<string, unknown> =
+    payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+      ? { ...payload.data }
+      : {};
+  const resolvedClass = resolveFirstCharacterClassId(
+    payload.classId,
+    payload.class_id,
+    payload.characterClass,
+    dataObj.classId,
+    dataObj.class_id,
+    dataObj.characterClass,
+  );
+  if (resolvedClass) {
+    dataObj.classId = resolvedClass;
+    dataObj.class_id = resolvedClass;
+    dataObj.characterClass = resolvedClass;
+  } else {
+    if (typeof dataObj.classId === 'string' && !dataObj.classId.trim()) delete dataObj.classId;
+    if (typeof dataObj.class_id === 'string' && !dataObj.class_id.trim()) delete dataObj.class_id;
+    if (typeof dataObj.characterClass === 'string' && !dataObj.characterClass.trim()) {
+      delete dataObj.characterClass;
+    }
+  }
+  const normalizedPayload: Record<string, unknown> = {
+    ...payload,
+    data: dataObj,
+  };
+  if (resolvedClass) {
+    normalizedPayload.classId = resolvedClass;
+    normalizedPayload.class_id = resolvedClass;
+    normalizedPayload.characterClass = resolvedClass;
+  } else {
+    delete normalizedPayload.classId;
+    delete normalizedPayload.class_id;
+    delete normalizedPayload.characterClass;
+  }
+  console.log(`[xverUpdateCharacter] PUT /api/characters/${slotId} class ->`, {
+    classId: normalizedPayload.classId ?? null,
+    class_id: normalizedPayload.class_id ?? null,
+    characterClass: normalizedPayload.characterClass ?? null,
+    dataClassId: dataObj.classId ?? null,
+    dataClass_id: dataObj.class_id ?? null,
+  });
+  return normalizedPayload as T & { data: Record<string, unknown> };
+}
+
 export async function xverCreateCharacter(
   user: User,
   payload: {
     slotId: CharacterSlotId;
     displayName: string;
-    characterClass: CharacterClass;
+    characterClass?: CharacterClass | VpsCharacterClassId | string;
+    classId?: string;
+    class_id?: string;
     data: Record<string, unknown>;
   },
 ): Promise<XverMutateCharacterResponse> {
+  const dataObj: Record<string, unknown> =
+    payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+      ? { ...payload.data }
+      : {};
+  const resolvedClass = resolveFirstCharacterClassId(
+    payload.classId,
+    payload.class_id,
+    payload.characterClass,
+    dataObj.classId,
+    dataObj.class_id,
+    dataObj.characterClass,
+  );
+  if (!resolvedClass) {
+    throw new XverCharacterApiError(
+      'กรุณาเลือกอาชีพตัวละครให้ถูกต้อง (classId/class_id ไม่รองรับค่าว่าง)',
+      400,
+      'invalid_class_id',
+    );
+  }
+  dataObj.classId = resolvedClass;
+  dataObj.class_id = resolvedClass;
+  dataObj.characterClass = resolvedClass;
+
+  const outgoingBody = {
+    slotId: payload.slotId,
+    displayName: payload.displayName,
+    classId: resolvedClass,
+    class_id: resolvedClass,
+    characterClass: resolvedClass,
+    data: dataObj,
+  };
+  console.log('[xverCreateCharacter] POST /api/characters payload ->', {
+    slotId: outgoingBody.slotId,
+    displayName: outgoingBody.displayName,
+    classId: outgoingBody.classId,
+    class_id: outgoingBody.class_id,
+    characterClass: outgoingBody.characterClass,
+    dataClassId: dataObj.classId,
+    dataClass_id: dataObj.class_id,
+  });
+
   return requestXverApi<XverMutateCharacterResponse>(user, '/api/characters', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify(outgoingBody),
   });
 }
 
@@ -526,13 +678,17 @@ export function guardCharacterPatch(
   patch: {
     level?: number;
     classId?: string;
+    class_id?: string;
+    characterClass?: string;
     payload?: Record<string, unknown>;
   },
   _user?: User | string | null,
   _slotId?: CharacterSlotId | null,
 ): {
   level: number;
-  classId: string;
+  classId?: VpsCharacterClassId;
+  class_id?: VpsCharacterClassId;
+  characterClass?: VpsCharacterClassId;
   payload: Record<string, unknown>;
 } {
   const payload = patch.payload && typeof patch.payload === 'object' && !Array.isArray(patch.payload)
@@ -566,22 +722,53 @@ export function guardCharacterPatch(
   }
 
   const resolvedLevel = Math.max(1, Math.round(Number(patch.level ?? payload.level ?? 1) || 1));
-  const resolvedClass = String(patch.classId ?? payload.classId ?? 'knight');
+  const resolvedClass = resolveFirstCharacterClassId(
+    patch.classId,
+    patch.class_id,
+    patch.characterClass,
+    payload.classId,
+    payload.class_id,
+    payload.characterClass,
+  );
 
   payload.level = resolvedLevel;
-  payload.classId = resolvedClass;
+  if (resolvedClass) {
+    payload.classId = resolvedClass;
+    payload.class_id = resolvedClass;
+    payload.characterClass = resolvedClass;
+  } else {
+    if (typeof payload.classId === 'string' && !payload.classId.trim()) delete payload.classId;
+    if (typeof payload.class_id === 'string' && !payload.class_id.trim()) delete payload.class_id;
+    if (typeof payload.characterClass === 'string' && !payload.characterClass.trim()) {
+      delete payload.characterClass;
+    }
+  }
   payload.gold = Math.max(0, Math.round(payload.gold as number));
   payload.saveRevision = Math.max(1, Math.round(payload.saveRevision as number));
 
-  const guarded = {
+  const guarded: {
+    level: number;
+    classId?: VpsCharacterClassId;
+    class_id?: VpsCharacterClassId;
+    characterClass?: VpsCharacterClassId;
+    payload: Record<string, unknown>;
+  } = {
     level: resolvedLevel,
-    classId: resolvedClass,
+    ...(resolvedClass
+      ? {
+          classId: resolvedClass,
+          class_id: resolvedClass,
+          characterClass: resolvedClass,
+        }
+      : {}),
     payload,
   };
 
   const payloadKeys = Object.keys(payload);
   const rootKeys = Object.keys(guarded);
-  console.log(`[mp-patch] guardCharacterPatch keys -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`);
+  console.log(
+    `[mp-patch] guardCharacterPatch class=${resolvedClass ?? '(omitted)'} -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`,
+  );
 
   if (payloadKeys.length === 0) {
     console.error('[mp-patch] BLOCKED empty patch payload {}');
@@ -597,6 +784,8 @@ export async function patchCharacterProgress(
   patch: {
     level?: number;
     classId?: string;
+    class_id?: string;
+    characterClass?: string;
     payload?: Record<string, unknown>;
   },
 ): Promise<XverMutateCharacterResponse> {
@@ -631,6 +820,9 @@ export async function xverUpdateCharacter(
   slotId: CharacterSlotId,
   payload: {
     data: Record<string, unknown>;
+    classId?: string;
+    class_id?: string;
+    characterClass?: string;
     preserveServerCash?: boolean;
     lockName?: boolean;
     displayName?: string;
@@ -641,12 +833,13 @@ export async function xverUpdateCharacter(
     setXverSyncOffline('browser_offline');
     throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, 'offline');
   }
+  const outgoing = normalizePutCharacterPayload(slotId, payload);
   return requestXverApi<XverMutateCharacterResponse>(
     user,
     `/api/characters/${encodeURIComponent(slotId)}`,
     {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(outgoing),
     },
   );
 }
@@ -657,6 +850,8 @@ export function patchCharacterProgressKeepalive(
   patch: {
     level?: number;
     classId?: string;
+    class_id?: string;
+    characterClass?: string;
     payload?: Record<string, unknown>;
   },
   callbacks?: {
@@ -736,6 +931,9 @@ export function xverUpdateCharacterKeepalive(
   slotId: CharacterSlotId,
   payload: {
     data: Record<string, unknown>;
+    classId?: string;
+    class_id?: string;
+    characterClass?: string;
     preserveServerCash?: boolean;
   },
   callbacks?: {
@@ -752,6 +950,7 @@ export function xverUpdateCharacterKeepalive(
   if (!token) {
     return false;
   }
+  const outgoing = normalizePutCharacterPayload(slotId, payload);
   const url = buildGameServerUrl(`/api/characters/${encodeURIComponent(slotId)}`);
   try {
     void fetch(url, {
@@ -761,7 +960,7 @@ export function xverUpdateCharacterKeepalive(
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(outgoing),
     })
       .then(async (res) => {
         if (!res.ok) {
@@ -838,7 +1037,9 @@ export function buildXverSerializableSaveData(
   extra: {
     userId: string;
     slotId: CharacterSlotId;
-    characterClass: CharacterClass;
+    characterClass?: CharacterClass | VpsCharacterClassId | string;
+    classId?: string;
+    class_id?: string;
     updatedAt: number;
     createdAt?: number;
   },
@@ -852,9 +1053,27 @@ export function buildXverSerializableSaveData(
     if (typeof v === 'object' && v !== null && '_methodName' in v) continue;
     clean[k] = v;
   }
+  const resolvedClass = resolveFirstCharacterClassId(
+    extra.classId,
+    extra.class_id,
+    extra.characterClass,
+    clean.classId,
+    clean.class_id,
+    clean.characterClass,
+  );
   clean.userId = extra.userId;
   clean.slotId = extra.slotId;
-  clean.characterClass = extra.characterClass;
+  if (resolvedClass) {
+    clean.classId = resolvedClass;
+    clean.class_id = resolvedClass;
+    clean.characterClass = resolvedClass;
+  } else {
+    if (typeof clean.classId === 'string' && !clean.classId.trim()) delete clean.classId;
+    if (typeof clean.class_id === 'string' && !clean.class_id.trim()) delete clean.class_id;
+    if (typeof clean.characterClass === 'string' && !clean.characterClass.trim()) {
+      delete clean.characterClass;
+    }
+  }
   clean.updatedAt = extra.updatedAt;
   if (extra.createdAt !== undefined) {
     clean.createdAt = extra.createdAt;
