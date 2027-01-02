@@ -1730,7 +1730,13 @@ export function buildCharacterSlotsFromXverResponse(
         '';
       const vpsName = typeof rawName === 'string' ? rawName.trim() : '';
       if (!vpsClass || !vpsName) {
-        console.warn(`[XVer] Skipping incomplete slot ${serverSlotId}: missing classId or name`);
+        console.warn(`[XVer] Skipping incomplete slot ${serverSlotId}: missing classId or name`, {
+          rawKeys: Object.keys(raw),
+          payloadKeys: Object.keys(payload),
+          classId: vpsClass,
+          displayName: vpsName,
+          slotId: serverSlotId,
+        });
         lastSyncedServerData.delete(slotCacheKey);
         clearTrackedSaveRevision(uid, serverSlotId);
         continue;
@@ -1912,6 +1918,13 @@ export async function loadSingleCharacterSlot(
       '';
     const vpsName = typeof rawName === 'string' ? rawName.trim() : '';
     if (!vpsClass || !vpsName) {
+      console.warn(`[XVer] loadSingleCharacterSlot incomplete character data for slot ${slotId}`, {
+        rawCharKeys: Object.keys(rawChar),
+        payloadKeys: Object.keys(payload),
+        classId: vpsClass,
+        displayName: vpsName,
+        slotId,
+      });
       throw new XverCharacterApiError(
         'ข้อมูลตัวละครจากเซิร์ฟเวอร์ไม่สมบูรณ์ (missing classId/displayName)',
         400,

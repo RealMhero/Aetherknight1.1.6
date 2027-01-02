@@ -567,7 +567,12 @@ function normalizeCharacterEntry(
     payload.characterClass,
   );
   if (!resolvedClass) {
-    console.warn(`[XVerAPI] Skipping slot ${slotKey} entry: missing/invalid classId from server payload`);
+    console.warn(`[XVerAPI] Skipping slot ${slotKey} entry: missing/invalid classId from server payload`, {
+      rawEntryKeys: Object.keys(rawEntry),
+      payloadKeys: Object.keys(payload),
+      slotId: slotNum,
+      classId: resolvedClass,
+    });
     return null;
   }
   const classId: VpsCharacterClassId = resolvedClass;
@@ -581,7 +586,12 @@ function normalizeCharacterEntry(
     '';
   const displayName = typeof rawName === 'string' ? rawName.trim() : '';
   if (!displayName) {
-    console.warn(`[XVerAPI] Skipping slot ${slotKey} entry: missing displayName from server payload`);
+    console.warn(`[XVerAPI] Skipping slot ${slotKey} entry: missing displayName from server payload`, {
+      rawEntryKeys: Object.keys(rawEntry),
+      payloadKeys: Object.keys(payload),
+      slotId: slotNum,
+      displayName,
+    });
     return null;
   }
   const level = Math.max(1, Math.round(Number(rawEntry.level ?? payload.level ?? 1) || 1));
