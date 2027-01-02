@@ -467,7 +467,7 @@ function parseNumericSlotIndex(rawSlot: unknown, fallbackIndex?: number): number
   return null;
 }
 
-function unwrapPayloadObject(rawPayload: unknown): Record<string, unknown> {
+export function unwrapPayloadObject(rawPayload: unknown): Record<string, unknown> {
   if (rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload)) {
     return rawPayload as Record<string, unknown>;
   }
@@ -552,7 +552,7 @@ function normalizeCharacterEntry(
 ): XverNormalizedCharacter | null {
   const payload = unwrapPayloadObject(rawEntry.payload);
   const slotNum = parseNumericSlotIndex(
-    rawEntry.slotId ?? rawEntry.slot_id ?? rawEntry.slot ?? payload.slotId ?? payload.slot_id ?? payload.slot,
+    rawEntry.slotId ?? rawEntry.slot_id ?? payload.slotId ?? payload.slot_id,
     fallbackSlotNum,
   );
   if (!slotNum) return null;
@@ -575,10 +575,15 @@ function normalizeCharacterEntry(
   const rawName =
     rawEntry.displayName ??
     rawEntry.name ??
+    rawEntry.characterName ??
     payload.displayName ??
     payload.name ??
     '';
   const displayName = typeof rawName === 'string' ? rawName.trim() : '';
+  if (!displayName) {
+    console.warn(`[XVerAPI] Skipping slot ${slotKey} entry: missing displayName from server payload`);
+    return null;
+  }
   const level = Math.max(1, Math.round(Number(rawEntry.level ?? payload.level ?? 1) || 1));
   const revCandidates = [
     rawEntry.saveRevision,
@@ -602,7 +607,8 @@ function normalizeCharacterEntry(
     classId,
     class_id: classId,
     characterClass: playableClass,
-    ...(displayName ? { name: displayName, displayName } : {}),
+    name: displayName,
+    displayName,
     level,
     ...(saveRevision > 0 ? { saveRevision, revision: saveRevision } : {}),
   };

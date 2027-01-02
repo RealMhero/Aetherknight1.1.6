@@ -120,6 +120,7 @@ import {
   xverUpdateCharacterKeepalive,
   xverWipeCharacters,
   XverCharacterApiError,
+  unwrapPayloadObject,
   type VpsCharacterClassId,
   type XverLoadCharactersResponse,
 } from './xverCharacterApi';
@@ -1695,11 +1696,13 @@ export function buildCharacterSlotsFromXverResponse(
     const rawFromMap = res.slots?.[slotId];
     const rawFromArr = charEntry?.payload;
     const raw = (rawFromMap && typeof rawFromMap === 'object' ? rawFromMap : null) ??
-      (rawFromArr && typeof rawFromArr === 'object' ? rawFromArr : null);
+      (rawFromArr && typeof rawFromArr === 'object' ? rawFromArr : null) ??
+      (charEntry && typeof charEntry === 'object' ? charEntry : null);
 
     if (raw) {
+      const payload = unwrapPayloadObject(raw.payload);
       const serverSlotId = resolveCanonicalServerSlotId(
-        charEntry?.slotKey ?? charEntry?.slot_id ?? raw.slotId ?? raw.slot_id,
+        charEntry?.slotKey ?? raw.slotId ?? raw.slot_id ?? payload.slotId ?? payload.slot_id,
         slotId,
       );
       const numericSlot = toVpsNumericSlot(serverSlotId);
@@ -1711,13 +1714,21 @@ export function buildCharacterSlotsFromXverResponse(
         raw.classId,
         raw.class_id,
         raw.characterClass,
+        payload.classId,
+        payload.class_id,
+        payload.characterClass,
       );
-      const vpsName =
-        (typeof charEntry?.displayName === 'string' && charEntry.displayName.trim()) ||
-        (typeof charEntry?.name === 'string' && charEntry.name.trim()) ||
-        (typeof raw.displayName === 'string' && raw.displayName.trim()) ||
-        (typeof raw.name === 'string' && raw.name.trim()) ||
+      const rawName =
+        charEntry?.displayName ??
+        charEntry?.name ??
+        charEntry?.characterName ??
+        raw.displayName ??
+        raw.name ??
+        raw.characterName ??
+        payload.displayName ??
+        payload.name ??
         '';
+      const vpsName = typeof rawName === 'string' ? rawName.trim() : '';
       if (!vpsClass || !vpsName) {
         console.warn(`[XVer] Skipping incomplete slot ${serverSlotId}: missing classId or name`);
         lastSyncedServerData.delete(slotCacheKey);
@@ -1732,12 +1743,15 @@ export function buildCharacterSlotsFromXverResponse(
         raw.revision,
         raw.save_revision,
         raw.serverRevision,
+        payload.saveRevision,
+        payload.revision,
       ]
         .map((v) => Number(v))
         .filter((v) => Number.isFinite(v) && v >= 0);
       const serverRevision = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : 0;
       const recordedRev = syncTrackedSaveRevisionFromServer(uid, numericSlot, serverRevision, serverSlotId);
       const rawWithIds: Record<string, unknown> = {
+        ...payload,
         ...raw,
         userId: uid,
         slotId: serverSlotId,
@@ -1747,9 +1761,10 @@ export function buildCharacterSlotsFromXverResponse(
         characterClass: vpsClass,
         displayName: vpsName,
         name: vpsName,
-        characterNameLocked: Boolean(raw.characterNameLocked ?? true),
+        characterNameLocked: Boolean(raw.characterNameLocked ?? payload.characterNameLocked ?? true),
         ...(recordedRev > 0 ? { saveRevision: recordedRev } : {}),
       };
+      delete rawWithIds.payload;
       const serverUpdatedAt = extractSaveEpochMs(rawWithIds.updatedAt) || res.serverTime || Date.now();
       const parsed = parsePlayerSaveDoc(uid, rawWithIds, vpsName, allowGm);
       const strictSlotSave: PlayerSaveData = {
@@ -1872,21 +1887,30 @@ export async function loadSingleCharacterSlot(
       return null;
     }
 
+    const rawChar = res.character as Record<string, unknown>;
+    const payload = unwrapPayloadObject(rawChar.payload);
     const serverSlotId = resolveCanonicalServerSlotId(
-      res.slotId ?? res.character.slotId ?? res.character.slot_id,
+      res.slotId ?? rawChar.slotId ?? rawChar.slot_id ?? payload.slotId ?? payload.slot_id,
       slotId,
     );
     const numericSlot = toVpsNumericSlot(serverSlotId);
     const slotCacheKey = getUidSlotCacheKey(uid, numericSlot);
     const vpsClass = resolveFirstCharacterClassId(
-      res.character.classId,
-      res.character.class_id,
-      res.character.characterClass,
+      rawChar.classId,
+      rawChar.class_id,
+      rawChar.characterClass,
+      payload.classId,
+      payload.class_id,
+      payload.characterClass,
     );
-    const vpsName =
-      (typeof res.character.displayName === 'string' && res.character.displayName.trim()) ||
-      (typeof res.character.name === 'string' && res.character.name.trim()) ||
+    const rawName =
+      rawChar.displayName ??
+      rawChar.name ??
+      rawChar.characterName ??
+      payload.displayName ??
+      payload.name ??
       '';
+    const vpsName = typeof rawName === 'string' ? rawName.trim() : '';
     if (!vpsClass || !vpsName) {
       throw new XverCharacterApiError(
         'ข้อมูลตัวละครจากเซิร์ฟเวอร์ไม่สมบูรณ์ (missing classId/displayName)',
