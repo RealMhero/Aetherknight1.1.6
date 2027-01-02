@@ -170,12 +170,52 @@ export function createIdempotencyKey(prefix: string): string {
 // can attach Authorization: Bearer without persisting tokens to web storage.
 const cachedIdTokenByUid = new Map<string, { token: string; updatedAt: number }>();
 
+const GET_CHARACTERS_COOLDOWN_MS = 1500;
+const inFlightLoadCharactersByUid = new Map<string, Promise<XverLoadCharactersResponse>>();
+const recentLoadCharactersByUid = new Map<string, { at: number; data: XverLoadCharactersResponse }>();
+const latestSaveRevisionByKey = new Map<string, number>();
+const latestServerSlotIdByKey = new Map<string, CharacterSlotId>();
+const inFlightPatchBySlot = new Map<string, Promise<unknown>>();
+
 export function clearCachedXverIdToken(uid?: string): void {
   if (uid) {
     cachedIdTokenByUid.delete(uid);
   } else {
     cachedIdTokenByUid.clear();
   }
+}
+
+export function invalidateXverCharactersLoadCache(uid?: string): void {
+  if (uid) {
+    recentLoadCharactersByUid.delete(uid);
+  } else {
+    recentLoadCharactersByUid.clear();
+  }
+}
+
+export function clearXverAccountRuntimeState(uid?: string): void {
+  if (uid) {
+    cachedIdTokenByUid.delete(uid);
+    inFlightLoadCharactersByUid.delete(uid);
+    recentLoadCharactersByUid.delete(uid);
+    const prefix = `${uid}:`;
+    for (const key of Array.from(latestSaveRevisionByKey.keys())) {
+      if (key.startsWith(prefix)) latestSaveRevisionByKey.delete(key);
+    }
+    for (const key of Array.from(latestServerSlotIdByKey.keys())) {
+      if (key.startsWith(prefix)) latestServerSlotIdByKey.delete(key);
+    }
+    for (const key of Array.from(inFlightPatchBySlot.keys())) {
+      if (key.startsWith(prefix)) inFlightPatchBySlot.delete(key);
+    }
+    return;
+  }
+  cachedIdTokenByUid.clear();
+  inFlightLoadCharactersByUid.clear();
+  recentLoadCharactersByUid.clear();
+  latestSaveRevisionByKey.clear();
+  latestServerSlotIdByKey.clear();
+  inFlightPatchBySlot.clear();
 }
 
 async function getBearerToken(user: User, forceRefresh = false): Promise<string> {
@@ -544,10 +584,56 @@ export function normalizeXverCharactersPayload(rawData: unknown): XverLoadCharac
   };
 }
 
+function extractUidFromJwt(token: string): string {
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2) return '';
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+    const jsonStr =
+      typeof atob === 'function'
+        ? atob(`${b64}${pad}`)
+        : Buffer.from(`${b64}${pad}`, 'base64').toString('utf8');
+    const claims = JSON.parse(jsonStr) as { user_id?: unknown; sub?: unknown; uid?: unknown };
+    const candidate = claims.user_id ?? claims.sub ?? claims.uid;
+    return typeof candidate === 'string' ? candidate.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function syncTrackedRevisionsFromLoadResponse(uidHint: string, normalized: XverLoadCharactersResponse): void {
+  const uid = (uidHint || normalized.user?.uid || '').trim();
+  if (!uid) return;
+  for (let slotNum = 1; slotNum <= 4; slotNum++) {
+    const key = `${uid}:${slotNum}`;
+    const slotKey = SLOT_INDEX_TO_KEY[slotNum - 1];
+    const entry = normalized.characters?.[slotNum - 1] ?? null;
+    const rawSlot = entry?.payload ?? normalized.slots?.[slotKey];
+    if (!rawSlot || typeof rawSlot !== 'object') {
+      latestSaveRevisionByKey.delete(key);
+      latestServerSlotIdByKey.delete(key);
+      continue;
+    }
+    const revCandidates = [
+      (entry as Record<string, unknown> | null)?.saveRevision,
+      (entry as Record<string, unknown> | null)?.revision,
+      (entry as Record<string, unknown> | null)?.save_revision,
+      rawSlot.saveRevision,
+      rawSlot.revision,
+      rawSlot.save_revision,
+      rawSlot.serverRevision,
+    ]
+      .map((v) => Number(v))
+      .filter((v) => Number.isFinite(v) && v >= 0);
+    const rev = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : 0;
+    recordTrackedSaveRevision(uid, slotNum, rev, entry?.slotKey ?? rawSlot.slotId ?? slotKey);
+  }
+}
+
 /**
  * Single Source of Truth loader for character slots 1–4 from SQLite (`GET /api/characters`).
- * Supports both `data.characters` and `data.slots`, always uses `cache: 'no-store'`,
- * and never overwrites `setSlots` with empty data when the HTTP request fails.
+ * Enforces per-uid in-flight deduplication and a minimum 1.5s cooldown unless `options.force` is true.
  */
 export async function syncCharacterSlots(
   apiBase: string,
@@ -556,73 +642,158 @@ export async function syncCharacterSlots(
     slots: Array<XverNormalizedCharacter | null>,
     meta: XverLoadCharactersResponse,
   ) => void,
+  options?: { uid?: string; force?: boolean },
 ): Promise<XverLoadCharactersResponse> {
   if (!idToken) {
-    throw new XverCharacterApiError('ไม่พบโทเค็นยืนยันตัวตน Firebase กรุณาเข้าสู่ระบบใหม่', 401, 'missing_token');
+    setXverSyncOnline();
+    throw new XverCharacterApiError(
+      'รอการยืนยันตัวตน/ล็อกอิน Firebase (HTTP 401: missing_token)',
+      401,
+      'missing_token',
+    );
   }
   const cleanBase = apiBase.replace(/\/+$/, '');
-  const controller = new AbortController();
-  const timer = globalThis.setTimeout(() => controller.abort(), 12000);
-  let res: Response;
-  try {
-    res = await fetch(`${cleanBase}/api/characters`, {
-      method: 'GET',
-      cache: 'no-store',
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${idToken}`,
-      },
-    });
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    const rawMsg = err instanceof Error ? err.message : String(err ?? '');
-    const detail = isAbort
-      ? 'timeout (12000ms)'
-      : `network_error${rawMsg ? `: ${rawMsg}` : ''}`;
-    console.error(`[XVerAPI] GET ${cleanBase}/api/characters FAILED:`, { detail, err });
-    setXverSyncOffline(detail);
-    throw new XverCharacterApiError(
-      formatXverDisconnectedError(detail),
-      0,
-      isAbort ? 'timeout' : 'network_error',
-    );
-  } finally {
-    globalThis.clearTimeout(timer);
-  }
+  const uidHint = (options?.uid ?? extractUidFromJwt(idToken)).trim();
+  const dedupKey = uidHint || `__base__:${cleanBase}`;
 
-  let rawBody: unknown = null;
-  try {
-    rawBody = await res.json();
-  } catch {
-    rawBody = null;
-  }
-
-  if (!res.ok) {
-    const errObj = rawBody && typeof rawBody === 'object' ? (rawBody as XverCharacterApiErrorPayload) : null;
-    const msg =
-      errObj && typeof errObj.error === 'string' && errObj.error.trim()
-        ? errObj.error.trim()
-        : `HTTP ${res.status}`;
-    const httpDetail = `HTTP ${res.status}: ${msg}`;
-    const code = errObj && typeof errObj.code === 'string' ? errObj.code : `http_${res.status}`;
-    console.error(`[XVerAPI] GET ${cleanBase}/api/characters -> ${httpDetail}`, { status: res.status, code });
-    if (res.status >= 500) {
-      setXverSyncOffline(httpDetail);
-      throw new XverCharacterApiError(formatXverDisconnectedError(httpDetail), res.status, code);
+  if (!options?.force) {
+    const recent = recentLoadCharactersByUid.get(dedupKey);
+    if (recent && Date.now() - recent.at < GET_CHARACTERS_COOLDOWN_MS) {
+      if (uidHint) {
+        syncTrackedRevisionsFromLoadResponse(uidHint, recent.data);
+      }
+      setSlots?.(recent.data.characters, recent.data);
+      return recent.data;
     }
-    setXverSyncOnline();
-    throw new XverCharacterApiError(httpDetail, res.status, code);
+    const existing = inFlightLoadCharactersByUid.get(dedupKey);
+    if (existing) {
+      const data = await existing;
+      setSlots?.(data.characters, data);
+      return data;
+    }
   }
 
-  setXverSyncOnline();
-  const normalized = normalizeXverCharactersPayload(rawBody);
-  setSlots?.(normalized.characters, normalized);
-  return normalized;
+  const runFetch = async (): Promise<XverLoadCharactersResponse> => {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), 12000);
+    let res: Response;
+    try {
+      res = await fetch(`${cleanBase}/api/characters`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+    } catch (err) {
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+      const detail = isAbort
+        ? 'timeout (12000ms)'
+        : `network_error${rawMsg ? `: ${rawMsg}` : ''}`;
+      console.error(`[XVerAPI] GET ${cleanBase}/api/characters FAILED:`, { detail, err });
+      setXverSyncOffline(detail);
+      throw new XverCharacterApiError(
+        formatXverDisconnectedError(detail),
+        0,
+        isAbort ? 'timeout' : 'network_error',
+      );
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
+
+    let rawBody: unknown = null;
+    try {
+      rawBody = await res.json();
+    } catch {
+      rawBody = null;
+    }
+
+    if (!res.ok) {
+      const errObj = rawBody && typeof rawBody === 'object' ? (rawBody as XverCharacterApiErrorPayload) : null;
+      const msg =
+        errObj && typeof errObj.error === 'string' && errObj.error.trim()
+          ? errObj.error.trim()
+          : `HTTP ${res.status}`;
+      const httpDetail = `HTTP ${res.status}: ${msg}`;
+      const code = errObj && typeof errObj.code === 'string' ? errObj.code : `http_${res.status}`;
+      if (res.status === 401) {
+        console.warn(`[XVerAPI] GET ${cleanBase}/api/characters -> ${httpDetail} (waiting for token)`, { status: res.status, code });
+        setXverSyncOnline();
+        throw new XverCharacterApiError(
+          `รอการยืนยันตัวตน/ล็อกอิน Firebase (${httpDetail})`,
+          401,
+          code,
+        );
+      }
+      console.error(`[XVerAPI] GET ${cleanBase}/api/characters -> ${httpDetail}`, { status: res.status, code });
+      if (res.status >= 500) {
+        setXverSyncOffline(httpDetail);
+        throw new XverCharacterApiError(formatXverDisconnectedError(httpDetail), res.status, code);
+      }
+      setXverSyncOnline();
+      throw new XverCharacterApiError(httpDetail, res.status, code);
+    }
+
+    setXverSyncOnline();
+    const normalized = normalizeXverCharactersPayload(rawBody);
+    const effectiveUid = (uidHint || normalized.user?.uid || '').trim();
+    if (effectiveUid) {
+      syncTrackedRevisionsFromLoadResponse(effectiveUid, normalized);
+      recentLoadCharactersByUid.set(effectiveUid, { at: Date.now(), data: normalized });
+    } else {
+      recentLoadCharactersByUid.set(dedupKey, { at: Date.now(), data: normalized });
+    }
+    return normalized;
+  };
+
+  const promise = runFetch();
+  inFlightLoadCharactersByUid.set(dedupKey, promise);
+  try {
+    const normalized = await promise;
+    setSlots?.(normalized.characters, normalized);
+    return normalized;
+  } finally {
+    if (inFlightLoadCharactersByUid.get(dedupKey) === promise) {
+      inFlightLoadCharactersByUid.delete(dedupKey);
+    }
+  }
 }
 
-export async function xverLoadCharacters(user: User): Promise<XverLoadCharactersResponse> {
-  const raw = await requestXverApi<unknown>(user, '/api/characters', { method: 'GET' });
-  return normalizeXverCharactersPayload(raw);
+export async function xverLoadCharacters(
+  user: User,
+  options?: { force?: boolean },
+): Promise<XverLoadCharactersResponse> {
+  const uid = user.uid.trim();
+  if (!options?.force) {
+    const recent = recentLoadCharactersByUid.get(uid);
+    if (recent && Date.now() - recent.at < GET_CHARACTERS_COOLDOWN_MS) {
+      syncTrackedRevisionsFromLoadResponse(uid, recent.data);
+      return recent.data;
+    }
+    const existing = inFlightLoadCharactersByUid.get(uid);
+    if (existing) {
+      return existing;
+    }
+  }
+
+  const runLoad = (async (): Promise<XverLoadCharactersResponse> => {
+    const raw = await requestXverApi<unknown>(user, '/api/characters', { method: 'GET' });
+    const normalized = normalizeXverCharactersPayload(raw);
+    syncTrackedRevisionsFromLoadResponse(uid, normalized);
+    recentLoadCharactersByUid.set(uid, { at: Date.now(), data: normalized });
+    return normalized;
+  })();
+
+  inFlightLoadCharactersByUid.set(uid, runLoad);
+  try {
+    return await runLoad;
+  } finally {
+    if (inFlightLoadCharactersByUid.get(uid) === runLoad) {
+      inFlightLoadCharactersByUid.delete(uid);
+    }
+  }
 }
 
 export function toVpsNumericSlot(slotId: CharacterSlotId | number | string): number {
@@ -631,25 +802,120 @@ export function toVpsNumericSlot(slotId: CharacterSlotId | number | string): num
   throw new XverCharacterApiError(`สล็อตตัวละครไม่ถูกต้อง: ${String(slotId)}`, 400, 'invalid_slot_or_uid');
 }
 
+export function getXverUidSlotKey(uid: string, slotId: CharacterSlotId | number | string): string {
+  return `${uid}:${toVpsNumericSlot(slotId)}`;
+}
+
+export function resolveCanonicalServerSlotId(
+  rawSlot: unknown,
+  fallbackSlot?: CharacterSlotId | number | string,
+): CharacterSlotId {
+  const num = parseNumericSlotIndex(rawSlot) ?? parseNumericSlotIndex(fallbackSlot) ?? 1;
+  return SLOT_INDEX_TO_KEY[num - 1];
+}
+
+export function recordTrackedSaveRevision(
+  uid: string,
+  slotId: CharacterSlotId | number | string,
+  revision: unknown,
+  serverSlotId?: unknown,
+): number {
+  if (!uid) return 0;
+  let numericSlot: number;
+  try {
+    numericSlot = toVpsNumericSlot(slotId);
+  } catch {
+    return 0;
+  }
+  const key = `${uid}:${numericSlot}`;
+  const canonical = resolveCanonicalServerSlotId(serverSlotId, numericSlot);
+  latestServerSlotIdByKey.set(key, canonical);
+  const parsed = Number(revision);
+  const prev = latestSaveRevisionByKey.get(key) ?? 0;
+  if (Number.isFinite(parsed) && parsed >= 0) {
+    const next = Math.max(prev, Math.floor(parsed));
+    latestSaveRevisionByKey.set(key, next);
+    return next;
+  }
+  return prev;
+}
+
+export function clearTrackedSaveRevision(
+  uid: string,
+  slotId: CharacterSlotId | number | string,
+): void {
+  if (!uid) return;
+  try {
+    const key = getXverUidSlotKey(uid, slotId);
+    latestSaveRevisionByKey.delete(key);
+    latestServerSlotIdByKey.delete(key);
+  } catch {
+    // Ignore invalid slotId
+  }
+}
+
+export function getTrackedSaveRevision(
+  uid: string,
+  slotId: CharacterSlotId | number | string,
+): number {
+  if (!uid) return 0;
+  try {
+    return latestSaveRevisionByKey.get(getXverUidSlotKey(uid, slotId)) ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function getTrackedServerSlotId(
+  uid: string,
+  slotId: CharacterSlotId | number | string,
+): CharacterSlotId {
+  try {
+    const numericSlot = toVpsNumericSlot(slotId);
+    const key = `${uid}:${numericSlot}`;
+    return latestServerSlotIdByKey.get(key) ?? SLOT_INDEX_TO_KEY[numericSlot - 1];
+  } catch {
+    return 'slot_1';
+  }
+}
+
 export async function xverLoadSingleCharacter(
   user: User,
   slotId: CharacterSlotId,
 ): Promise<XverSingleCharacterResponse> {
   const numericSlot = toVpsNumericSlot(slotId);
   try {
-    return await requestXverApi<XverSingleCharacterResponse>(
+    const single = await requestXverApi<XverSingleCharacterResponse>(
       user,
       `/api/characters/${numericSlot}`,
       { method: 'GET' },
     );
+    if (single.character && typeof single.character === 'object') {
+      const normalizedEntry = normalizeCharacterEntry(single.character, numericSlot);
+      if (normalizedEntry) {
+        recordTrackedSaveRevision(
+          user.uid,
+          numericSlot,
+          normalizedEntry.payload.saveRevision ?? normalizedEntry.payload.revision,
+          normalizedEntry.slotKey,
+        );
+        return {
+          ...single,
+          slotId: normalizedEntry.slotKey,
+          character: normalizedEntry.payload,
+        };
+      }
+    }
+    return single;
   } catch (err) {
     // Live XVer VPS may expose GET /api/characters without GET /api/characters/:slotId.
     if (err instanceof XverCharacterApiError && err.status === 404) {
       const all = await xverLoadCharacters(user);
-      const slotData = all.slots[slotId] ?? null;
+      const canonicalSlot = SLOT_INDEX_TO_KEY[numericSlot - 1];
+      const slotData = all.slots[canonicalSlot] ?? null;
       return {
         ok: true,
-        slotId,
+        slotId: canonicalSlot,
         character: slotData,
         cash: all.user.cash,
         serverTime: all.serverTime,
@@ -777,10 +1043,14 @@ export async function xverCreateCharacter(
     dataClass_id: dataObj.class_id,
   });
 
-  return requestXverApi<XverMutateCharacterResponse>(user, '/api/characters', {
+  const res = await requestXverApi<XverMutateCharacterResponse>(user, '/api/characters', {
     method: 'POST',
     body: JSON.stringify(outgoingBody),
   });
+  const normalized = normalizeMutateResponseCharacter(res, payload.slotId);
+  invalidateXverCharactersLoadCache(user.uid);
+  recordTrackedSaveRevision(user.uid, normalized.slotId, normalized.revision, normalized.slotId);
+  return normalized;
 }
 
 export function guardCharacterPatch(
@@ -872,6 +1142,11 @@ export function guardCharacterPatch(
   if (resolvedUid && !payload.userId) {
     payload.userId = resolvedUid;
   }
+  const trackedRev =
+    resolvedUid && resolvedNumericSlot !== null
+      ? getTrackedSaveRevision(resolvedUid, resolvedNumericSlot)
+      : 0;
+  payload.saveRevision = Math.max(1, Math.round(payload.saveRevision as number), trackedRev);
 
   const guarded: {
     uid?: string;
@@ -912,8 +1187,6 @@ export function guardCharacterPatch(
   return guarded;
 }
 
-const inFlightPatchBySlot = new Map<string, Promise<unknown>>();
-
 function runSerializedSlotPatch<T>(slotKey: string, task: () => Promise<T>): Promise<T> {
   const prev = inFlightPatchBySlot.get(slotKey);
   const next = (prev ? prev.catch(() => undefined) : Promise.resolve()).then(task);
@@ -949,11 +1222,24 @@ function normalizeMutateResponseCharacter(
     rawChar.slotId ?? rawChar.slot_id ?? res.slotId ?? fallbackSlotId,
   );
   const resolvedSlotKey = slotNum ? SLOT_INDEX_TO_KEY[slotNum - 1] : fallbackSlotId;
+  const revCandidates = [
+    res.revision,
+    rawChar.saveRevision,
+    rawChar.revision,
+    rawChar.save_revision,
+    rawPayload.saveRevision,
+    rawPayload.revision,
+    rawPayload.save_revision,
+  ]
+    .map((v) => Number(v))
+    .filter((v) => Number.isFinite(v) && v >= 0);
+  const normalizedRevision = revCandidates.length > 0 ? Math.floor(Math.max(...revCandidates)) : 0;
   const mergedChar: Record<string, unknown> = {
     ...rawPayload,
     ...rawChar,
     slotId: resolvedSlotKey,
     slot_id: slotNum ?? (SLOT_INDEX_TO_KEY.indexOf(resolvedSlotKey) + 1 || 1),
+    ...(normalizedRevision > 0 ? { saveRevision: normalizedRevision, revision: normalizedRevision } : {}),
     ...(normalizedClass
       ? {
           classId: normalizedClass,
@@ -965,6 +1251,7 @@ function normalizeMutateResponseCharacter(
   return {
     ...res,
     slotId: resolvedSlotKey,
+    revision: normalizedRevision || res.revision,
     character: mergedChar,
   };
 }
@@ -985,7 +1272,7 @@ export async function patchCharacterProgress(
     throw new XverCharacterApiError(formatXverDisconnectedError('browser_offline'), 0, 'offline');
   }
   const numericSlot = toVpsNumericSlot(slotId);
-  const slotKey = `${user.uid}:${numericSlot}`;
+  const slotKey = getXverUidSlotKey(user.uid, numericSlot);
   return runSerializedSlotPatch(slotKey, async () => {
     const guarded = guardCharacterPatch(patch, user, slotId);
     const path = `/api/characters/${numericSlot}`;
@@ -1004,15 +1291,20 @@ export async function patchCharacterProgress(
         body: bodyStr,
       });
       const res = normalizeMutateResponseCharacter(rawRes, slotId);
+      invalidateXverCharactersLoadCache(user.uid);
+      recordTrackedSaveRevision(user.uid, numericSlot, res.revision, res.slotId);
       console.log(
-        `[mp-patch] ${slotId} 200 OK -> level: ${res.character?.level ?? guarded.level}, classId: ${res.character?.classId ?? guarded.classId}, revision: ${res.revision}`,
+        `[mp-patch] ${slotKey} 200 OK -> level: ${res.character?.level ?? guarded.level}, classId: ${res.character?.classId ?? guarded.classId}, revision: ${res.revision}`,
       );
       return res;
     } catch (err) {
       if (err instanceof XverCharacterApiError) {
-        console.warn(`[mp-patch] ${slotId} PATCH status: ${err.status} code: ${err.code} msg: ${err.message}`);
+        if (err.status === 409 && typeof err.serverRevision === 'number') {
+          recordTrackedSaveRevision(user.uid, numericSlot, err.serverRevision);
+        }
+        console.warn(`[mp-patch] ${slotKey} PATCH status: ${err.status} code: ${err.code} msg: ${err.message}`);
       } else {
-        console.warn(`[mp-patch] ${slotId} error:`, err);
+        console.warn(`[mp-patch] ${slotKey} error:`, err);
       }
       throw err;
     }
@@ -1038,7 +1330,7 @@ export async function xverPutCharacter(
     throw new XverCharacterApiError(formatXverDisconnectedError('browser_offline'), 0, 'offline');
   }
   const numericSlot = toVpsNumericSlot(slotId);
-  const slotKey = `${user.uid}:${numericSlot}`;
+  const slotKey = getXverUidSlotKey(user.uid, numericSlot);
   return runSerializedSlotPatch(slotKey, async () => {
     const outgoing = normalizePutCharacterPayload(slotId, payload);
     const guarded = guardCharacterPatch(
@@ -1065,15 +1357,31 @@ export async function xverPutCharacter(
         method: 'PUT',
         body: bodyStr,
       });
-      return normalizeMutateResponseCharacter(rawRes, slotId);
+      const res = normalizeMutateResponseCharacter(rawRes, slotId);
+      invalidateXverCharactersLoadCache(user.uid);
+      recordTrackedSaveRevision(user.uid, numericSlot, res.revision, res.slotId);
+      return res;
     } catch (err) {
       if (err instanceof XverCharacterApiError && err.status === 404) {
         // Fallback seamlessly to PATCH /api/characters/:slotId when PUT is absent.
-        const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
-          method: 'PATCH',
-          body: bodyStr,
-        });
-        return normalizeMutateResponseCharacter(rawRes, slotId);
+        try {
+          const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
+            method: 'PATCH',
+            body: bodyStr,
+          });
+          const res = normalizeMutateResponseCharacter(rawRes, slotId);
+          invalidateXverCharactersLoadCache(user.uid);
+          recordTrackedSaveRevision(user.uid, numericSlot, res.revision, res.slotId);
+          return res;
+        } catch (patchErr) {
+          if (patchErr instanceof XverCharacterApiError && patchErr.status === 409 && typeof patchErr.serverRevision === 'number') {
+            recordTrackedSaveRevision(user.uid, numericSlot, patchErr.serverRevision);
+          }
+          throw patchErr;
+        }
+      }
+      if (err instanceof XverCharacterApiError && err.status === 409 && typeof err.serverRevision === 'number') {
+        recordTrackedSaveRevision(user.uid, numericSlot, err.serverRevision);
       }
       throw err;
     }
@@ -1099,7 +1407,7 @@ export async function xverUpdateCharacter(
     throw new XverCharacterApiError(formatXverDisconnectedError('browser_offline'), 0, 'offline');
   }
   const numericSlot = toVpsNumericSlot(slotId);
-  const slotKey = `${user.uid}:${numericSlot}`;
+  const slotKey = getXverUidSlotKey(user.uid, numericSlot);
   return runSerializedSlotPatch(slotKey, async () => {
     const outgoing = normalizePutCharacterPayload(slotId, payload);
     const guarded = guardCharacterPatch(
@@ -1130,18 +1438,27 @@ export async function xverUpdateCharacter(
       bytes: bodyStr.length,
       saveRevision: guarded.payload.saveRevision,
     });
-    const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
-      method: 'PATCH',
-      body: bodyStr,
-    });
-    const res = normalizeMutateResponseCharacter(rawRes, slotId);
-    console.log(`[XVerAPI] PATCH ${slotId} 200 OK`, {
-      level: res.character?.level ?? guarded.level,
-      classId: res.character?.classId ?? guarded.classId,
-      revision: res.revision,
-      cash: res.cash,
-    });
-    return res;
+    try {
+      const rawRes = await requestXverApi<XverMutateCharacterResponse>(user, path, {
+        method: 'PATCH',
+        body: bodyStr,
+      });
+      const res = normalizeMutateResponseCharacter(rawRes, slotId);
+      invalidateXverCharactersLoadCache(user.uid);
+      recordTrackedSaveRevision(user.uid, numericSlot, res.revision, res.slotId);
+      console.log(`[XVerAPI] PATCH ${slotKey} 200 OK`, {
+        level: res.character?.level ?? guarded.level,
+        classId: res.character?.classId ?? guarded.classId,
+        revision: res.revision,
+        cash: res.cash,
+      });
+      return res;
+    } catch (err) {
+      if (err instanceof XverCharacterApiError && err.status === 409 && typeof err.serverRevision === 'number') {
+        recordTrackedSaveRevision(user.uid, numericSlot, err.serverRevision);
+      }
+      throw err;
+    }
   });
 }
 
@@ -1211,7 +1528,12 @@ export function patchCharacterProgressKeepalive(
           );
           return;
         }
-        const json = (await res.json()) as XverMutateCharacterResponse;
+        const json = normalizeMutateResponseCharacter(
+          (await res.json()) as XverMutateCharacterResponse,
+          slotId,
+        );
+        invalidateXverCharactersLoadCache(user.uid);
+        recordTrackedSaveRevision(user.uid, slotId, json.revision, json.slotId);
         setXverSyncOnline();
         console.log(`[mp-patch] ${slotId} saved (${useKeepalive ? 'keepalive' : 'async'})`);
         callbacks?.onSuccess?.(json);
@@ -1303,7 +1625,12 @@ export function xverUpdateCharacterKeepalive(
           );
           return;
         }
-        const json = (await res.json()) as XverMutateCharacterResponse;
+        const json = normalizeMutateResponseCharacter(
+          (await res.json()) as XverMutateCharacterResponse,
+          slotId,
+        );
+        invalidateXverCharactersLoadCache(user.uid);
+        recordTrackedSaveRevision(user.uid, slotId, json.revision, json.slotId);
         setXverSyncOnline();
         console.log(`[mp-patch] ${slotId} saved (PATCH ${useKeepalive ? 'keepalive' : 'async'}, ${byteLen}B)`);
         callbacks?.onSuccess?.(json);
@@ -1325,11 +1652,14 @@ export async function xverDeleteCharacter(
   user: User,
   slotId: CharacterSlotId,
 ): Promise<XverDeleteCharacterResponse> {
-  return requestXverApi<XverDeleteCharacterResponse>(
+  const res = await requestXverApi<XverDeleteCharacterResponse>(
     user,
     `/api/characters/${toVpsNumericSlot(slotId)}`,
     { method: 'DELETE' },
   );
+  clearTrackedSaveRevision(user.uid, slotId);
+  invalidateXverCharactersLoadCache(user.uid);
+  return res;
 }
 
 export async function xverSetActiveSlot(
@@ -1384,9 +1714,11 @@ export async function xverSaveAccountCash(
 }
 
 export async function xverWipeCharacters(user: User): Promise<XverWipeResponse> {
-  return requestXverApi<XverWipeResponse>(user, '/api/characters/wipe', {
+  const res = await requestXverApi<XverWipeResponse>(user, '/api/characters/wipe', {
     method: 'POST',
   });
+  clearXverAccountRuntimeState(user.uid);
+  return res;
 }
 
 export function buildXverSerializableSaveData(
