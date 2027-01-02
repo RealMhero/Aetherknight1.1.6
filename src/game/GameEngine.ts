@@ -2682,7 +2682,9 @@ export class FantasyGameEngine {
 
     this.mpClient.sendSwitchMap(nextMapData.mapId, spX, spawnY, spZ, spYaw);
     const authUid = this.activeUserId || this.selfNetId;
-    const authName = 'Knight';
+    const authName = sanitizeSafeCharacterName(this.playerDisplayName, 'Knight', 48, {
+      allowGm: this.isGmAccount,
+    });
     if (authUid && nextMapData.mapId) {
       this.mpClient.send({ type: 'auth', uid: authUid, roomId: nextMapData.mapId, characterName: authName });
     }
@@ -3239,20 +3241,28 @@ export class FantasyGameEngine {
     const tp = params.targetPos ?? this.charPos;
     const casterUid = this.activeUserId || this.selfNetId || 'local';
     const classId = this.characterClass || 'knight';
-    const msgPayload = {
-      type: 'skill_cast' as const,
+    const targetPos = {
+      x: Math.round(tp.x * 100) / 100,
+      y: Math.round(tp.y * 100) / 100,
+      z: Math.round(tp.z * 100) / 100,
+    };
+    const targetId =
+      (this.lockedTarget as { networkId?: string; mobId?: string; id?: string } | null)?.networkId ??
+      (this.lockedTarget as { networkId?: string; mobId?: string; id?: string } | null)?.mobId ??
+      (this.lockedTarget as { networkId?: string; mobId?: string; id?: string } | null)?.id ??
+      null;
+    this.mpClient.send({
+      type: 'combat:cast',
       roomId: this.mapData.mapId,
+      mapId: this.mapData.mapId,
       casterUid,
-      skillId: params.skillId,
       classId,
-      targetUid: (this.lockedTarget as any)?.mobId ?? (this.lockedTarget as any)?.id ?? null,
-      pos: {
-        x: Math.round(tp.x * 100) / 100,
-        y: Math.round(tp.y * 100) / 100,
-        z: Math.round(tp.z * 100) / 100,
-      },
-      yaw: Math.round(yaw * 1000) / 1000,
+      targetId,
+      skillId: params.skillId,
       level: this.playerLevel,
+      targetPos,
+      pos: targetPos,
+      yaw: Math.round(yaw * 1000) / 1000,
       seed: this.combatCastSeq++,
       castAt: Date.now(),
       action: params.action,
@@ -3260,8 +3270,7 @@ export class FantasyGameEngine {
       ...(params.skillSlot !== undefined ? { skillSlot: params.skillSlot } : {}),
       ...(params.isSlideCombo !== undefined ? { isSlideCombo: params.isSlideCombo } : {}),
       ...(params.toSeraphic !== undefined ? { toSeraphic: params.toSeraphic } : {}),
-    };
-    this.mpClient.send(msgPayload as any);
+    });
   }
 
   private launchJumpNow(speedMultiplier = 1.0): void {
@@ -7663,9 +7672,20 @@ export class FantasyGameEngine {
     };
   }
 
+  private getLocalAnimState(): string {
+    if (this.isPlayerDead) return 'dead';
+    if (this.character?.isSliding()) return 'slide';
+    if (Boolean(this.miningOreId) && !this.isPlayerDead) return 'mining';
+    if (!this.isGrounded) return 'jump';
+    if (this.currentSpeed > 0.25) return 'run';
+    return 'idle';
+  }
+
   private sendImmediatePlayerState(): void {
     if (!this.wsConnected) return;
-    this.mpClient.send({ type: 'player_state', player: this.buildNetworkPlayerState(0, 0) });
+    const state = this.buildNetworkPlayerState(0, 0);
+    this.mpClient.send({ type: 'player_state', player: state });
+    this.mpClient.sendPlayerMove(state, this.getLocalAnimState(), 0);
   }
 
   private getTierAccentTint(tier: ArmorSetTier): number {
@@ -7770,6 +7790,96 @@ export class FantasyGameEngine {
           );
         }
       }
+      return;
+    }
+
+    if (msg.type === 'room:snapshot') {
+      if (msg.selfId) {
+        this.selfNetId = msg.selfId;
+      }
+      if (Number.isFinite(msg.serverTime)) {
+        this.updateServerTimeOffset(msg.serverTime);
+      }
+      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) {
+        this.emitHudSnapshot();
+        return;
+      }
+      const nextOnlineList = Array.isArray(msg.onlinePlayers) ? msg.onlinePlayers : [];
+      this.onlinePlayersList = nextOnlineList;
+      const safeOnlineTotal = Number.isFinite(msg.onlineTotal) ? Math.max(1, Math.round(msg.onlineTotal)) : 1;
+      this.onlineCount = Math.max(safeOnlineTotal, nextOnlineList.length + 1);
+      if (Array.isArray(msg.monsters) && msg.monsters.length > 0) {
+        this.reconcileNetworkMonsters(msg.monsters, true);
+      }
+      const visiblePlayers = (Array.isArray(msg.players) ? msg.players : []).filter(
+        (p) =>
+          (!p.mapId || p.mapId === 'default' || p.mapId === this.mapData.mapId) &&
+          p.id !== this.selfNetId &&
+          !(this.activeUserId && p.accountUid && p.accountUid === this.activeUserId),
+      );
+      this.remotePlayers?.syncSnapshot(visiblePlayers, this.selfNetId);
+      if (Array.isArray(msg.drops)) {
+        this.worldDrops?.syncDrops(msg.drops);
+      }
+      this.emitHudSnapshot();
+      return;
+    }
+
+    if (msg.type === 'player:join' || msg.type === 'player:move') {
+      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
+      const incoming = msg.player;
+      const isSelf =
+        (this.selfNetId && incoming.id === this.selfNetId) ||
+        Boolean(this.activeUserId && (incoming.id === this.activeUserId || incoming.accountUid === this.activeUserId));
+      if (isSelf) return;
+      const roomPlayers = this.mpClient
+        .getKnownPlayersForMap(this.mapData.mapId)
+        .filter(
+          (p) =>
+            p.id !== this.selfNetId &&
+            !(this.activeUserId && (p.id === this.activeUserId || p.accountUid === this.activeUserId)),
+        );
+      this.remotePlayers?.syncSnapshot(roomPlayers, this.selfNetId);
+      if (msg.type === 'player:join') {
+        const nextOnline = [
+          ...this.onlinePlayersList.filter((p) => p.id !== incoming.id),
+          {
+            id: incoming.id,
+            ...(incoming.accountUid ? { uid: incoming.accountUid } : {}),
+            name: incoming.name,
+            level: incoming.level,
+            characterClass: incoming.characterClass,
+            mapId: incoming.mapId || this.mapData.mapId,
+            hp: Math.max(0, Math.round(incoming.hp)),
+            maxHp: Math.max(1, Math.round(incoming.maxHp)),
+          },
+        ];
+        this.onlinePlayersList = nextOnline;
+        this.onlineCount = Math.max(1, nextOnline.length + 1);
+        this.emitHudSnapshot();
+      }
+      return;
+    }
+
+    if (msg.type === 'player:leave') {
+      this.remotePlayers?.removePlayer(msg.playerId);
+      if (msg.uid && msg.uid !== msg.playerId) {
+        this.remotePlayers?.removePlayer(msg.uid);
+      }
+      const nextOnline = this.onlinePlayersList.filter(
+        (p) => p.id !== msg.playerId && (!msg.uid || p.uid !== msg.uid),
+      );
+      if (nextOnline.length !== this.onlinePlayersList.length) {
+        this.onlinePlayersList = nextOnline;
+        this.onlineCount = Math.max(1, nextOnline.length + 1);
+      }
+      if (
+        (this.selectedPlayerTargetId === msg.playerId || (msg.uid && this.selectedPlayerTargetId === msg.uid)) &&
+        !this.pvpState.active
+      ) {
+        this.selectedPlayerTargetId = null;
+      }
+      this.emitHudSnapshot();
       return;
     }
 
@@ -8314,8 +8424,126 @@ export class FantasyGameEngine {
       return;
     }
 
-    if (msg.type === 'combat:effect') {
-      this.remotePlayers?.playCombatEffect(msg);
+    if (msg.type === 'combat:effect' || msg.type === 'combat:cast') {
+      const isSelfCast =
+        (this.selfNetId && msg.casterId === this.selfNetId) ||
+        Boolean(this.activeUserId && (msg.casterUid === this.activeUserId || msg.casterId === this.activeUserId));
+      if (!isSelfCast) {
+        this.remotePlayers?.playCombatEffect(msg);
+      }
+      return;
+    }
+
+    if (msg.type === 'combat:hit') {
+      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
+      const isSelfTarget =
+        msg.targetKind === 'player' &&
+        ((this.selfNetId && msg.targetId === this.selfNetId) ||
+          Boolean(this.activeUserId && msg.targetId === this.activeUserId));
+      const isMine =
+        (this.selfNetId && msg.attackerId === this.selfNetId) ||
+        Boolean(this.activeUserId && (msg.attackerUid === this.activeUserId || msg.attackerId === this.activeUserId));
+      if (isSelfTarget) {
+        if (typeof msg.hp === 'number' && Number.isFinite(msg.hp)) {
+          const maxHp = Math.max(1, msg.maxHp ?? this.getPlayerStats().maxHp);
+          this.playerHp = Math.max(0, Math.min(maxHp, Math.round(msg.hp)));
+          if (this.playerHp <= 0 && !this.isPlayerDead) {
+            this.triggerPlayerDeath(false);
+          }
+          this.hudThrottle = 1;
+        }
+        _scratchOrigin.set(this.charPos.x, this.charPos.y + 1.35, this.charPos.z);
+        this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, true);
+        this.world.spawnPunchSparks(_scratchOrigin, _scratchUp, msg.isCrit ? 20 : 12, msg.isCrit ? 0xfef08a : 0xfb7185);
+        return;
+      }
+      if (msg.targetKind === 'player') {
+        if (this.remotePlayers?.getPlayerPosition(msg.targetId, _scratchOrigin)) {
+          _scratchOrigin.y += 1.35;
+          if (!isMine) {
+            this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, true);
+          }
+          this.world.spawnPunchSparks(_scratchOrigin, _scratchUp, msg.isCrit ? 20 : 12, msg.isCrit ? 0xfef08a : 0xfb7185);
+        }
+        return;
+      }
+      const net = this.netMonstersMap.get(msg.targetId);
+      if (net) {
+        if (typeof msg.hp === 'number') net.hp = msg.hp;
+        if (msg.killed) net.state = 'dead';
+      }
+      const mob = this.monsterByNetId.get(msg.targetId);
+      if (mob) {
+        if (typeof msg.hp === 'number' && Number.isFinite(msg.hp)) {
+          mob.hp = msg.hp;
+        }
+        _scratchOrigin.set(mob.position.x, mob.position.y + mob.stats.hpBarHeight * 0.5, mob.position.z);
+        const isNearRemoteDmg =
+          Math.hypot(mob.position.x - this.charPos.x, mob.position.z - this.charPos.z) <= 14 &&
+          Math.abs(mob.position.y - this.charPos.y) <= 5.5;
+        if (!isMine && isNearRemoteDmg) {
+          this.pushDamagePopup(_scratchOrigin, msg.damage, msg.isCrit, false);
+        }
+        const hasAttackerPos = isMine
+          ? (_scratchDir.copy(this.charPos), true)
+          : Boolean(this.remotePlayers?.getPlayerPosition(msg.attackerId, _scratchDir));
+        const dir = hasAttackerPos
+          ? _scratchDir.subVectors(mob.position, _scratchDir).setY(0.25)
+          : _scratchDir.set(0, 0.3, 1);
+        if (dir.lengthSq() < 0.01) dir.set(0, 0.3, 1);
+        else dir.normalize();
+        this.world.spawnPunchSparks(
+          _scratchOrigin,
+          dir,
+          msg.killed ? 34 : msg.isCrit ? 28 : 18,
+          msg.isCrit ? 0xfef08a : 0x7dd3fc,
+        );
+        if (msg.killed) {
+          mob.markDeadFromNetwork();
+          mob.setLocked(false);
+          if (this.lockedTarget === mob) {
+            this.setLockedTarget(null);
+          }
+        }
+      }
+      if (isMine) {
+        if (msg.damage > this.highestDamage) {
+          this.highestDamage = msg.damage;
+        }
+        if (msg.killed) {
+          this.monstersSlain++;
+          if (mob?.isBoss) this.bossesSlain++;
+          this.recordMonsterKillForQuests(mob?.level ?? 0, mob?.kind, Boolean(mob?.isBoss));
+          this.playMonsterHitSfx(
+            Boolean(mob?.isBoss),
+            msg.isCrit,
+            true,
+            this.lastHitSourceKind,
+            mob?.kind,
+          );
+          if (!msg.partyShared) {
+            this.awardMonsterKillExp(
+              mob?.name ?? 'มอนสเตอร์',
+              mob?.level ?? 1,
+              msg.xpReward ?? mob?.xpReward ?? 24,
+              Boolean(mob?.isBoss),
+            );
+          }
+          this.sendImmediatePlayerState();
+          this.emitHudSnapshot();
+        } else {
+          this.playMonsterHitSfx(
+            Boolean(mob?.isBoss),
+            msg.isCrit,
+            false,
+            this.lastHitSourceKind,
+            mob?.kind,
+          );
+          if (mob && mob.state !== 'dead' && (!this.lockedTarget || this.lockedTarget.state === 'dead')) {
+            this.setLockedTarget(mob);
+          }
+        }
+      }
       return;
     }
 
@@ -8520,16 +8748,20 @@ export class FantasyGameEngine {
       return;
     }
 
-    if (msg.type === 'drop_spawn') {
-      if (msg.mapId !== this.mapData.mapId) return;
+    if (msg.type === 'drop_spawn' || msg.type === 'loot:spawn') {
+      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
       this.worldDrops?.spawnOrUpdateDrop(msg.drop);
       return;
     }
 
-    if (msg.type === 'drop_removed') {
-      if (msg.mapId !== this.mapData.mapId) return;
+    if (msg.type === 'drop_removed' || msg.type === 'loot:despawn') {
+      if (msg.mapId && msg.mapId !== 'default' && msg.mapId !== this.mapData.mapId) return;
       const removed = this.worldDrops?.removeDrop(msg.dropId);
-      if (removed && msg.claimedById === this.selfNetId) {
+      const claimedByUid = msg.type === 'loot:despawn' ? msg.claimedByUid : undefined;
+      const isClaimedBySelf =
+        (Boolean(msg.claimedById) && msg.claimedById === this.selfNetId) ||
+        Boolean(claimedByUid && this.activeUserId && claimedByUid === this.activeUserId);
+      if (removed && isClaimedBySelf) {
         if (removed.kind === 'gold') {
           this.inventory.gold = Math.min(MAX_GOLD, this.inventory.gold + removed.amount);
           if (!playSfx('pickup_item_general')) this.sound.playCrystalHit();
@@ -9139,9 +9371,11 @@ export class FantasyGameEngine {
       }
       if (_scratchDir.lengthSq() > 0.001) _scratchDir.normalize();
       this.mpClient.send({
-        type: 'monster_hit',
+        type: 'combat:hit',
         mapId: this.mapData.mapId,
-        monsterId: m.networkId,
+        targetId: m.networkId,
+        targetKind: 'monster',
+        attackerUid: this.activeUserId || this.selfNetId || 'local',
         damage: clampedDmg,
         isCrit,
         knockX: 0,
@@ -9444,7 +9678,12 @@ export class FantasyGameEngine {
       return;
     }
     if (this.wsConnected) {
-      this.mpClient.send({ type: 'pickup_drop', mapId: this.mapData.mapId, dropId });
+      this.mpClient.send({
+        type: 'loot:pickup',
+        mapId: this.mapData.mapId,
+        dropId,
+        uid: this.activeUserId || this.selfNetId || 'local',
+      });
     }
   }
 
@@ -18851,7 +19090,9 @@ export class FantasyGameEngine {
         const vz = (this.charPos.z - this.prevCharPos.z) * invDt;
         this.prevCharPos.copy(this.charPos);
         this.playerSyncTimer = 0;
-        this.mpClient.send({ type: 'player_state', player: this.buildNetworkPlayerState(vx, vz) });
+        const netState = this.buildNetworkPlayerState(vx, vz);
+        this.mpClient.send({ type: 'player_state', player: netState });
+        this.mpClient.sendPlayerMove(netState, this.getLocalAnimState());
       }
     } else {
       this.prevCharPos.copy(this.charPos);

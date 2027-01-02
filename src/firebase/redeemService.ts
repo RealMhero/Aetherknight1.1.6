@@ -5,11 +5,17 @@ import {
   getDocs,
   limit,
   query,
-  runTransaction,
-  serverTimestamp,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db } from './client';
+import { buildGameServerUrl } from '../config/gameServerConfig';
+import {
+  createIdempotencyKey,
+  isXverActionLocked,
+  setXverSyncOffline,
+  setXverSyncOnline,
+  XVER_DISCONNECTED_MESSAGE,
+} from './xverCharacterApi';
 import type { CharacterClass, CharacterSlotId } from '../game/mapData';
 import type { GearPieceInstance, GearPieceSlot } from '../game/progression';
 import {
@@ -192,6 +198,8 @@ export async function fetchRedeemCodeStatus(
   if (!isValidRedeemCodeId(codeId)) {
     return { exists: false, redeemedCount: 0, maxUses: REDEEM_CODE_MAX_USES, alreadyUsedByUser: false };
   }
+
+  // Read-only Firestore status check (never send POST /api/redeem just to inspect status).
   const codeSnap = await getDoc(doc(db, 'redeemCodes', codeId));
   const data = codeSnap.exists() ? (codeSnap.data() as Record<string, unknown>) : null;
   const redeemedCount =
@@ -298,31 +306,64 @@ export async function claimPendingRewardDoc(params: {
   slotId: CharacterSlotId;
 }): Promise<{ ok: boolean; message: string }> {
   const { user, rewardId, slotId } = params;
-  const rewardRef = doc(db, 'users', user.uid, 'rewards', rewardId);
+
+  if (isXverActionLocked()) {
+    return {
+      ok: false,
+      message: XVER_DISCONNECTED_MESSAGE,
+    };
+  }
+
+  // Strictly VPS REST API POST /api/redeem on https://ws.aetherknight.online (no Firestore fallback)
+  const requestId = createIdempotencyKey('redeem_claim');
   try {
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(rewardRef);
-      if (!snap.exists()) {
-        throw new Error('ไม่พบของรางวัลรายการนี้ในระบบ');
-      }
-      const data = snap.data() as Record<string, unknown>;
-      if (data.claimed === true) {
-        throw new Error('ของรางวัลรายการนี้ถูกกดรับไปแล้ว');
-      }
-      tx.update(rewardRef, {
-        claimed: true,
-        claimedSlotId: slotId,
-        claimedAt: serverTimestamp(),
-      });
+    const idToken = await user.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl('/api/redeem');
+    const vpsRes = await fetch(vpsUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': requestId,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        action: 'claim',
+        rewardId,
+        slotId,
+        requestId,
+        idempotencyKey: requestId,
+      }),
     });
-    return { ok: true, message: 'ยืนยันการรับของรางวัลสำเร็จ' };
-  } catch (err) {
-    console.error('[claimPendingRewardDoc] failed:', rewardId, err);
-    const rawMsg = err instanceof Error ? err.message : '';
-    if (rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')) {
-      return { ok: false, message: 'ไม่สามารถรับของรางวัลได้ (อาจกดรับไปแล้ว)' };
+    if (vpsRes.ok) {
+      setXverSyncOnline();
+      return { ok: true, message: 'ยืนยันการรับของรางวัลสำเร็จ' };
     }
-    return { ok: false, message: rawMsg || 'เกิดข้อผิดพลาดในการรับของรางวัล กรุณาลองใหม่' };
+    if (vpsRes.status === 400 || vpsRes.status === 401 || vpsRes.status === 403 || vpsRes.status === 409) {
+      setXverSyncOnline();
+      const errJson = (await vpsRes.json().catch(() => null)) as { message?: string; error?: string } | null;
+      return {
+        ok: false,
+        message: errJson?.message || errJson?.error || 'ไม่สามารถรับของรางวัลรายการนี้ได้',
+      };
+    }
+    if (vpsRes.status === 404 || vpsRes.status === 405 || vpsRes.status === 501) {
+      setXverSyncOnline();
+      return {
+        ok: false,
+        message: `เซิร์ฟเวอร์ยังไม่รองรับฟังก์ชันนี้ (HTTP ${vpsRes.status})`,
+      };
+    }
+    setXverSyncOffline(`redeem HTTP ${vpsRes.status}`);
+    return {
+      ok: false,
+      message: XVER_DISCONNECTED_MESSAGE,
+    };
+  } catch (err) {
+    setXverSyncOffline(err instanceof Error ? err.message : 'redeem/claim network error');
+    return {
+      ok: false,
+      message: XVER_DISCONNECTED_MESSAGE,
+    };
   }
 }
 
@@ -356,143 +397,75 @@ export async function redeemItemCode(params: {
     };
   }
 
-  const meta = REDEEM_CODE_CATALOG[codeId];
-  const codeRef = doc(db, 'redeemCodes', codeId);
-  const redemptionRef = doc(db, 'redeemCodes', codeId, 'redemptions', user.uid);
-  const rewardRef = doc(db, 'users', user.uid, 'rewards', codeId);
-
-  try {
-    const result = await runTransaction(db, async (tx) => {
-      const [codeSnap, redemptionSnap, rewardSnap] = await Promise.all([
-        tx.get(codeRef),
-        tx.get(redemptionRef),
-        tx.get(rewardRef),
-      ]);
-
-      if (redemptionSnap.exists() || rewardSnap.exists()) {
-        throw new Error('ไอดีของคุณใช้โค้ดนี้ไปแล้ว (จำกัด 1 บัญชี / 1 ครั้ง ต่อโค้ด)');
-      }
-
-      const codeData = codeSnap.exists() ? (codeSnap.data() as Record<string, unknown>) : null;
-      const curCount =
-        codeData && typeof codeData.redeemedCount === 'number' && Number.isFinite(codeData.redeemedCount)
-          ? Math.max(0, Math.floor(codeData.redeemedCount))
-          : 0;
-      const maxUses = REDEEM_CODE_MAX_USES;
-      const isActive = codeData ? codeData.active !== false : true;
-
-      if (!isActive) {
-        throw new Error('ไอเทมโค้ดนี้ปิดการใช้งานแล้ว');
-      }
-      if (curCount >= maxUses) {
-        throw new Error('ไอเทมโค้ดนี้ถูกใช้งานครบสิทธิ์แล้ว');
-      }
-
-      if (!codeSnap.exists()) {
-        tx.set(codeRef, {
-          codeId,
-          redeemedCount: 1,
-          maxUses: REDEEM_CODE_MAX_USES,
-          active: true,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        tx.update(codeRef, {
-          redeemedCount: curCount + 1,
-          maxUses: REDEEM_CODE_MAX_USES,
-          updatedAt: serverTimestamp(),
-        });
-      }
-
-      tx.set(redemptionRef, {
-        userId: user.uid,
-        codeId,
-        slotId,
-        characterName: resolvedCharName,
-        redeemedAt: serverTimestamp(),
-      });
-
-      const rewardDocPayload: Record<string, unknown> = {
-        rewardId: codeId,
-        userId: user.uid,
-        codeId,
-        targetSlotId: slotId,
-        titleTh: meta.titleTh,
-        rewardSummaryTh: meta.rewardSummaryTh,
-        gold: meta.gold,
-        cash: meta.cash,
-        gearTier: meta.gearTier,
-        gearUpgradeLevel: meta.gearUpgradeLevel,
-        gearDurationDays: meta.gearDurationDays,
-        claimed: false,
-        createdAt: serverTimestamp(),
-      };
-      if (meta.cashPotions && Object.keys(meta.cashPotions).length > 0) {
-        rewardDocPayload.cashPotions = { ...meta.cashPotions };
-      }
-      if (meta.utilityScrolls && Object.keys(meta.utilityScrolls).length > 0) {
-        rewardDocPayload.utilityScrolls = { ...meta.utilityScrolls };
-      }
-      tx.set(rewardRef, rewardDocPayload);
-
-      const pendingReward: PendingRewardRecord = {
-        rewardId: codeId,
-        userId: user.uid,
-        codeId,
-        targetSlotId: slotId,
-        titleTh: meta.titleTh,
-        rewardSummaryTh: meta.rewardSummaryTh,
-        gold: meta.gold,
-        cash: meta.cash,
-        ...(meta.cashPotions ? { cashPotions: { ...meta.cashPotions } } : {}),
-        ...(meta.utilityScrolls ? { utilityScrolls: { ...meta.utilityScrolls } } : {}),
-        gearTier: meta.gearTier,
-        gearUpgradeLevel: meta.gearUpgradeLevel,
-        gearDurationDays: meta.gearDurationDays,
-        claimed: false,
-        createdAtMs: Date.now(),
-      };
-
-      return {
-        remainingUses: Math.max(0, maxUses - (curCount + 1)),
-        maxUses,
-        characterName: resolvedCharName,
-        pendingReward,
-      };
-    });
-
-    return {
-      ok: true,
-      codeId,
-      slotId,
-      rewardSummaryTh: meta.rewardSummaryTh,
-      remainingUses: result.remainingUses,
-      maxUses: result.maxUses,
-      pendingReward: result.pendingReward,
-      message: `ส่งของรางวัลเข้าสู่เมนู รางวัล (Reward) ในเกมเรียบร้อยแล้ว! (${meta.rewardSummaryTh}) กรุณาเข้าเกมและกดรับรางวัล`,
-    };
-  } catch (err) {
-    console.error('[redeemItemCode] failed:', codeId, err);
-    const rawMsg = err instanceof Error ? err.message : '';
-    const errCode =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code: unknown }).code).toLowerCase()
-        : '';
-    if (
-      errCode.includes('permission-denied') ||
-      rawMsg.includes('permission') ||
-      rawMsg.includes('PERMISSION_DENIED')
-    ) {
-      return {
-        ok: false,
-        codeId,
-        message: `ไม่สามารถรับโค้ดได้ (อาจใช้โค้ดนี้ไปแล้ว หรือโค้ดหมดอายุวันที่ ${REDEEM_CODE_EXPIRES_LABEL_TH})`,
-      };
-    }
+  if (isXverActionLocked()) {
     return {
       ok: false,
       codeId,
-      message: rawMsg || 'เกิดข้อผิดพลาดในการแลกไอเทมโค้ด กรุณาลองใหม่อีกครั้ง',
+      message: XVER_DISCONNECTED_MESSAGE,
+    };
+  }
+
+  // Strictly VPS REST API on https://ws.aetherknight.online (no Firestore fallback)
+  const requestId = createIdempotencyKey('redeem_code');
+  try {
+    const idToken = await user.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl('/api/redeem');
+    const vpsRes = await fetch(vpsUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': requestId,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        code: codeId,
+        slotId,
+        characterName: resolvedCharName,
+        requestId,
+        idempotencyKey: requestId,
+      }),
+    });
+    if (vpsRes.ok) {
+      setXverSyncOnline();
+      const vpsResult = (await vpsRes.json()) as RedeemCodeResult;
+      if (vpsResult && typeof vpsResult.ok === 'boolean') {
+        return vpsResult;
+      }
+      return {
+        ok: false,
+        codeId,
+        message: 'ข้อมูลตอบกลับจากเซิร์ฟเวอร์ไม่ถูกต้อง',
+      };
+    }
+    if (vpsRes.status === 400 || vpsRes.status === 401 || vpsRes.status === 403 || vpsRes.status === 409) {
+      setXverSyncOnline();
+      const errJson = (await vpsRes.json().catch(() => null)) as { message?: string; error?: string } | null;
+      return {
+        ok: false,
+        codeId,
+        message: errJson?.message || errJson?.error || 'ไม่สามารถใช้ไอเทมโค้ดนี้ได้',
+      };
+    }
+    if (vpsRes.status === 404 || vpsRes.status === 405 || vpsRes.status === 501) {
+      setXverSyncOnline();
+      return {
+        ok: false,
+        codeId,
+        message: `เซิร์ฟเวอร์ยังไม่รองรับฟังก์ชันนี้ (HTTP ${vpsRes.status})`,
+      };
+    }
+    setXverSyncOffline(`redeem HTTP ${vpsRes.status}`);
+    return {
+      ok: false,
+      codeId,
+      message: XVER_DISCONNECTED_MESSAGE,
+    };
+  } catch (err) {
+    setXverSyncOffline(err instanceof Error ? err.message : 'redeem network error');
+    return {
+      ok: false,
+      codeId,
+      message: XVER_DISCONNECTED_MESSAGE,
     };
   }
 }

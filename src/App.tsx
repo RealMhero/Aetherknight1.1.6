@@ -110,7 +110,9 @@ import {
   flushCharacterSlotKeepalive,
   flushPendingSyncQueue,
   getPendingSyncStatusForUser,
+  hasReservedGuildCreate,
   isGmAccountEmail,
+  joinGuildViaVps,
   leaveGuildInFirebase,
   loadCharacterSlotsWithMeta,
   loadGuildFromFirebase,
@@ -4722,7 +4724,17 @@ export function App() {
           guildPointsSaveTimerRef.current = null;
         }
         if (guild && (reason === 'create' || reason === 'sync')) {
-          void saveGuildToFirebase(guild);
+          if (reason === 'create') {
+            if (!hasReservedGuildCreate(guild.id)) {
+              void saveGuildToFirebase(guild);
+            }
+          } else if (!prevGuild) {
+            const slotId = engineRef.current?.getActiveSlotId() ?? selectedSlotIdRef.current ?? undefined;
+            const charName = playerSaveRef.current?.displayName;
+            void joinGuildViaVps(guild.id, { guildName: guild.name, slotId, characterName: charName });
+          } else {
+            void saveGuildToFirebase(guild);
+          }
           const curSave = playerSaveRef.current;
           if (
             !curSave ||
@@ -4828,31 +4840,7 @@ export function App() {
       const cleanName = precheck.cleanName;
       const guildId = `guild_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-      // 1. Check live multiplayer server registry before reserving or deducting gold
-      try {
-        const resp = await fetch(
-          buildGameServerUrl(`/api/guilds/check?name=${encodeURIComponent(cleanName)}`),
-          {
-            method: 'GET',
-            mode: 'cors',
-            credentials: 'omit',
-            signal: AbortSignal.timeout(4000),
-          },
-        );
-        if (resp.ok) {
-          const checkJson = (await resp.json()) as { available?: boolean; reason?: string };
-          if (checkJson.available === false) {
-            return {
-              ok: false,
-              message: checkJson.reason || `ชื่อกิลด์ "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
-            };
-          }
-        }
-      } catch {
-        // Offline or unreachable HTTP endpoint; continue to Firebase & engine checks
-      }
-
-      // 2. Atomically claim unique guild name in Firebase Firestore
+      // Create & reserve unique guild name directly via XVer POST /api/guild/create
       const fbReserve = await reserveGuildNameInFirebase(cleanName, guildId);
       if (!fbReserve.ok) {
         return {

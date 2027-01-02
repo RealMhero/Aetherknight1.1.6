@@ -11,8 +11,10 @@ import type {
   NetworkMonsterAIState,
   NetworkMonsterState,
   NetworkPlayerState,
+  NetworkWorldDrop,
   RemotePlayerSummary,
   ServerToClientMessage,
+  WorldDropKind,
 } from '../shared/multiplayer.ts';
 
 export type ServerMessageListener = (msg: ServerToClientMessage) => void;
@@ -350,6 +352,65 @@ function normalizeCombatEffect(raw: Record<string, unknown>): ({ type: 'combat:e
   };
 }
 
+const VALID_DROP_KINDS: ReadonlySet<WorldDropKind> = new Set([
+  'gold',
+  'hp_potion',
+  'exp_potion',
+  'mana_shard',
+  'ancient_key',
+  'magic_scroll',
+  'beast_trophy',
+  'boss_core',
+  'gear_piece',
+  'upgrade_stone_normal',
+  'upgrade_stone_high',
+  'upgrade_stone_super',
+]);
+
+function normalizeRoomDrop(raw: unknown, fallbackMapId = ''): NetworkWorldDrop | null {
+  if (!isRecord(raw)) return null;
+  const src = isRecord(raw.drop) ? raw.drop : raw;
+  const id = readNonEmptyString(src.dropId) || readNonEmptyString(src.id);
+  if (!id) return null;
+  const rawKind = readNonEmptyString(src.kind) || readNonEmptyString(src.itemId) || 'gold';
+  const kind: WorldDropKind = VALID_DROP_KINDS.has(rawKind as WorldDropKind)
+    ? (rawKind as WorldDropKind)
+    : 'gold';
+  const rawTier = readNonEmptyString(src.gearTier);
+  const gearTier = VALID_ARMOR_SETS.has(rawTier as ArmorSetTier)
+    ? (rawTier as ArmorSetTier)
+    : undefined;
+  const gearPiece = readNonEmptyString(src.gearPiece) as NetworkWorldDrop['gearPiece'] | '';
+  return {
+    id,
+    mapId: readNonEmptyString(src.mapId) || readNonEmptyString(raw.mapId) || fallbackMapId,
+    kind,
+    amount: Math.max(1, Math.round(toSafeFiniteNumber(src.amount ?? src.qty, 1))),
+    ...(gearTier ? { gearTier } : {}),
+    ...(gearPiece ? { gearPiece } : {}),
+    ...(parseOptionalFiniteNumber(src.upgradePlus) !== null
+      ? { upgradePlus: Math.max(0, Math.round(toSafeFiniteNumber(src.upgradePlus, 0))) }
+      : {}),
+    x: toSafeFiniteNumber(src.x, 0),
+    y: toSafeFiniteNumber(src.y, 0),
+    z: toSafeFiniteNumber(src.z, 0),
+    createdAt: toSafeFiniteNumber(src.createdAt ?? src.ts, Date.now()),
+    ...(readNonEmptyString(src.ownerHintId ?? src.ownerUid)
+      ? { ownerHintId: readNonEmptyString(src.ownerHintId ?? src.ownerUid) }
+      : {}),
+  };
+}
+
+function resolveAnimStateFromPlayer(player: NetworkPlayerState): string {
+  if (player.isDead) return 'dead';
+  if (player.isSliding) return 'slide';
+  if (player.isMining) return 'mining';
+  if (player.actionName) return player.actionName;
+  const speedSq = (player.vx ?? 0) * (player.vx ?? 0) + (player.vz ?? 0) * (player.vz ?? 0);
+  if (speedSq > 0.08) return 'run';
+  return 'idle';
+}
+
 const VALID_CHAT_CHANNELS: ReadonlySet<ChatChannel> = new Set([
   'all',
   'system',
@@ -445,15 +506,19 @@ export class MultiplayerClient {
   private connected = false;
   private knownPlayers = new Map<string, NetworkPlayerState>();
   private lastJoinPayload: NetworkPlayerState | null = null;
+  private lastRoomAnimState = 'idle';
+  private lastPlayerMoveSentAt = 0;
   private pingMs: number | null = null;
   private pendingPingSentAt: number | null = null;
   private visibilityHandler: (() => void) | null = null;
 
   public connect(initialPlayer: NetworkPlayerState): void {
     this.lastJoinPayload = initialPlayer;
+    this.lastRoomAnimState = resolveAnimStateFromPlayer(initialPlayer);
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       if (this.ws.readyState === WebSocket.OPEN) {
         this.send({ type: 'join_world', player: initialPlayer });
+        this.sendRoomJoin(initialPlayer, this.lastRoomAnimState);
       }
       return;
     }
@@ -496,6 +561,7 @@ export class MultiplayerClient {
         if (uid && roomId) {
           this.send({ type: 'auth', uid, roomId, characterName });
         }
+        this.sendRoomJoin(this.lastJoinPayload, this.lastRoomAnimState);
       }
       this.sendPingNow();
       this.emitConnectionState();
@@ -618,10 +684,179 @@ export class MultiplayerClient {
           mapId: readNonEmptyString(raw.mapId),
           monster,
         };
-      } else if (raw.type === 'combat:effect') {
+      } else if (raw.type === 'room:snapshot') {
+        const nextSelfId = readNonEmptyString(raw.selfId) || readNonEmptyString(raw.id) || this.selfId || '';
+        if (nextSelfId) {
+          this.selfId = nextSelfId;
+          this.emitConnectionState();
+        }
+        const rawMapId = readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId);
+        const roomMapId = rawMapId && rawMapId !== 'default' ? rawMapId : '';
+        const rawPlayers = Array.isArray(raw.players) ? raw.players : [];
+        const initPlayers = rawPlayers
+          .map((p) => {
+            const norm = normalizeRemotePlayer(p);
+            if (norm && !norm.mapId && roomMapId) norm.mapId = roomMapId;
+            return norm;
+          })
+          .filter((p): p is NetworkPlayerState => p !== null);
+        this.knownPlayers.clear();
+        for (const p of initPlayers) {
+          this.knownPlayers.set(p.id, p);
+        }
+        const players = Array.from(this.knownPlayers.values());
+        const onlinePlayers = Array.isArray(raw.onlinePlayers)
+          ? (raw.onlinePlayers as RemotePlayerSummary[]).filter(
+              (p) => isRecord(p) && readNonEmptyString(p.id) !== '' && p.id !== this.selfId,
+            )
+          : playersToSummaries(players, this.selfId);
+        const rawDrops = Array.isArray(raw.drops)
+          ? raw.drops
+          : Array.isArray(raw.loot)
+            ? raw.loot
+            : [];
+        const drops = rawDrops
+          .map((d) => normalizeRoomDrop(d, roomMapId))
+          .filter((d): d is NetworkWorldDrop => d !== null);
+        normalized = {
+          type: 'room:snapshot',
+          mapId: roomMapId,
+          ...(nextSelfId ? { selfId: nextSelfId } : {}),
+          serverTime: toSafeFiniteNumber(raw.serverTime ?? raw.ts, Date.now()),
+          onlineTotal: Math.max(
+            resolveOnlineCount(raw, players.length, 1),
+            onlinePlayers.length + 1,
+          ),
+          players,
+          onlinePlayers,
+          monsters: normalizeMonstersArray(raw.monsters),
+          drops,
+        };
+      } else if (raw.type === 'player:join' || raw.type === 'player:move') {
+        const roomMapId = readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId);
+        const playerSrc = isRecord(raw.player) ? raw.player : raw;
+        const incoming = normalizeRemotePlayer(playerSrc);
+        if (!incoming) return;
+        if (!incoming.mapId && roomMapId) incoming.mapId = roomMapId;
+        const prev = this.knownPlayers.get(incoming.id);
+        const merged: NetworkPlayerState = prev
+          ? {
+              ...prev,
+              ...incoming,
+              name: incoming.name && incoming.name !== 'Knight' ? incoming.name : prev.name,
+              level: Math.max(prev.level, incoming.level),
+              characterClass: readNonEmptyString(playerSrc.characterClass || playerSrc.classId)
+                ? incoming.characterClass
+                : prev.characterClass,
+              weaponMode: readNonEmptyString(playerSrc.weaponMode)
+                ? incoming.weaponMode
+                : prev.weaponMode,
+              equippedGear: isRecord(playerSrc.equippedGear)
+                ? incoming.equippedGear
+                : prev.equippedGear,
+              actionName: readNonEmptyString(playerSrc.animState || playerSrc.actionName) || prev.actionName,
+            }
+          : incoming;
+        if (raw.type === 'player:move' && readNonEmptyString(playerSrc.animState)) {
+          merged.actionName = readNonEmptyString(playerSrc.animState);
+          merged.isSliding = merged.actionName === 'slide';
+          merged.isDead = merged.actionName === 'dead' || merged.isDead;
+          merged.isMining = merged.actionName === 'mining' || merged.isMining;
+        }
+        this.knownPlayers.set(merged.id, merged);
+        normalized = {
+          type: raw.type,
+          mapId: merged.mapId || roomMapId,
+          player: merged,
+        };
+      } else if (raw.type === 'player:leave') {
+        const playerId =
+          readNonEmptyString(raw.playerId) ||
+          readNonEmptyString(raw.id) ||
+          readNonEmptyString(raw.uid);
+        const uid = readNonEmptyString(raw.uid) || undefined;
+        if (!playerId && !uid) return;
+        if (playerId) this.knownPlayers.delete(playerId);
+        if (uid) {
+          for (const [k, p] of this.knownPlayers.entries()) {
+            if (k === uid || p.accountUid === uid) {
+              this.knownPlayers.delete(k);
+            }
+          }
+        }
+        normalized = {
+          type: 'player:leave',
+          ...(readNonEmptyString(raw.mapId) ? { mapId: readNonEmptyString(raw.mapId) } : {}),
+          playerId: playerId || uid || '',
+          ...(uid ? { uid } : {}),
+        };
+      } else if (raw.type === 'combat:effect' || raw.type === 'combat:cast') {
         const eff = normalizeCombatEffect(raw);
         if (!eff) return;
-        normalized = eff;
+        normalized =
+          raw.type === 'combat:cast'
+            ? { ...eff, type: 'combat:cast' }
+            : eff;
+      } else if (raw.type === 'combat:hit') {
+        const targetId =
+          readNonEmptyString(raw.targetId) ||
+          readNonEmptyString(raw.monsterId) ||
+          readNonEmptyString(raw.targetUid);
+        if (!targetId) return;
+        const attackerId =
+          readNonEmptyString(raw.attackerId) ||
+          readNonEmptyString(raw.playerId) ||
+          readNonEmptyString(raw.attackerUid);
+        const attackerUid = readNonEmptyString(raw.attackerUid) || undefined;
+        const hpNum = parseOptionalFiniteNumber(raw.hp);
+        const maxHpNum = parseOptionalFiniteNumber(raw.maxHp);
+        const targetKind =
+          raw.targetKind === 'player' || raw.targetKind === 'monster'
+            ? raw.targetKind
+            : undefined;
+        normalized = {
+          type: 'combat:hit',
+          mapId: readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId),
+          targetId,
+          ...(targetKind ? { targetKind } : {}),
+          attackerId: attackerId || attackerUid || '',
+          ...(attackerUid ? { attackerUid } : {}),
+          ...(readNonEmptyString(raw.skillId) ? { skillId: readNonEmptyString(raw.skillId) } : {}),
+          damage: Math.max(0, Math.round(toSafeFiniteNumber(raw.damage, 0))),
+          isCrit: Boolean(raw.isCrit),
+          ...(hpNum !== null ? { hp: Math.max(0, Math.round(hpNum)) } : {}),
+          ...(maxHpNum !== null ? { maxHp: Math.max(1, Math.round(maxHpNum)) } : {}),
+          ...(typeof raw.killed === 'boolean' ? { killed: raw.killed } : {}),
+          ...(parseOptionalFiniteNumber(raw.xpReward) !== null
+            ? { xpReward: Math.max(0, Math.round(toSafeFiniteNumber(raw.xpReward, 0))) }
+            : {}),
+          ...(typeof raw.partyShared === 'boolean' ? { partyShared: raw.partyShared } : {}),
+        };
+      } else if (raw.type === 'loot:spawn') {
+        const roomMapId = readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId);
+        const drop = normalizeRoomDrop(raw, roomMapId);
+        if (!drop) return;
+        normalized = {
+          type: 'loot:spawn',
+          mapId: drop.mapId || roomMapId,
+          drop,
+        };
+      } else if (raw.type === 'loot:despawn') {
+        const dropId = readNonEmptyString(raw.dropId) || readNonEmptyString(raw.id);
+        if (!dropId) return;
+        const claimedById = readNonEmptyString(raw.claimedById) || undefined;
+        const claimedByUid = readNonEmptyString(raw.claimedByUid ?? raw.uid) || undefined;
+        normalized = {
+          type: 'loot:despawn',
+          mapId: readNonEmptyString(raw.mapId) || readNonEmptyString(raw.roomId),
+          dropId,
+          ...(claimedById ? { claimedById } : {}),
+          ...(claimedByUid ? { claimedByUid } : {}),
+          ...(typeof raw.partyShared === 'boolean' ? { partyShared: raw.partyShared } : {}),
+          ...(readNonEmptyString(raw.winnerName) ? { winnerName: readNonEmptyString(raw.winnerName) } : {}),
+          ...(readNonEmptyString(raw.pickerName) ? { pickerName: readNonEmptyString(raw.pickerName) } : {}),
+          ...(typeof raw.goldSplit === 'boolean' ? { goldSplit: raw.goldSplit } : {}),
+        };
       } else if (raw.type === 'player_left') {
         const playerId = readNonEmptyString(raw.playerId) || readNonEmptyString(raw.id);
         if (!playerId) return;
@@ -792,11 +1027,79 @@ export class MultiplayerClient {
     this.ws.send(JSON.stringify(msg));
   }
 
+  public getKnownPlayersForMap(mapId: string): NetworkPlayerState[] {
+    const list: NetworkPlayerState[] = [];
+    for (const p of this.knownPlayers.values()) {
+      if (!p.mapId || p.mapId === 'default' || p.mapId === mapId) {
+        list.push(p);
+      }
+    }
+    return list;
+  }
+
+  public sendRoomJoin(player: NetworkPlayerState, animState?: string): void {
+    this.lastJoinPayload = player;
+    const resolvedAnim = animState || resolveAnimStateFromPlayer(player);
+    this.lastRoomAnimState = resolvedAnim;
+    const uid = player.accountUid || player.id || this.selfId || 'local';
+    if (!player.mapId) return;
+    this.send({
+      type: 'room:join',
+      mapId: player.mapId,
+      uid,
+      name: player.name,
+      classId: player.characterClass || 'knight',
+      x: player.x,
+      y: player.y,
+      z: player.z,
+      yaw: player.yaw,
+      animState: resolvedAnim,
+      hp: player.hp,
+      maxHp: player.maxHp,
+    });
+  }
+
+  public sendPlayerMove(
+    player: NetworkPlayerState,
+    animState?: string,
+    minIntervalMs = 66,
+  ): boolean {
+    const now = performance.now();
+    const resolvedAnim = animState || resolveAnimStateFromPlayer(player);
+    const animChanged = resolvedAnim !== this.lastRoomAnimState;
+    if (!animChanged && now - this.lastPlayerMoveSentAt < minIntervalMs) {
+      return false;
+    }
+    this.lastPlayerMoveSentAt = now;
+    this.lastRoomAnimState = resolvedAnim;
+    this.lastJoinPayload = player;
+    const uid = player.accountUid || player.id || this.selfId || 'local';
+    this.send({
+      type: 'player:move',
+      mapId: player.mapId,
+      uid,
+      x: player.x,
+      y: player.y,
+      z: player.z,
+      yaw: player.yaw,
+      vx: player.vx,
+      vy: player.vy ?? 0,
+      vz: player.vz,
+      animState: resolvedAnim,
+      hp: player.hp,
+      maxHp: player.maxHp,
+    });
+    return true;
+  }
+
   public sendSwitchMap(mapId: string, x: number, y: number, z: number, yaw: number): void {
     if (this.lastJoinPayload) {
       this.lastJoinPayload = { ...this.lastJoinPayload, mapId, x, y, z, yaw };
     }
     this.send({ type: 'switch_map', mapId, x, y, z, yaw });
+    if (this.lastJoinPayload) {
+      this.sendRoomJoin(this.lastJoinPayload, this.lastRoomAnimState);
+    }
   }
 
   public sendChat(channel: ChatChannel, text: string, isGm?: boolean): void {

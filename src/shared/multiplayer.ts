@@ -369,7 +369,49 @@ export type ClientToServerMessage =
   | { type: 'social:request'; kind: SocialRequestKind; targetUid?: string; targetId?: string; guildId?: string }
   | { type: 'social:respond'; requestId: string; fromUid?: string; fromId?: string; kind?: SocialRequestKind; guildId?: string; accept: boolean }
   | { type: 'social:cancel'; requestId: string; kind?: SocialRequestKind }
-  | ({ type: 'combat:cast' } & CombatCastPayload)
+  | ({ type: 'combat:cast'; roomId?: string; mapId?: string; casterUid?: string; classId?: CharacterClass; targetId?: string | null; pos?: CombatCastTargetPos } & CombatCastPayload)
+  | {
+      type: 'room:join';
+      mapId: string;
+      uid: string;
+      name: string;
+      classId: CharacterClass;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      animState: string;
+      hp: number;
+      maxHp: number;
+    }
+  | {
+      type: 'player:move';
+      mapId: string;
+      uid: string;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      vx?: number;
+      vy?: number;
+      vz?: number;
+      animState: string;
+      hp: number;
+      maxHp: number;
+    }
+  | {
+      type: 'combat:hit';
+      mapId: string;
+      targetId: string;
+      targetKind?: 'monster' | 'player';
+      attackerUid: string;
+      skillId?: string;
+      damage: number;
+      isCrit: boolean;
+      knockX?: number;
+      knockZ?: number;
+    }
+  | { type: 'loot:pickup'; mapId: string; dropId: string; uid: string }
   | { type: 'upgrade_announce'; itemName?: string; isWeapon?: boolean; level: number }
   | { type: 'ping'; t: number };
 
@@ -509,6 +551,49 @@ export type ServerToClientMessage =
   | { type: 'social:respond'; requestId: string; kind: SocialRequestKind; accept: boolean; responderUid?: string; responderId: string; reason?: string }
   | { type: 'social:cancel'; requestId: string; kind?: SocialRequestKind; reason: 'cancelled' | 'declined' | 'expired' | 'timeout' | 'busy' | 'offline'; message?: string }
   | ({ type: 'combat:effect' } & CombatEffectPayload)
+  | {
+      type: 'room:snapshot';
+      mapId: string;
+      selfId?: string;
+      serverTime: number;
+      onlineTotal: number;
+      players: NetworkPlayerState[];
+      onlinePlayers: RemotePlayerSummary[];
+      monsters: NetworkMonsterState[];
+      drops: NetworkWorldDrop[];
+    }
+  | { type: 'player:join'; mapId: string; player: NetworkPlayerState }
+  | { type: 'player:move'; mapId: string; player: NetworkPlayerState }
+  | { type: 'player:leave'; mapId?: string; playerId: string; uid?: string }
+  | ({ type: 'combat:cast' } & CombatEffectPayload)
+  | {
+      type: 'combat:hit';
+      mapId: string;
+      targetId: string;
+      targetKind?: 'monster' | 'player';
+      attackerId: string;
+      attackerUid?: string;
+      skillId?: string;
+      damage: number;
+      isCrit: boolean;
+      hp?: number;
+      maxHp?: number;
+      killed?: boolean;
+      xpReward?: number;
+      partyShared?: boolean;
+    }
+  | { type: 'loot:spawn'; mapId: string; drop: NetworkWorldDrop }
+  | {
+      type: 'loot:despawn';
+      mapId: string;
+      dropId: string;
+      claimedById?: string;
+      claimedByUid?: string;
+      partyShared?: boolean;
+      winnerName?: string;
+      pickerName?: string;
+      goldSplit?: boolean;
+    }
   | { type: 'social_notice'; ok: boolean; text: string }
   | { type: 'force_save'; reason?: string }
   | { type: 'pong'; t: number; serverTime: number };

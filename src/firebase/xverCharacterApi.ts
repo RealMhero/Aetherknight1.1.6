@@ -95,6 +95,62 @@ export interface XverWipeResponse {
   serverTime: number;
 }
 
+export const XVER_DISCONNECTED_MESSAGE = 'ขาดการเชื่อมต่อเซิร์ฟเวอร์ (ยังไม่ได้บันทึก)';
+
+export interface XverSyncStatus {
+  online: boolean;
+  pendingSync: boolean;
+  lastSyncedAt: number;
+  lastError: string | null;
+}
+
+const xverSyncState: XverSyncStatus = {
+  online: true,
+  pendingSync: false,
+  lastSyncedAt: 0,
+  lastError: null,
+};
+
+export function getXverSyncStatus(): XverSyncStatus {
+  return { ...xverSyncState };
+}
+
+export function setXverSyncOnline(): void {
+  xverSyncState.online = true;
+  xverSyncState.pendingSync = false;
+  xverSyncState.lastSyncedAt = Date.now();
+  xverSyncState.lastError = null;
+}
+
+export function setXverSyncOffline(reason?: string): void {
+  xverSyncState.online = false;
+  xverSyncState.pendingSync = true;
+  xverSyncState.lastError = reason
+    ? `${XVER_DISCONNECTED_MESSAGE}: ${reason.slice(0, 120)}`
+    : XVER_DISCONNECTED_MESSAGE;
+}
+
+/**
+ * Returns true when browser is offline or last XVer VPS sync failed,
+ * temporarily locking save, redeem-code, and guild-creation actions.
+ */
+export function isXverActionLocked(): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  return xverSyncState.pendingSync || !xverSyncState.online;
+}
+
+export function createIdempotencyKey(prefix: string): string {
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'req';
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${safePrefix}_${crypto.randomUUID()}`;
+    }
+  } catch {
+    // Fallback below
+  }
+  return `${safePrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 // Keep latest ID token strictly in memory so synchronous keepalive saves (pagehide)
 // can attach Authorization: Bearer without persisting tokens to web storage.
 const cachedIdTokenByUid = new Map<string, { token: string; updatedAt: number }>();
@@ -163,13 +219,9 @@ async function requestXverApi<T>(
   } catch (err) {
     if (err instanceof XverCharacterApiError) throw err;
     const isAbort = err instanceof Error && err.name === 'AbortError';
-    throw new XverCharacterApiError(
-      isAbort
-        ? 'หมดเวลาเชื่อมต่อเซิร์ฟเวอร์ XVer กรุณาลองใหม่อีกครั้ง'
-        : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ XVer ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่',
-      0,
-      isAbort ? 'timeout' : 'network_error',
-    );
+    const detail = isAbort ? 'timeout' : 'network_error';
+    setXverSyncOffline(detail);
+    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, detail);
   }
 
   let body: (T & XverCharacterApiErrorPayload) | null = null;
@@ -185,12 +237,18 @@ async function requestXverApi<T>(
         ? body.error.trim()
         : `เซิร์ฟเวอร์ XVer ตอบกลับผิดพลาด (HTTP ${res.status})`;
     const code = body && typeof body.code === 'string' ? body.code : `http_${res.status}`;
+    if (res.status >= 500) {
+      setXverSyncOffline(msg);
+      throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, res.status, code);
+    }
+    setXverSyncOnline();
     throw new XverCharacterApiError(msg, res.status, code);
   }
 
   if (!body) {
     throw new XverCharacterApiError('ข้อมูลตอบกลับจากเซิร์ฟเวอร์ XVer ไม่ถูกต้อง', res.status, 'invalid_json');
   }
+  setXverSyncOnline();
   return body;
 }
 
@@ -387,13 +445,9 @@ export async function syncCharacterSlots(
     });
   } catch (err) {
     const isAbort = err instanceof Error && err.name === 'AbortError';
-    throw new XverCharacterApiError(
-      isAbort
-        ? 'หมดเวลาเชื่อมต่อเซิร์ฟเวอร์ XVer กรุณาลองใหม่อีกครั้ง'
-        : 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ XVer ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่',
-      0,
-      isAbort ? 'timeout' : 'network_error',
-    );
+    const detail = isAbort ? 'timeout' : 'network_error';
+    setXverSyncOffline(detail);
+    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, detail);
   } finally {
     globalThis.clearTimeout(timer);
   }
@@ -412,9 +466,15 @@ export async function syncCharacterSlots(
         ? errObj.error.trim()
         : `เซิร์ฟเวอร์ XVer ตอบกลับผิดพลาด (HTTP ${res.status})`;
     const code = errObj && typeof errObj.code === 'string' ? errObj.code : `http_${res.status}`;
+    if (res.status >= 500) {
+      setXverSyncOffline(msg);
+      throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, res.status, code);
+    }
+    setXverSyncOnline();
     throw new XverCharacterApiError(msg, res.status, code);
   }
 
+  setXverSyncOnline();
   const normalized = normalizeXverCharactersPayload(rawBody);
   setSlots?.(normalized.characters, normalized);
   return normalized;
@@ -462,29 +522,60 @@ export async function xverCreateCharacter(
   });
 }
 
-export function guardCharacterPatch(patch: {
-  level?: number;
-  classId?: string;
-  payload?: Record<string, unknown>;
-}): {
-  level?: number;
-  classId?: string;
+export function guardCharacterPatch(
+  patch: {
+    level?: number;
+    classId?: string;
+    payload?: Record<string, unknown>;
+  },
+  _user?: User | string | null,
+  _slotId?: CharacterSlotId | null,
+): {
+  level: number;
+  classId: string;
   payload: Record<string, unknown>;
 } {
   const payload = patch.payload && typeof patch.payload === 'object' && !Array.isArray(patch.payload)
     ? { ...patch.payload }
     : {};
 
-  if (!Array.isArray(payload.inventory)) payload.inventory = [];
-  if (!payload.equipment || typeof payload.equipment !== 'object' || Array.isArray(payload.equipment)) payload.equipment = {};
-  if (!payload.equippedItems || typeof payload.equippedItems !== 'object') payload.equippedItems = {};
-  if (!payload.consumables || typeof payload.consumables !== 'object') payload.consumables = {};
-  if (typeof payload.gold !== 'number' || !Number.isFinite(payload.gold)) payload.gold = 0;
-  if (typeof payload.saveRevision !== 'number' || !Number.isFinite(payload.saveRevision)) payload.saveRevision = 1;
+  // Strict Single Source of Truth: never read stale backup from localStorage.
+  if (!Array.isArray(payload.inventory)) {
+    payload.inventory = Array.isArray(payload.gearItems) ? payload.gearItems : [];
+  }
+  if (!payload.equipment || typeof payload.equipment !== 'object' || Array.isArray(payload.equipment)) {
+    payload.equipment =
+      payload.equippedGear && typeof payload.equippedGear === 'object' && !Array.isArray(payload.equippedGear)
+        ? payload.equippedGear
+        : {};
+  }
+  if (!payload.equippedItems || typeof payload.equippedItems !== 'object' || Array.isArray(payload.equippedItems)) {
+    payload.equippedItems =
+      payload.equippedGearIds && typeof payload.equippedGearIds === 'object' && !Array.isArray(payload.equippedGearIds)
+        ? payload.equippedGearIds
+        : {};
+  }
+  if (!payload.consumables || typeof payload.consumables !== 'object' || Array.isArray(payload.consumables)) {
+    payload.consumables = {};
+  }
+  if (typeof payload.gold !== 'number' || !Number.isFinite(payload.gold)) {
+    payload.gold = 0;
+  }
+  if (typeof payload.saveRevision !== 'number' || !Number.isFinite(payload.saveRevision) || payload.saveRevision < 1) {
+    payload.saveRevision = 1;
+  }
+
+  const resolvedLevel = Math.max(1, Math.round(Number(patch.level ?? payload.level ?? 1) || 1));
+  const resolvedClass = String(patch.classId ?? payload.classId ?? 'knight');
+
+  payload.level = resolvedLevel;
+  payload.classId = resolvedClass;
+  payload.gold = Math.max(0, Math.round(payload.gold as number));
+  payload.saveRevision = Math.max(1, Math.round(payload.saveRevision as number));
 
   const guarded = {
-    ...(patch.level !== undefined ? { level: patch.level } : {}),
-    ...(patch.classId !== undefined ? { classId: patch.classId } : {}),
+    level: resolvedLevel,
+    classId: resolvedClass,
     payload,
   };
 
@@ -492,7 +583,7 @@ export function guardCharacterPatch(patch: {
   const rootKeys = Object.keys(guarded);
   console.log(`[mp-patch] guardCharacterPatch keys -> root: [${rootKeys.join(', ')}] | payload: [${payloadKeys.join(', ')}]`);
 
-  if (payloadKeys.length === 0 && rootKeys.length === 0) {
+  if (payloadKeys.length === 0) {
     console.error('[mp-patch] BLOCKED empty patch payload {}');
     throw new XverCharacterApiError('Cannot send empty patch payload {}', 400, 'empty_patch');
   }
@@ -509,15 +600,30 @@ export async function patchCharacterProgress(
     payload?: Record<string, unknown>;
   },
 ): Promise<XverMutateCharacterResponse> {
-  const guarded = guardCharacterPatch(patch);
-  return requestXverApi<XverMutateCharacterResponse>(
-    user,
-    `/api/characters/${encodeURIComponent(slotId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(guarded),
-    },
-  );
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    setXverSyncOffline('browser_offline');
+    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, 'offline');
+  }
+  const guarded = guardCharacterPatch(patch, user, slotId);
+  try {
+    const res = await requestXverApi<XverMutateCharacterResponse>(
+      user,
+      `/api/characters/${encodeURIComponent(slotId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(guarded),
+      },
+    );
+    console.log(`[mp-patch] ${slotId} 200 OK -> revision: ${res.revision}`);
+    return res;
+  } catch (err) {
+    if (err instanceof XverCharacterApiError) {
+      console.warn(`[mp-patch] ${slotId} PATCH status: ${err.status} code: ${err.code} msg: ${err.message}`);
+    } else {
+      console.warn(`[mp-patch] ${slotId} error:`, err);
+    }
+    throw err;
+  }
 }
 
 export async function xverUpdateCharacter(
@@ -531,6 +637,10 @@ export async function xverUpdateCharacter(
     setActive?: boolean;
   },
 ): Promise<XverMutateCharacterResponse> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    setXverSyncOffline('browser_offline');
+    throw new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, 'offline');
+  }
   return requestXverApi<XverMutateCharacterResponse>(
     user,
     `/api/characters/${encodeURIComponent(slotId)}`,
@@ -554,13 +664,19 @@ export function patchCharacterProgressKeepalive(
     onError?: (err: unknown) => void;
   },
 ): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    setXverSyncOffline('browser_offline');
+    callbacks?.onError?.(new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, 'offline'));
+    return false;
+  }
   const token = getCachedTokenForKeepalive(user.uid);
   if (!token) {
+    console.warn(`[mp-patch] ${slotId} keepalive skipped: missing cached token for ${user.uid}`);
     return false;
   }
   let guarded: ReturnType<typeof guardCharacterPatch>;
   try {
-    guarded = guardCharacterPatch(patch);
+    guarded = guardCharacterPatch(patch, user, slotId);
   } catch (err) {
     console.warn(`[mp-patch] ${slotId} keepalive guard blocked:`, err);
     callbacks?.onError?.(err);
@@ -580,18 +696,36 @@ export function patchCharacterProgressKeepalive(
     })
       .then(async (res) => {
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
+          const errText = await res.text().catch(() => '');
+          if (res.status >= 500) {
+            setXverSyncOffline(`PATCH HTTP ${res.status}`);
+          } else {
+            setXverSyncOnline();
+          }
+          console.warn(`[mp-patch] ${slotId} keepalive PATCH HTTP ${res.status}: ${errText}`);
+          callbacks?.onError?.(
+            new XverCharacterApiError(
+              res.status >= 500 ? XVER_DISCONNECTED_MESSAGE : `HTTP ${res.status}: ${errText}`,
+              res.status,
+              `http_${res.status}`,
+            ),
+          );
+          return;
         }
         const json = (await res.json()) as XverMutateCharacterResponse;
+        setXverSyncOnline();
         console.log(`[mp-patch] ${slotId} saved (keepalive)`);
         callbacks?.onSuccess?.(json);
       })
       .catch((err) => {
+        setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_error');
         console.warn(`[mp-patch] ${slotId} error (keepalive):`, err);
         callbacks?.onError?.(err);
       });
     return true;
   } catch (err) {
+    setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_dispatch_error');
+    console.warn(`[mp-patch] ${slotId} keepalive dispatch error:`, err);
     callbacks?.onError?.(err);
     return false;
   }
@@ -609,6 +743,11 @@ export function xverUpdateCharacterKeepalive(
     onError?: (err: unknown) => void;
   },
 ): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    setXverSyncOffline('browser_offline');
+    callbacks?.onError?.(new XverCharacterApiError(XVER_DISCONNECTED_MESSAGE, 0, 'offline'));
+    return false;
+  }
   const token = getCachedTokenForKeepalive(user.uid);
   if (!token) {
     return false;
@@ -626,17 +765,32 @@ export function xverUpdateCharacterKeepalive(
     })
       .then(async (res) => {
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
+          if (res.status >= 500) {
+            setXverSyncOffline(`PUT HTTP ${res.status}`);
+          } else {
+            setXverSyncOnline();
+          }
+          callbacks?.onError?.(
+            new XverCharacterApiError(
+              res.status >= 500 ? XVER_DISCONNECTED_MESSAGE : `HTTP ${res.status}`,
+              res.status,
+              `http_${res.status}`,
+            ),
+          );
+          return;
         }
         const json = (await res.json()) as XverMutateCharacterResponse;
+        setXverSyncOnline();
         console.log(`[mp-patch] ${slotId} saved (PUT keepalive)`);
         callbacks?.onSuccess?.(json);
       })
       .catch((err) => {
+        setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_put_error');
         callbacks?.onError?.(err);
       });
     return true;
   } catch (err) {
+    setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_put_dispatch_error');
     callbacks?.onError?.(err);
     return false;
   }

@@ -11,7 +11,6 @@
  */
 
 import { buildGameServerUrl, GAME_SERVER_URL } from '../config/gameServerConfig';
-import { SAVE_API_KEY, SAVE_API_URL } from '../config/saveApiConfig';
 import { isAdminEmail, type CharacterClass } from '../game/mapData';
 import { containsForbiddenGmName, isSuperGmEmail } from '../shared/moderation';
 import {
@@ -1127,7 +1126,7 @@ export function formatThaiTimestamp(ms: number | null): string {
 }
 
 function getBaseEndpoint(): string {
-  return SAVE_API_URL.trim().replace(/\/+$/, '');
+  return GAME_SERVER_URL.trim().replace(/\/+$/, '');
 }
 
 async function fetchJsonNoStore(url: string): Promise<{ ok: boolean; parsed?: ParsedSummaryPayload }> {
@@ -1144,7 +1143,6 @@ async function fetchJsonNoStore(url: string): Promise<{ ok: boolean; parsed?: Pa
       cache: 'no-store',
       headers: {
         Accept: 'application/json',
-        ...(SAVE_API_KEY ? { 'x-api-key': SAVE_API_KEY } : {}),
       },
       ...(controller ? { signal: controller.signal } : {}),
     });

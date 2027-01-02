@@ -29,6 +29,7 @@ import {
   ALL_PRELOAD_IMAGE_PATHS,
   preloadImageWithFallback,
 } from '../config/assetManifest';
+import { buildGameServerUrl } from '../config/gameServerConfig';
 import {
   ACTIVE_MAP_ID,
   ALL_DEFAULT_MAPS,
@@ -109,7 +110,12 @@ import {
 } from './client';
 import {
   buildXverSerializableSaveData,
+  createIdempotencyKey,
+  isXverActionLocked,
+  setXverSyncOffline,
+  setXverSyncOnline,
   syncCharacterSlots,
+  XVER_DISCONNECTED_MESSAGE,
   xverCheckCharacterName,
   xverCreateCharacter,
   xverDeleteCharacter,
@@ -1238,19 +1244,13 @@ export function buildInitialGuestSave(
 export function getLocalPlayerSaveById(
   uid: string,
   preferredDisplayName?: string,
-  allowGm = false,
+  _allowGm = false,
 ): PlayerSaveData {
   const fallbackName = (preferredDisplayName?.trim() || 'Knight').slice(0, 48);
-  if (!allowGm && !isCurrentClientGm()) {
-    return buildInitialGuestSave(uid, fallbackName);
-  }
   try {
-    const raw = window.localStorage.getItem(`${LOCAL_SAVE_PREFIX}${uid}`);
-    if (raw) {
-      return parsePlayerSaveDoc(uid, JSON.parse(raw) as Record<string, unknown>, fallbackName, allowGm);
-    }
+    window.localStorage.removeItem(`${LOCAL_SAVE_PREFIX}${uid}`);
   } catch {
-    // Ignore malformed local save
+    // Ignore storage errors
   }
   return buildInitialGuestSave(uid, fallbackName);
 }
@@ -1275,18 +1275,11 @@ export function buildInitialPlayerSave(user: User, preferredDisplayName?: string
 }
 
 export function writeLocalPlayerSave(save: PlayerSaveData): void {
-  if (!isCurrentClientGm()) {
-    try {
-      window.localStorage.removeItem(`${LOCAL_SAVE_PREFIX}${save.userId}`);
-    } catch {
-      // Ignore storage errors
-    }
-    return;
-  }
+  // Single Source of Truth: never write character data to localStorage.
   try {
-    window.localStorage.setItem(`${LOCAL_SAVE_PREFIX}${save.userId}`, JSON.stringify(save));
+    window.localStorage.removeItem(`${LOCAL_SAVE_PREFIX}${save.userId}`);
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage errors
   }
 }
 
@@ -1393,26 +1386,10 @@ export async function ensureInitialPlayerSave(user: User, preferredDisplayName?:
           claimedLevelRewards: parsed.claimedLevelRewards ?? [],
           preferences: sanitizePlayerPreferences(parsed.preferences, uid),
         };
-        try {
-          if (useRtdb) {
-            await rtdbSet(rtdbRef(rtdb!, savePath), {
-              ...upgraded,
-              updatedAt: rtdbServerTimestamp(),
-            });
-          } else {
-            await setDoc(doc(db, 'playerSaves', uid), {
-              ...upgraded,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch {
-          // Ignore cloud sync failure
-        }
-        writeLocalPlayerSave(upgraded);
+        // Single Source of Truth: do NOT write character data to Firestore or localStorage.
         clearPendingRegistrationName(user.email);
         return upgraded;
       }
-      writeLocalPlayerSave(parsed);
       clearPendingRegistrationName(user.email);
       return parsed;
     }
@@ -1477,22 +1454,7 @@ export async function ensureInitialPlayerSave(user: User, preferredDisplayName?:
       lastYaw: normalizeYaw(starterMap.playerSpawn.yaw),
       playerHp: 120,
     };
-    try {
-      if (useRtdb) {
-        await rtdbSet(rtdbRef(rtdb!, savePath), {
-          ...initial,
-          updatedAt: rtdbServerTimestamp(),
-        });
-      } else {
-        await setDoc(doc(db, 'playerSaves', uid), {
-          ...initial,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch {
-      // Ignore cloud sync failure
-    }
-    writeLocalPlayerSave(initial);
+    // Single Source of Truth: do NOT write character data to Firestore or localStorage.
     clearPendingRegistrationName(user.email);
     return initial;
   })();
@@ -1875,37 +1837,16 @@ export function extractSaveEpochMs(val: unknown): number {
 export function writeLocalCharacterSlot(
   uid: string,
   slotId: CharacterSlotId,
-  save: PlayerSaveData,
-  updatedAtMs: number = Date.now(),
+  _save: PlayerSaveData,
+  _updatedAtMs: number = Date.now(),
+  _options?: { fromServer?: boolean; force?: boolean },
 ): void {
-  if (!isCurrentClientGm()) {
-    try {
-      window.localStorage.removeItem(getPrimarySaveStorageKey(uid, slotId));
-      window.localStorage.removeItem(getSlotLocalStorageKey(uid, slotId));
-    } catch {
-      // Ignore storage errors
-    }
-    return;
-  }
-  const safeUpdatedAt =
-    Number.isFinite(updatedAtMs) && updatedAtMs > 0
-      ? Math.round(updatedAtMs)
-      : extractSaveEpochMs(save.updatedAt) || Date.now();
-  const payload = JSON.stringify({
-    ...save,
-    userId: uid,
-    slotId,
-    updatedAt: safeUpdatedAt,
-  });
+  // Single Source of Truth: character data is never saved to localStorage.
   try {
-    window.localStorage.setItem(getPrimarySaveStorageKey(uid, slotId), payload);
+    window.localStorage.removeItem(getPrimarySaveStorageKey(uid, slotId));
+    window.localStorage.removeItem(getSlotLocalStorageKey(uid, slotId));
   } catch {
-    // Ignore storage quota errors
-  }
-  try {
-    window.localStorage.setItem(getSlotLocalStorageKey(uid, slotId), payload);
-  } catch {
-    // Ignore storage quota errors
+    // Ignore storage errors
   }
 }
 
@@ -1915,192 +1856,82 @@ export interface LocalCharacterSlotWithMeta {
 }
 
 export function readLocalCharacterSlotWithMeta(
-  uid: string,
-  slotId: CharacterSlotId,
-  allowGm = false,
+  _uid: string,
+  _slotId: CharacterSlotId,
+  _allowGm = false,
 ): LocalCharacterSlotWithMeta | null {
-  if (!allowGm && !isCurrentClientGm()) {
-    return null;
-  }
-  let best: LocalCharacterSlotWithMeta | null = null;
-  const keys = [getPrimarySaveStorageKey(uid, slotId), getSlotLocalStorageKey(uid, slotId)];
-  for (const storageKey of keys) {
-    try {
-      const rawStr = window.localStorage.getItem(storageKey);
-      if (!rawStr) continue;
-      const rawObj = JSON.parse(rawStr) as Record<string, unknown>;
-      const updatedAt = extractSaveEpochMs(rawObj.updatedAt);
-      const parsed = parsePlayerSaveDoc(uid, rawObj, 'Knight', allowGm);
-      const normalized: PlayerSaveData = {
-        ...parsed,
-        userId: uid,
-        slotId,
-        ...(updatedAt > 0 ? { updatedAt } : {}),
-      };
-      if (!best || updatedAt > best.updatedAt) {
-        best = { save: normalized, updatedAt };
-      }
-    } catch {
-      // Ignore malformed entry
-    }
-  }
-  return best;
+  return null;
 }
 
-export function getLocalSaveTimestamp(uid: string, slotId: CharacterSlotId): number {
-  if (!isCurrentClientGm()) return 0;
-  const keys = [getPrimarySaveStorageKey(uid, slotId), getSlotLocalStorageKey(uid, slotId)];
-  let maxTs = 0;
-  for (const key of keys) {
-    try {
-      const raw = window.localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw) as { updatedAt?: unknown };
-      const ts = extractSaveEpochMs(parsed?.updatedAt);
-      if (ts > maxTs) maxTs = ts;
-    } catch {
-      // Ignore malformed entry
-    }
-  }
-  return maxTs;
+export function getLocalSaveTimestamp(_uid: string, _slotId: CharacterSlotId): number {
+  return 0;
 }
 
 export function readPendingSyncQueue(): PendingSyncEntry[] {
-  if (typeof window === 'undefined' || !isCurrentClientGm()) return [];
-  try {
-    const raw = window.localStorage.getItem(PENDING_SYNC_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is PendingSyncEntry =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof (item as PendingSyncEntry).uid === 'string' &&
-        typeof (item as PendingSyncEntry).slotId === 'string' &&
-        typeof (item as PendingSyncEntry).save === 'object' &&
-        (item as PendingSyncEntry).save !== null,
-    );
-  } catch {
-    return [];
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(PENDING_SYNC_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
   }
+  return [];
 }
 
-function writePendingSyncQueue(entries: PendingSyncEntry[]): void {
+function writePendingSyncQueue(_entries: PendingSyncEntry[]): void {
   if (typeof window === 'undefined') return;
   try {
-    if (!isCurrentClientGm() || entries.length === 0) {
-      window.localStorage.removeItem(PENDING_SYNC_STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(PENDING_SYNC_STORAGE_KEY, JSON.stringify(entries));
-    }
+    window.localStorage.removeItem(PENDING_SYNC_STORAGE_KEY);
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage errors
   }
 }
 
 export function enqueuePendingSync(
-  uid: string,
-  slotId: CharacterSlotId,
-  save: PlayerSaveData,
-  updatedAt: number,
-  reason: CloudFallbackReason,
-  lastError?: string,
-  preserveServerCash = false,
+  _uid: string,
+  _slotId: CharacterSlotId,
+  _save: PlayerSaveData,
+  _updatedAt: number,
+  _reason: CloudFallbackReason,
+  _lastError?: string,
+  _preserveServerCash = false,
 ): void {
-  if (!isCurrentClientGm()) return;
-  const key = `${uid}:${slotId}`;
-  const current = readPendingSyncQueue();
-  const prev = current.find((e) => e.key === key);
-  const entry: PendingSyncEntry = {
-    key,
-    uid,
-    slotId,
-    save: { ...save, userId: uid, slotId, updatedAt },
-    updatedAt,
-    queuedAt: prev?.queuedAt ?? Date.now(),
-    attempts: (prev?.attempts ?? 0) + (lastError ? 1 : 0),
-    reason,
-    ...(lastError ? { lastError: lastError.slice(0, 200) } : {}),
-    preserveServerCash: Boolean(prev?.preserveServerCash || preserveServerCash),
-  };
-  const next = current.filter((e) => e.key !== key);
-  next.push(entry);
-  writePendingSyncQueue(next);
+  // Disabled: never queue local character snapshots to overwrite XVer SQLite.
+  writePendingSyncQueue([]);
 }
 
-export function removePendingSyncEntry(uid: string, slotId: CharacterSlotId): void {
-  const key = `${uid}:${slotId}`;
-  const current = readPendingSyncQueue();
-  const next = current.filter((e) => e.key !== key);
-  if (next.length !== current.length) {
-    writePendingSyncQueue(next);
-  }
+export function removePendingSyncEntry(_uid: string, _slotId: CharacterSlotId): void {
+  writePendingSyncQueue([]);
 }
 
-export function getPendingSyncStatusForUser(uid: string): {
+export function getPendingSyncStatusForUser(_uid: string): {
   count: number;
   reason: CloudFallbackReason | null;
 } {
-  const entries = readPendingSyncQueue().filter((e) => e.uid === uid);
-  if (entries.length === 0) return { count: 0, reason: null };
-  const hasQuota = entries.some((e) => e.reason === 'quota');
-  const hasOffline = entries.some((e) => e.reason === 'offline');
-  return {
-    count: entries.length,
-    reason: hasQuota ? 'quota' : hasOffline ? 'offline' : 'error',
-  };
+  return { count: 0, reason: null };
 }
 
 const ACCOUNT_CASH_PREFIX = 'aetherknight_account_cash_v1_';
 
 export function readLocalAccountCash(uid: string): number | null {
-  if (!isCurrentClientGm()) return null;
   try {
-    const raw = window.localStorage.getItem(`${ACCOUNT_CASH_PREFIX}${uid}`);
-    if (raw === null) return null;
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return null;
-    return Math.min(100_000_000, Math.max(0, Math.round(parsed)));
+    window.localStorage.removeItem(`${ACCOUNT_CASH_PREFIX}${uid}`);
   } catch {
-    return null;
+    // Ignore storage errors
+  }
+  return null;
+}
+
+export function writeLocalAccountCash(uid: string, _cash: number): void {
+  try {
+    window.localStorage.removeItem(`${ACCOUNT_CASH_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage errors
   }
 }
 
-export function writeLocalAccountCash(uid: string, cash: number): void {
-  if (!isCurrentClientGm()) {
-    try {
-      window.localStorage.removeItem(`${ACCOUNT_CASH_PREFIX}${uid}`);
-    } catch {
-      // Ignore storage errors
-    }
-    return;
-  }
-  try {
-    const clamped = Math.min(100_000_000, Math.max(0, Math.round(Number.isFinite(cash) ? cash : 0)));
-    window.localStorage.setItem(`${ACCOUNT_CASH_PREFIX}${uid}`, String(clamped));
-  } catch {
-    // Ignore quota errors
-  }
-}
-
-export function readLocalCharacterSlots(uid: string, allowGm = false): CharacterSlotsMap {
-  if (!allowGm && !isCurrentClientGm()) {
-    return {};
-  }
-  const out: CharacterSlotsMap = {};
-  const localAccountCash = readLocalAccountCash(uid);
-  for (const slotId of CHARACTER_SLOT_IDS) {
-    const meta = readLocalCharacterSlotWithMeta(uid, slotId, allowGm);
-    if (!meta) continue;
-    out[slotId] = {
-      ...meta.save,
-      slotId,
-      ...(localAccountCash !== null ? { cash: localAccountCash } : {}),
-      ...(meta.updatedAt > 0 ? { updatedAt: meta.updatedAt } : {}),
-    };
-  }
-  return out;
+export function readLocalCharacterSlots(_uid: string, _allowGm = false): CharacterSlotsMap {
+  return {};
 }
 
 const RECOVERY_SAVE_PREFIX = 'aetherknight_recovery_v1_';
@@ -2109,20 +1940,8 @@ function getRecoverySlotKey(uid: string, slotId: CharacterSlotId): string {
   return `${RECOVERY_SAVE_PREFIX}${uid}_slot_${slotId}`;
 }
 
-function backupLocalCharacterSlotBeforeClear(uid: string, slotId: CharacterSlotId): void {
-  try {
-    const raw =
-      window.localStorage.getItem(getPrimarySaveStorageKey(uid, slotId)) ??
-      window.localStorage.getItem(getSlotLocalStorageKey(uid, slotId));
-    if (raw) {
-      window.localStorage.setItem(
-        getRecoverySlotKey(uid, slotId),
-        JSON.stringify({ savedAt: Date.now(), raw }),
-      );
-    }
-  } catch {
-    // Ignore storage quota errors
-  }
+function backupLocalCharacterSlotBeforeClear(_uid: string, _slotId: CharacterSlotId): void {
+  // Disabled: never persist character backup snapshots to localStorage.
 }
 
 function removeLocalCharacterSlot(uid: string, slotId: CharacterSlotId, clearRecovery = false): void {
@@ -2476,20 +2295,19 @@ export async function saveAccountCash(user: User, cash: number): Promise<void> {
   const uid = activeUser.uid;
   if (!MAP_ID_PATTERN.test(uid)) return;
   const clampedCash = clampInt(cash, 0, 0, 100_000_000);
-  writeLocalAccountCash(uid, clampedCash);
 
   const runWrite = async (): Promise<void> => {
     try {
       const res = await xverSaveAccountCash(activeUser, clampedCash);
       const serverCash = clampInt(res.cash, clampedCash, 0, 100_000_000);
       lastSyncedAccountCash.set(uid, serverCash);
-      writeLocalAccountCash(uid, serverCash);
     } catch (err) {
       if (isTransientXverError(err)) {
-        console.warn('[saveAccountCash] XVer server unreachable — keeping local cash cache:', clampedCash);
-        return;
+        setXverSyncOffline(err instanceof Error ? err.message : 'saveAccountCash_offline');
+        console.warn('[saveAccountCash]', XVER_DISCONNECTED_MESSAGE);
+        throw new Error(XVER_DISCONNECTED_MESSAGE);
       }
-      throw new Error(formatXverCharacterError(err, 'ไม่สามารถบันทึกยอดแคชบนเซิร์ฟเวอร์ XVer ได้'));
+      throw new Error(formatXverCharacterError(err, XVER_DISCONNECTED_MESSAGE));
     }
   };
 
@@ -2870,7 +2688,7 @@ export function buildCharacterSlotsFromXverResponse(
       };
       // Single Source of Truth: always trust SQLite response from GET /api/characters
       slots[slotId] = strictSlotSave;
-      writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt);
+      writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt, { fromServer: true });
       removePendingSyncEntry(uid, slotId);
     } else {
       lastSyncedServerData.delete(`${uid}:${slotId}`);
@@ -2919,15 +2737,16 @@ export async function loadCharacterSlotsWithMeta(
     if (err instanceof XverCharacterApiError && err.status === 401) {
       throw new Error(err.message);
     }
-    const errMsg = formatXverCharacterError(err, 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ XVer ได้ชั่วคราว');
-    console.warn('[XVer] loadCharacterSlotsWithMeta failed (preserving non-empty cache only):', errMsg);
-    const localSlots = readLocalCharacterSlots(uid, allowGm);
+    if (isTransientXverError(err)) {
+      setXverSyncOffline(err instanceof Error ? err.message : 'loadCharacterSlots_offline');
+    }
+    console.warn('[XVer] loadCharacterSlotsWithMeta failed:', XVER_DISCONNECTED_MESSAGE);
     return {
-      slots: localSlots,
-      activeSlotId: CHARACTER_SLOT_IDS.find((id) => Boolean(localSlots[id])) ?? null,
+      slots: {},
+      activeSlotId: null,
       fromServer: false,
       quotaExceeded: false,
-      errorMessage: errMsg,
+      errorMessage: XVER_DISCONNECTED_MESSAGE,
     };
   }
 }
@@ -2958,16 +2777,7 @@ export async function loadSingleCharacterSlot(
 
     if (!res.character || typeof res.character !== 'object') {
       lastSyncedServerData.delete(`${uid}:${slotId}`);
-      const localMeta = preserveGmAccount
-        ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
-        : null;
-      const hasPending = preserveGmAccount
-        ? readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId)
-        : false;
-      if (localMeta && hasPending) {
-        return { ...localMeta.save, cash: accountCash };
-      }
-      removeLocalCharacterSlot(uid, slotId, !preserveGmAccount);
+      removeLocalCharacterSlot(uid, slotId, true);
       return null;
     }
 
@@ -2982,38 +2792,16 @@ export async function loadSingleCharacterSlot(
       cash: accountCash,
       ...(serverUpdatedAt > 0 ? { updatedAt: serverUpdatedAt } : {}),
     };
-    const localMeta = preserveGmAccount
-      ? readLocalCharacterSlotWithMeta(uid, slotId, allowGm)
-      : null;
-    if (
-      localMeta &&
-      localMeta.save.characterClass === strictSlotSave.characterClass &&
-      localMeta.updatedAt > serverUpdatedAt + 1000
-    ) {
-      const merged: PlayerSaveData = {
-        ...localMeta.save,
-        userId: uid,
-        slotId,
-        cash: accountCash,
-        characterNameLocked: strictSlotSave.characterNameLocked || localMeta.save.characterNameLocked,
-        displayName: strictSlotSave.characterNameLocked ? strictSlotSave.displayName : localMeta.save.displayName,
-        saveRevision: Math.max(strictSlotSave.saveRevision ?? 0, localMeta.save.saveRevision ?? 0),
-        updatedAt: localMeta.updatedAt,
-      };
-      writeLocalCharacterSlot(uid, slotId, merged, localMeta.updatedAt);
-      enqueuePendingSync(uid, slotId, merged, localMeta.updatedAt, 'offline', undefined, true);
-      return merged;
-    }
-    writeLocalCharacterSlot(uid, slotId, strictSlotSave, serverUpdatedAt);
-    removePendingSyncEntry(uid, slotId);
     return strictSlotSave;
   } catch (err) {
     if (err instanceof XverCharacterApiError && err.status === 401) {
       throw new Error(err.message);
     }
-    console.warn(`[XVer] loadSingleCharacterSlot(${slotId}) fallback to localStorage:`, err);
-    const localSlots = readLocalCharacterSlots(uid, allowGm);
-    return localSlots[slotId] ?? null;
+    if (isTransientXverError(err)) {
+      setXverSyncOffline(err instanceof Error ? err.message : `loadSingleCharacterSlot_${slotId}`);
+    }
+    console.warn(`[XVer] loadSingleCharacterSlot(${slotId}) failed:`, XVER_DISCONNECTED_MESSAGE);
+    throw new Error(XVER_DISCONNECTED_MESSAGE);
   }
 }
 
@@ -3306,9 +3094,6 @@ export async function saveCharacterSlotSmart(
     updatedAt: nowMs,
   };
 
-  // Layer 1 (Local-First): Always persist to localStorage immediately
-  writeLocalCharacterSlot(uid, slotId, normalizedSave, nowMs);
-
   const runSave = async (): Promise<SaveSlotSmartResult> => {
     const mutable = buildMutableCharacterFields(activeUser, normalizedSave);
     if (options?.preserveServerCash) {
@@ -3322,25 +3107,16 @@ export async function saveCharacterSlotSmart(
         (isTransientXverError(err) || (typeof navigator !== 'undefined' && !navigator.onLine)
           ? 'offline'
           : 'error');
-      const friendlyMsg = formatXverCharacterError(err, 'ซิงค์เซฟขึ้นเซิร์ฟเวอร์ XVer ไม่สำเร็จ');
-      if (!options?.skipPendingQueueOnFail) {
-        enqueuePendingSync(
-          uid,
-          slotId,
-          normalizedSave,
-          nowMs,
-          reason,
-          err instanceof Error ? err.message : String(err ?? ''),
-          Boolean(options?.preserveServerCash),
-        );
+      if (reason === 'offline') {
+        setXverSyncOffline(err instanceof Error ? err.message : String(err ?? 'save_failed'));
       }
-      console.warn(`[saveCharacterSlotSmart] Queued (${reason}) for XVer retry -> ${slotKey}`);
+      console.warn(`[saveCharacterSlotSmart] ${XVER_DISCONNECTED_MESSAGE} -> ${slotKey} (${reason})`);
       return {
         revision: resolvedRevision,
         syncedToCloud: false,
         skippedUnchanged: false,
         fallbackReason: reason,
-        errorMessage: friendlyMsg,
+        errorMessage: XVER_DISCONNECTED_MESSAGE,
       };
     };
 
@@ -3364,8 +3140,7 @@ export async function saveCharacterSlotSmart(
           break;
         }
       }
-      const isQueued = readPendingSyncQueue().some((e) => e.uid === uid && e.slotId === slotId);
-      if (changedCount === 0 && !isQueued) {
+      if (changedCount === 0) {
         const prevRev =
           typeof prevServer.saveRevision === 'number' && Number.isFinite(prevServer.saveRevision)
             ? clampInt(prevServer.saveRevision, 0, 0, 1_000_000_000)
@@ -3413,7 +3188,7 @@ export async function saveCharacterSlotSmart(
         saveRevision: resolvedRevision,
         updatedAt: nowMs,
       };
-      writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs);
+      writeLocalCharacterSlot(uid, slotId, syncedSave, nowMs, { fromServer: true });
 
       return {
         revision: resolvedRevision,
@@ -3496,18 +3271,8 @@ export function flushCharacterSlotKeepalive(
     updatedAt: nowMs,
   };
 
-  writeLocalCharacterSlot(uid, slotId, normalizedSave, nowMs);
-
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
-    enqueuePendingSync(
-      uid,
-      slotId,
-      normalizedSave,
-      nowMs,
-      'offline',
-      'Browser is offline during keepalive save',
-      Boolean(options?.preserveServerCash),
-    );
+    setXverSyncOffline('browser_offline');
     return false;
   }
 
@@ -3521,16 +3286,6 @@ export function flushCharacterSlotKeepalive(
     characterClass,
     updatedAt: nowMs,
   });
-
-  enqueuePendingSync(
-    uid,
-    slotId,
-    normalizedSave,
-    nowMs,
-    'offline',
-    'Keepalive save dispatched',
-    Boolean(options?.preserveServerCash),
-  );
 
   const slotKey = `${uid}:${slotId}`;
   const dispatched = xverUpdateCharacterKeepalive(
@@ -3553,18 +3308,11 @@ export function flushCharacterSlotKeepalive(
           updatedAt: nowMs,
         });
         lastSyncedAccountCash.set(uid, serverCash);
-        removePendingSyncEntry(uid, slotId);
       },
       onError: (err) => {
-        enqueuePendingSync(
-          uid,
-          slotId,
-          normalizedSave,
-          nowMs,
-          'offline',
-          err instanceof Error ? err.message : String(err ?? ''),
-          Boolean(options?.preserveServerCash),
-        );
+        if (isTransientXverError(err)) {
+          setXverSyncOffline(err instanceof Error ? err.message : 'keepalive_failed');
+        }
       },
     },
   );
@@ -3573,81 +3321,22 @@ export function flushCharacterSlotKeepalive(
     void saveCharacterSlotSmart(activeUser, slotId, normalizedSave, {
       updatedAtMs: nowMs,
       preserveServerCash: options?.preserveServerCash,
-    })
-      .then((res) => {
-        if (res.syncedToCloud) {
-          removePendingSyncEntry(uid, slotId);
-        }
-      })
-      .catch(() => undefined);
+    }).catch(() => undefined);
     return true;
   }
 
   return true;
 }
 
-let pendingQueueFlushInFlight: Promise<{
-  syncedCount: number;
-  remainingCount: number;
-  hitQuota: boolean;
-  lastErrorReason: CloudFallbackReason | null;
-}> | null = null;
-
-export async function flushPendingSyncQueue(user: User): Promise<{
+export async function flushPendingSyncQueue(_user: User): Promise<{
   syncedCount: number;
   remainingCount: number;
   hitQuota: boolean;
   lastErrorReason: CloudFallbackReason | null;
 }> {
-  if (pendingQueueFlushInFlight) return pendingQueueFlushInFlight;
-  const activeUser = auth.currentUser && auth.currentUser.uid === user.uid ? auth.currentUser : user;
-  const uid = activeUser.uid;
-  const task = (async () => {
-    const allEntries = readPendingSyncQueue();
-    const userEntries = allEntries.filter((e) => e.uid === uid);
-    if (userEntries.length === 0) {
-      return { syncedCount: 0, remainingCount: 0, hitQuota: false, lastErrorReason: null };
-    }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return {
-        syncedCount: 0,
-        remainingCount: userEntries.length,
-        hitQuota: false,
-        lastErrorReason: 'offline' as const,
-      };
-    }
-    let syncedCount = 0;
-    let lastErrorReason: CloudFallbackReason | null = null;
-    for (const entry of userEntries) {
-      try {
-        const res = await saveCharacterSlotSmart(activeUser, entry.slotId, entry.save, {
-          updatedAtMs: entry.updatedAt || Date.now(),
-          preserveServerCash: true,
-        });
-        if (res.syncedToCloud) {
-          syncedCount += 1;
-        } else {
-          lastErrorReason = res.fallbackReason;
-          if (res.fallbackReason === 'offline') {
-            break;
-          }
-        }
-      } catch (err) {
-        lastErrorReason = isTransientXverError(err) ? 'offline' : 'error';
-      }
-    }
-    const remaining = readPendingSyncQueue().filter((e) => e.uid === uid).length;
-    return { syncedCount, remainingCount: remaining, hitQuota: false, lastErrorReason };
-  })();
-
-  pendingQueueFlushInFlight = task;
-  try {
-    return await task;
-  } finally {
-    if (pendingQueueFlushInFlight === task) {
-      pendingQueueFlushInFlight = null;
-    }
-  }
+  // Disabled: never replay stale local data onto XVer SQLite.
+  writePendingSyncQueue([]);
+  return { syncedCount: 0, remainingCount: 0, hitQuota: false, lastErrorReason: null };
 }
 
 export async function deleteCharacterSlot(user: User, slotId: CharacterSlotId): Promise<void> {
@@ -3686,6 +3375,49 @@ export async function isGuildNameAvailableInFirebase(
   if (!activeUser) {
     return { available: true, cleanName };
   }
+
+  // 1. Check live VPS guild endpoint on https://ws.aetherknight.online (GET /api/guild)
+  try {
+    const idToken = await activeUser.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl(`/api/guild?name=${encodeURIComponent(cleanName)}`);
+    const vpsRes = await fetch(vpsUrl, {
+      cache: 'no-store',
+      headers: {
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+    });
+    if (vpsRes.ok) {
+      const vpsData = (await vpsRes.json()) as {
+        available?: boolean;
+        cleanName?: string;
+        reason?: string;
+        guild?: { name?: string } | null;
+        guilds?: Array<{ name?: string }>;
+      };
+      if (typeof vpsData.available === 'boolean') {
+        return {
+          available: vpsData.available,
+          cleanName: vpsData.cleanName ?? cleanName,
+          ...(vpsData.reason ? { reason: vpsData.reason } : {}),
+        };
+      }
+      const targetNorm = normalizeGuildName(cleanName);
+      if (Array.isArray(vpsData.guilds)) {
+        const taken = vpsData.guilds.some((g) => g?.name && normalizeGuildName(g.name) === targetNorm);
+        if (taken) {
+          return {
+            available: false,
+            cleanName,
+            reason: `ชื่อกิลด์ "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall back to read-only check when VPS is unreachable
+  }
+
+  // 2. Fallback to Firestore
   const nameKey = encodeGuildNameKey(cleanName);
   const namePath = `guildNames/${nameKey}`;
   try {
@@ -3718,6 +3450,12 @@ export async function isGuildNameAvailableInFirebase(
   }
 }
 
+const guildCreateIdempotencyKeys = new Map<string, string>();
+
+export function hasReservedGuildCreate(guildId: string): boolean {
+  return guildCreateIdempotencyKeys.has(sanitizeGuildIdField(guildId));
+}
+
 export async function reserveGuildNameInFirebase(
   rawGuildName: string,
   guildId: string,
@@ -3739,105 +3477,81 @@ export async function reserveGuildNameInFirebase(
     return { ok: true, cleanName, reservedInFirebase: false };
   }
 
-  const uid = activeUser.uid;
-  const normalizedName = normalizeGuildName(cleanName);
-  const nameKey = encodeGuildNameKey(cleanName);
-  const namePath = `guildNames/${nameKey}`;
+  if (isXverActionLocked()) {
+    return {
+      ok: false,
+      cleanName,
+      reason: XVER_DISCONNECTED_MESSAGE,
+      reservedInFirebase: false,
+    };
+  }
 
+  const normalizedName = normalizeGuildName(cleanName);
+
+  // Strictly VPS REST API (POST /api/guild/create) — no Firestore/RTDB fallback
+  const requestId = guildCreateIdempotencyKeys.get(guildId) ?? createIdempotencyKey('guild_create');
+  guildCreateIdempotencyKeys.set(guildId, requestId);
   try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const snap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, namePath)), 6000);
-      if (snap.exists()) {
-        const existingData = snap.val() as { ownerUid?: string; guildId?: string } | null;
-        if (!existingData || existingData.ownerUid !== uid || existingData.guildId !== guildId) {
-          return {
-            ok: false,
-            cleanName,
-            reason: `ชื่อกิลด์ "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
-            reservedInFirebase: false,
-          };
-        }
-      }
-      await withFirestoreTimeout(
-        rtdbSet(rtdbRef(rtdb, namePath), {
-          ownerUid: uid,
-          guildId,
-          guildName: cleanName,
-          normalizedName,
-          createdAt: rtdbServerTimestamp(),
-          updatedAt: rtdbServerTimestamp(),
-        }),
-        6000,
-      );
+    const idToken = await activeUser.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl('/api/guild/create');
+    const vpsRes = await fetch(vpsUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': requestId,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        name: cleanName,
+        guildName: cleanName,
+        normalizedName,
+        guildId,
+        requestId,
+        idempotencyKey: requestId,
+      }),
+    });
+    if (vpsRes.ok) {
+      setXverSyncOnline();
       return { ok: true, cleanName, reservedInFirebase: true };
     }
-
-    const nameRef = doc(db, 'guildNames', nameKey);
-    await withFirestoreTimeout(
-      runTransaction(db, async (tx) => {
-        const snap = await tx.get(nameRef);
-        if (snap.exists()) {
-          const existingData = snap.data() as { ownerUid?: string; guildId?: string } | undefined;
-          if (existingData?.ownerUid === uid && existingData?.guildId === guildId) {
-            tx.update(nameRef, {
-              guildId,
-              guildName: cleanName,
-              updatedAt: serverTimestamp(),
-            });
-            return;
-          }
-          throw new Error(`ชื่อกิลด์ "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`);
-        }
-        tx.set(nameRef, {
-          ownerUid: uid,
-          guildId,
-          guildName: cleanName,
-          normalizedName,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }),
-      8000,
-    );
-    return { ok: true, cleanName, reservedInFirebase: true };
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('ถูกใช้งานแล้ว')) {
-      return { ok: false, cleanName, reason: err.message, reservedInFirebase: false };
-    }
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code: unknown }).code).toLowerCase()
-        : '';
-    if (code.includes('already-exists')) {
+    if (vpsRes.status === 400 || vpsRes.status === 401 || vpsRes.status === 403 || vpsRes.status === 409) {
+      setXverSyncOnline();
+      const errJson = (await vpsRes.json().catch(() => null)) as { reason?: string; error?: string; message?: string } | null;
       return {
         ok: false,
         cleanName,
-        reason: `ชื่อกิลด์ "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
+        reason:
+          errJson?.reason ||
+          errJson?.message ||
+          errJson?.error ||
+          `ชื่อกิลด์ "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
         reservedInFirebase: false,
       };
     }
-    if (isFirebasePermissionError(err)) {
-      // Check if another user owns the lock (concurrent race where Firestore denied update)
-      try {
-        const checkSnap = await withFirestoreTimeout(getDocFromServer(doc(db, 'guildNames', nameKey)), 5000);
-        if (checkSnap.exists()) {
-          const data = checkSnap.data() as { ownerUid?: string; guildId?: string } | undefined;
-          if (data?.ownerUid !== uid || data?.guildId !== guildId) {
-            return {
-              ok: false,
-              cleanName,
-              reason: `ชื่อกิลด์ "${cleanName}" ถูกใช้งานแล้ว กรุณาตั้งชื่ออื่น`,
-              reservedInFirebase: false,
-            };
-          }
-        }
-      } catch {
-        // Fall through to structured permission error reporting
-      }
-      handleFirestoreError(err, OperationType.WRITE, namePath);
+    if (vpsRes.status === 404 || vpsRes.status === 405 || vpsRes.status === 501) {
+      setXverSyncOnline();
+      return {
+        ok: false,
+        cleanName,
+        reason: `เซิร์ฟเวอร์ยังไม่รองรับฟังก์ชันกิลด์นี้ (HTTP ${vpsRes.status})`,
+        reservedInFirebase: false,
+      };
     }
-    // Network/timeout fallback: allow multiplayer server to arbitrate
-    return { ok: true, cleanName, reservedInFirebase: false };
+    setXverSyncOffline(`guild/create HTTP ${vpsRes.status}`);
+    return {
+      ok: false,
+      cleanName,
+      reason: XVER_DISCONNECTED_MESSAGE,
+      reservedInFirebase: false,
+    };
+  } catch (err) {
+    setXverSyncOffline(err instanceof Error ? err.message : 'guild/create network error');
+    return {
+      ok: false,
+      cleanName,
+      reason: XVER_DISCONNECTED_MESSAGE,
+      reservedInFirebase: false,
+    };
   }
 }
 
@@ -4027,169 +3741,111 @@ export async function saveGuildToFirebase(guild: GuildState): Promise<void> {
   const level = clampGuildLevel(guild.level);
   const points = clampInt(guild.points, 0, 0, 10000000);
   const totalPoints = Math.max(points, clampInt(guild.totalPoints, points, 0, 100000000));
-  const guildPath = `guilds/${guildId}`;
 
+  if (isXverActionLocked()) {
+    console.warn('[saveGuildToFirebase]', XVER_DISCONNECTED_MESSAGE);
+    return;
+  }
+
+  // Strictly VPS REST API (POST /api/guild/create) — reuse idempotency key if already reserved
+  const requestId = guildCreateIdempotencyKeys.get(guildId) ?? createIdempotencyKey('guild_create');
+  guildCreateIdempotencyKeys.set(guildId, requestId);
   try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const snap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, guildPath)), 6000);
-      const prevCreatedAt = snap.exists()
-        ? ((snap.val() as { createdAt?: unknown })?.createdAt ?? rtdbServerTimestamp())
-        : rtdbServerTimestamp();
-      await withFirestoreTimeout(
-        rtdbSet(rtdbRef(rtdb, guildPath), {
-          id: guildId,
-          name: cleanName,
-          normalizedName,
-          leaderUid: resolvedLeaderUid,
-          leaderName: cleanLeaderName,
-          level,
-          points,
-          totalPoints,
-          memberUids,
-          pendingInviteUids,
-          members: cleanMembers,
-          createdAt: prevCreatedAt,
-          updatedAt: rtdbServerTimestamp(),
-        }),
-        8000,
-      );
-      return;
-    }
-
-    const guildRef = doc(db, 'guilds', guildId);
-    const snap = await withFirestoreTimeout(getDocFromServer(guildRef), 6000);
-    if (!snap.exists()) {
-      if (resolvedLeaderUid !== uid) {
-        return;
-      }
-      await withFirestoreTimeout(
-        setDoc(guildRef, {
-          id: guildId,
-          name: cleanName,
-          normalizedName,
-          leaderUid: resolvedLeaderUid,
-          leaderName: cleanLeaderName,
-          level,
-          points,
-          totalPoints,
-          memberUids,
-          pendingInviteUids,
-          members: cleanMembers,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }),
-        8000,
-      );
-      await syncPublicGuildRankingDoc(guildId, {
+    const idToken = await activeUser.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl('/api/guild/create');
+    const vpsRes = await fetch(vpsUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': requestId,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        guildId,
         name: cleanName,
-        leaderName: cleanLeaderName,
-        level,
-        points,
-        totalPoints,
-        members: cleanMembers,
-      });
-      return;
-    }
-
-    const existingData = snap.data() as Record<string, unknown>;
-    const existingLeaderUid = sanitizeGuildIdField(existingData.leaderUid);
-    const existingMemberUids = Array.isArray(existingData.memberUids)
-      ? existingData.memberUids.map((u) => sanitizeGuildIdField(u)).filter((u) => u.length > 0)
-      : [];
-    const existingPendingUids = Array.isArray(existingData.pendingInviteUids)
-      ? existingData.pendingInviteUids.map((u) => sanitizeGuildIdField(u)).filter((u) => u.length > 0)
-      : [];
-
-    const isLeader = existingLeaderUid === uid;
-    const isExistingMember = existingMemberUids.includes(uid);
-    const isInvitedJoiner = existingPendingUids.includes(uid);
-    if (!isLeader && !isExistingMember && !isInvitedJoiner) {
-      return;
-    }
-
-    if (isLeader) {
-      await withFirestoreTimeout(
-        updateDoc(guildRef, {
-          name: cleanName,
-          normalizedName,
-          leaderName: cleanLeaderName,
-          level,
-          points,
-          totalPoints,
-          memberUids,
-          pendingInviteUids,
-          members: cleanMembers,
-          updatedAt: serverTimestamp(),
-        }),
-        8000,
-      );
-    } else if (isExistingMember) {
-      await withFirestoreTimeout(
-        updateDoc(guildRef, {
-          leaderName: cleanLeaderName,
-          level,
-          points,
-          totalPoints,
-          memberUids,
-          pendingInviteUids,
-          members: cleanMembers,
-          updatedAt: serverTimestamp(),
-        }),
-        8000,
-      );
-    } else {
-      await withFirestoreTimeout(
-        updateDoc(guildRef, {
-          memberUids,
-          pendingInviteUids,
-          members: cleanMembers,
-          updatedAt: serverTimestamp(),
-        }),
-        8000,
-      );
-    }
-    const syncedName = isLeader
-      ? cleanName
-      : typeof existingData.name === 'string' && existingData.name.trim().length >= 2
-        ? existingData.name
-        : cleanName;
-    const syncedLeaderName =
-      isLeader || isExistingMember
-        ? cleanLeaderName
-        : typeof existingData.leaderName === 'string' && existingData.leaderName.trim().length >= 1
-          ? existingData.leaderName
-          : cleanLeaderName;
-    const syncedLevel =
-      isLeader || isExistingMember
-        ? level
-        : typeof existingData.level === 'number' && Number.isFinite(existingData.level)
-          ? existingData.level
-          : 1;
-    const syncedPoints =
-      isLeader || isExistingMember
-        ? points
-        : typeof existingData.points === 'number' && Number.isFinite(existingData.points)
-          ? existingData.points
-          : 0;
-    const syncedTotalPoints =
-      isLeader || isExistingMember
-        ? totalPoints
-        : typeof existingData.totalPoints === 'number' && Number.isFinite(existingData.totalPoints)
-          ? existingData.totalPoints
-          : syncedPoints;
-    await syncPublicGuildRankingDoc(guildId, {
-      name: syncedName,
-      leaderName: syncedLeaderName,
-      level: syncedLevel,
-      points: syncedPoints,
-      totalPoints: syncedTotalPoints,
-      members: cleanMembers,
+        guildName: cleanName,
+        normalizedName,
+        guild,
+        requestId,
+        idempotencyKey: requestId,
+      }),
     });
-  } catch (err) {
-    if (isFirebasePermissionError(err)) {
-      handleFirestoreError(err, OperationType.WRITE, guildPath);
+    if (vpsRes.ok) {
+      setXverSyncOnline();
+      return;
     }
-    console.warn('saveGuildToFirebase warning:', err);
+    if (vpsRes.status === 400 || vpsRes.status === 401 || vpsRes.status === 403 || vpsRes.status === 409) {
+      setXverSyncOnline();
+      console.warn(`[saveGuildToFirebase] VPS rejected guild create/sync (HTTP ${vpsRes.status})`);
+      return;
+    }
+    if (vpsRes.status === 404 || vpsRes.status === 405 || vpsRes.status === 501) {
+      setXverSyncOnline();
+      console.warn(`[saveGuildToFirebase] VPS endpoint not available (HTTP ${vpsRes.status})`);
+      return;
+    }
+    setXverSyncOffline(`guild/create HTTP ${vpsRes.status}`);
+    console.warn('[saveGuildToFirebase]', XVER_DISCONNECTED_MESSAGE, `HTTP ${vpsRes.status}`);
+  } catch (err) {
+    setXverSyncOffline(err instanceof Error ? err.message : 'guild/create network error');
+    console.warn('[saveGuildToFirebase]', XVER_DISCONNECTED_MESSAGE, err);
+  }
+}
+
+export async function joinGuildViaVps(
+  guildIdRaw: string,
+  options?: { guildName?: string; slotId?: CharacterSlotId; characterName?: string },
+): Promise<{ ok: boolean; guild?: GuildState | null; reason?: string }> {
+  const activeUser = auth.currentUser;
+  const guildId = sanitizeGuildIdField(guildIdRaw);
+  if (!activeUser || !MAP_ID_PATTERN.test(activeUser.uid) || !guildId) {
+    return { ok: false, reason: 'ข้อมูลกิลด์ไม่ถูกต้อง' };
+  }
+  if (isXverActionLocked()) {
+    return { ok: false, reason: XVER_DISCONNECTED_MESSAGE };
+  }
+  const requestId = createIdempotencyKey('guild_join');
+  try {
+    const idToken = await activeUser.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl('/api/guild/join');
+    const vpsRes = await fetch(vpsUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': requestId,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        guildId,
+        ...(options?.guildName ? { guildName: options.guildName } : {}),
+        ...(options?.slotId ? { slotId: options.slotId } : {}),
+        ...(options?.characterName ? { characterName: options.characterName } : {}),
+        requestId,
+        idempotencyKey: requestId,
+      }),
+    });
+    if (vpsRes.ok) {
+      setXverSyncOnline();
+      const json = (await vpsRes.json().catch(() => null)) as { ok?: boolean; guild?: GuildState | null } | null;
+      return { ok: true, guild: json?.guild ?? null };
+    }
+    if (vpsRes.status === 400 || vpsRes.status === 401 || vpsRes.status === 403 || vpsRes.status === 409) {
+      setXverSyncOnline();
+      const errJson = (await vpsRes.json().catch(() => null)) as { reason?: string; error?: string; message?: string } | null;
+      return {
+        ok: false,
+        reason: errJson?.reason || errJson?.message || errJson?.error || 'ไม่สามารถเข้าร่วมกิลด์นี้ได้',
+      };
+    }
+    if (vpsRes.status === 404 || vpsRes.status === 405 || vpsRes.status === 501) {
+      setXverSyncOnline();
+      return { ok: false, reason: `เซิร์ฟเวอร์ยังไม่รองรับฟังก์ชันกิลด์นี้ (HTTP ${vpsRes.status})` };
+    }
+    setXverSyncOffline(`guild/join HTTP ${vpsRes.status}`);
+    return { ok: false, reason: XVER_DISCONNECTED_MESSAGE };
+  } catch (err) {
+    setXverSyncOffline(err instanceof Error ? err.message : 'guild/join network error');
+    return { ok: false, reason: XVER_DISCONNECTED_MESSAGE };
   }
 }
 
@@ -4244,6 +3900,51 @@ export async function loadGuildFromFirebase(guildIdRaw: string): Promise<GuildSt
   const activeUser = auth.currentUser;
   const guildId = sanitizeGuildIdField(guildIdRaw);
   if (!activeUser || !guildId) return null;
+
+  // 1. Try VPS REST API on https://ws.aetherknight.online (GET /api/guild)
+  try {
+    const idToken = await activeUser.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl(`/api/guild?guildId=${encodeURIComponent(guildId)}`);
+    const vpsRes = await fetch(vpsUrl, {
+      cache: 'no-store',
+      headers: {
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+    });
+    if (vpsRes.ok) {
+      setXverSyncOnline();
+      const vpsJson = (await vpsRes.json().catch(() => null)) as
+        | { ok?: boolean; guild?: GuildState | Record<string, unknown> | null }
+        | Record<string, unknown>
+        | null;
+      const rawGuild =
+        vpsJson && typeof vpsJson === 'object' && 'guild' in vpsJson
+          ? (vpsJson.guild as Record<string, unknown> | null | undefined)
+          : (vpsJson as Record<string, unknown> | null);
+      if (rawGuild && typeof rawGuild === 'object') {
+        if (Array.isArray(rawGuild.members) && rawGuild.members.length > 0) {
+          return hydrateGuildDoc(
+            sanitizeGuildIdField(rawGuild.id) || guildId,
+            rawGuild,
+            activeUser.uid,
+          );
+        }
+        if (typeof rawGuild.name === 'string' && rawGuild.name.trim().length >= 2) {
+          return rawGuild as unknown as GuildState;
+        }
+      }
+      return null;
+    }
+    if (vpsRes.status === 404 || vpsRes.status === 405 || vpsRes.status === 501) {
+      setXverSyncOnline();
+    } else if (vpsRes.status >= 500) {
+      setXverSyncOffline(`guild HTTP ${vpsRes.status}`);
+    }
+  } catch {
+    // Fall back to read-only Firestore when VPS is temporarily unreachable
+  }
+
+  // 2. Read-only fallback to Firestore
   const guildPath = `guilds/${guildId}`;
 
   try {
@@ -4272,35 +3973,35 @@ export async function deleteGuildInFirebase(guildIdRaw: string, rawGuildName?: s
     await releaseGuildNameInFirebase(rawGuildName);
   }
   if (!activeUser || !guildId) return;
-  const guildPath = `guilds/${guildId}`;
+  guildCreateIdempotencyKeys.delete(guildId);
 
+  // Strictly VPS REST API (POST /api/guild/leave with disband: true) — no Firestore write fallback
+  const requestId = createIdempotencyKey('guild_disband');
   try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      const snap = await withFirestoreTimeout(rtdbGet(rtdbRef(rtdb, guildPath)), 6000);
-      if (snap.exists()) {
-        const data = snap.val() as { leaderUid?: string } | null;
-        if (data?.leaderUid === activeUser.uid) {
-          await withFirestoreTimeout(rtdbRemove(rtdbRef(rtdb, guildPath)), 6000);
-        }
-      }
+    const idToken = await activeUser.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl('/api/guild/leave');
+    const vpsRes = await fetch(vpsUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': requestId,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        guildId,
+        ...(rawGuildName ? { guildName: rawGuildName } : {}),
+        disband: true,
+        requestId,
+        idempotencyKey: requestId,
+      }),
+    });
+    if (vpsRes.ok || vpsRes.status === 400 || vpsRes.status === 401 || vpsRes.status === 403 || vpsRes.status === 404 || vpsRes.status === 409) {
+      setXverSyncOnline();
       return;
     }
-
-    const guildRef = doc(db, 'guilds', guildId);
-    const snap = await withFirestoreTimeout(getDocFromServer(guildRef), 6000);
-    if (snap.exists()) {
-      const data = snap.data() as { leaderUid?: string } | undefined;
-      if (data?.leaderUid === activeUser.uid) {
-        const batch = writeBatch(db);
-        batch.delete(guildRef);
-        batch.delete(doc(db, 'guildRankings', guildId));
-        await withFirestoreTimeout(batch.commit(), 6000);
-      }
-    }
+    setXverSyncOffline(`guild/leave HTTP ${vpsRes.status}`);
   } catch (err) {
-    if (isFirebasePermissionError(err)) {
-      handleFirestoreError(err, OperationType.DELETE, guildPath);
-    }
+    setXverSyncOffline(err instanceof Error ? err.message : 'guild/leave network error');
     console.warn('deleteGuildInFirebase warning:', err);
   }
 }
@@ -4315,81 +4016,36 @@ export async function leaveGuildInFirebase(
   const guildId = sanitizeGuildIdField(guildIdRaw);
   const uid = sanitizeGuildIdField(uidRaw);
   if (!activeUser || !guildId || !uid || activeUser.uid !== uid) return;
+  guildCreateIdempotencyKeys.delete(guildId);
 
-  const loaded = await loadGuildFromFirebase(guildId);
-  if (!loaded) return;
-
-  const matchesLeavingMember = (m: GuildMemberInfo): boolean => {
-    if (m.uid && m.uid === uid) {
-      if (slotId && m.slotId) return m.slotId === slotId;
-      if (characterName && m.name) return m.name === characterName;
-      return true;
-    }
-    return Boolean(characterName && m.name === characterName);
-  };
-
-  const leavingMember = loaded.members.find((m) => matchesLeavingMember(m));
-  if (loaded.leaderUid === uid && (!leavingMember || leavingMember.role === 'leader')) {
-    await deleteGuildInFirebase(guildId, loaded.name);
-    return;
-  }
-
-  const remainingMembers = loaded.members.filter((m) => !matchesLeavingMember(m));
-  if (remainingMembers.length === 0) {
-    await deleteGuildInFirebase(guildId, loaded.name);
-    return;
-  }
-
-  const leaderUid = loaded.leaderUid || '';
-  const memberUidSet = new Set<string>(leaderUid ? [leaderUid] : []);
-  for (const m of remainingMembers) {
-    if (m.uid && MAP_ID_PATTERN.test(m.uid)) {
-      memberUidSet.add(m.uid);
-    }
-  }
-  const guildPath = `guilds/${guildId}`;
+  // Strictly VPS REST API (POST /api/guild/leave) — no Firestore write fallback
+  const requestId = createIdempotencyKey('guild_leave');
   try {
-    if (USE_REALTIME_DATABASE && rtdb) {
-      await saveGuildToFirebase({ ...loaded, members: remainingMembers });
+    const idToken = await activeUser.getIdToken().catch(() => '');
+    const vpsUrl = buildGameServerUrl('/api/guild/leave');
+    const vpsRes = await fetch(vpsUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Idempotency-Key': requestId,
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
+      body: JSON.stringify({
+        guildId,
+        uid,
+        ...(slotId ? { slotId } : {}),
+        ...(characterName ? { characterName } : {}),
+        requestId,
+        idempotencyKey: requestId,
+      }),
+    });
+    if (vpsRes.ok || vpsRes.status === 400 || vpsRes.status === 401 || vpsRes.status === 403 || vpsRes.status === 404 || vpsRes.status === 409) {
+      setXverSyncOnline();
       return;
     }
-    const publicMembers = remainingMembers.slice(0, MAX_GUILD_MEMBERS).map((m) => ({
-      name: (m.name || 'Knight').slice(0, 48),
-      level: Math.max(1, Math.min(100, Math.round(m.level || 1))),
-      characterClass:
-        m.characterClass === 'elf' ||
-        m.characterClass === 'mage' ||
-        m.characterClass === 'assassin'
-          ? m.characterClass
-          : 'knight',
-      role:
-        m.role === 'leader' || m.role === 'vice_leader' ? m.role : 'member',
-      contributedPoints: Math.max(0, Math.round(m.contributedPoints || 0)),
-    }));
-    const cleanPoints = clampInt(loaded.points ?? 0, 0, 0, 10000000);
-    const cleanTotalPoints = clampInt(loaded.totalPoints ?? loaded.points ?? 0, cleanPoints, 0, 100000000);
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'guilds', guildId), {
-      members: remainingMembers,
-      memberUids: Array.from(memberUidSet).slice(0, MAX_GUILD_MEMBERS),
-      updatedAt: serverTimestamp(),
-    });
-    batch.set(doc(db, 'guildRankings', guildId), {
-      guildId,
-      name: loaded.name.slice(0, 48),
-      leaderName: loaded.leaderName.slice(0, 48),
-      level: clampGuildLevel(loaded.level ?? 1),
-      points: cleanPoints,
-      totalPoints: cleanTotalPoints,
-      memberCount: publicMembers.length,
-      members: publicMembers,
-      updatedAt: serverTimestamp(),
-    });
-    await withFirestoreTimeout(batch.commit(), 8000);
+    setXverSyncOffline(`guild/leave HTTP ${vpsRes.status}`);
   } catch (err) {
-    if (isFirebasePermissionError(err)) {
-      handleFirestoreError(err, OperationType.WRITE, guildPath);
-    }
+    setXverSyncOffline(err instanceof Error ? err.message : 'guild/leave network error');
     console.warn('leaveGuildInFirebase warning:', err);
   }
 }
